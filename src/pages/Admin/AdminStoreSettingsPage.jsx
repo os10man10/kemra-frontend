@@ -39,6 +39,10 @@ function AdminStoreSettingsPage() {
       setError("Enter a valid customer support email address.");
       return;
     }
+    if (!Number.isInteger(Number(settings.lowStockThreshold)) || Number(settings.lowStockThreshold) < 1 || Number(settings.lowStockThreshold) > 999) {
+      setError("Low stock alert must be a whole number between 1 and 999.");
+      return;
+    }
     const invalidSocial = socialFields.find(({ key }) => !isWebUrl(settings.socials[key] || ""));
     if (invalidSocial) {
       setError(`${invalidSocial.label} needs a valid http or https link, or leave it empty to hide it.`);
@@ -48,7 +52,7 @@ function AdminStoreSettingsPage() {
       setError("The browser could not save these store settings.");
       return;
     }
-    setNotice("Store settings saved. Refresh the storefront to see the updated contact and footer links.");
+    setNotice("Store settings saved in this browser preview.");
   };
 
   const reset = () => {
@@ -74,6 +78,26 @@ function AdminStoreSettingsPage() {
       {error && <p className="admin-store-settings-error" role="alert">{error}</p>}
 
       <form id="admin-store-settings-form" className="admin-store-settings-form" onSubmit={save}>
+        <section className="admin-settings-card" aria-labelledby="admin-inventory-settings-title">
+          <div className="admin-settings-card__heading">
+            <span aria-hidden="true">#</span>
+            <div><h2 id="admin-inventory-settings-title">Inventory alerts</h2><p>Choose when a product or option should be marked as low stock in the admin.</p></div>
+          </div>
+          <label className="admin-settings-field">
+            <span>Low stock threshold (pieces)</span>
+            <input
+              type="number"
+              min="1"
+              max="999"
+              step="1"
+              value={settings.lowStockThreshold}
+              onChange={(event) => { setSettings((current) => ({ ...current, lowStockThreshold: event.target.value })); setNotice(""); }}
+              required
+            />
+          </label>
+          <p className="admin-settings-hint">For example, set 4 to flag stock from 1 to 4 pieces. This browser preview saves the setting locally; the backend must enforce inventory during checkout.</p>
+        </section>
+
         <section className="admin-settings-card" aria-labelledby="admin-contact-settings-title">
           <div className="admin-settings-card__heading">
             <span><FiMail aria-hidden="true" /></span>

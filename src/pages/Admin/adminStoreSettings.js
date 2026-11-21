@@ -3,6 +3,7 @@ const ADMIN_STORE_SETTINGS_KEY = "kemra-admin-demo-store-settings";
 export const defaultStoreSettings = {
   supportEmail: "support@kemra.com",
   footerDescription: "Perfume, sneakers, and watches with an ancient soul and a modern spirit.",
+  lowStockThreshold: 4,
   socials: {
     instagram: "https://www.instagram.com/kemra_perfumes/",
     facebook: "https://www.facebook.com/share/18zhs9SmXH/",
@@ -20,6 +21,9 @@ export function getAdminStoreSettings() {
     return {
       ...defaultStoreSettings,
       ...parsed,
+      lowStockThreshold: Number.isInteger(Number(parsed.lowStockThreshold)) && Number(parsed.lowStockThreshold) >= 1
+        ? Number(parsed.lowStockThreshold)
+        : defaultStoreSettings.lowStockThreshold,
       socials: { ...defaultStoreSettings.socials, ...(parsed.socials || {}) },
     };
   } catch {

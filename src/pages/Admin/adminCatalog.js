@@ -1,7 +1,56 @@
+import { getAdminStoreSettings } from "./adminStoreSettings";
+
 const ADMIN_CATALOG_KEY = "kemra-admin-demo-catalog";
 
+export function getLowStockThreshold() {
+  const threshold = Number(getAdminStoreSettings().lowStockThreshold);
+  return Number.isInteger(threshold) && threshold >= 1 ? threshold : 4;
+}
+
+function inventoryCount(value) {
+  if (value === null || value === undefined || String(value).trim() === "") return null;
+  const count = Number(value);
+  return Number.isFinite(count) && count >= 0 ? count : null;
+}
+
+export function getLowStockVariants(product) {
+  const threshold = getLowStockThreshold();
+  return (Array.isArray(product?.variants) ? product.variants : []).filter((variant) => {
+    const stock = inventoryCount(variant.stock);
+    return stock !== null && stock > 0 && stock <= threshold;
+  });
+}
+
+export function getOutOfStockVariants(product) {
+  return (Array.isArray(product?.variants) ? product.variants : []).filter((variant) => inventoryCount(variant.stock) === 0);
+}
+
+export function isProductLowStock(product) {
+  const threshold = getLowStockThreshold();
+  const variants = Array.isArray(product?.variants) ? product.variants : [];
+  if (variants.length) return getLowStockVariants(product).length > 0;
+  const stock = inventoryCount(product?.stock);
+  return stock !== null && stock > 0 && stock <= threshold;
+}
+
+export function isProductOutOfStock(product) {
+  const variants = Array.isArray(product?.variants) ? product.variants : [];
+  if (variants.length) {
+    const stocks = variants.map((variant) => inventoryCount(variant.stock));
+    return stocks.length > 0 && stocks.every((stock) => stock === 0);
+  }
+  return inventoryCount(product?.stock) === 0;
+}
+
+export function getLowStockVariantLabel(variant) {
+  const options = Object.values(variant.options || {})
+    .map((value) => String(value).trim())
+    .filter(Boolean);
+  return `${options.join(" / ") || "Option"} (${inventoryCount(variant.stock)})`;
+}
+
 function emptyCatalog() {
-  return { created: [], updated: {}, deleted: [] };
+  return { created: [], updated: {}, deleted: [], inventoryHistory: [] };
 }
 
 function readCatalog() {
@@ -14,6 +63,7 @@ function readCatalog() {
         ? parsedCatalog.updated
         : {},
       deleted: Array.isArray(parsedCatalog.deleted) ? parsedCatalog.deleted.map(String) : [],
+      inventoryHistory: Array.isArray(parsedCatalog.inventoryHistory) ? parsedCatalog.inventoryHistory : [],
     };
   } catch {
     return emptyCatalog();
@@ -33,7 +83,104 @@ export function getAdminCatalogChanges() {
   return readCatalog();
 }
 
-export function saveAdminProduct(product) {
+export function getInventoryHistory() {
+  return readCatalog().inventoryHistory;
+}
+
+function optionIdentity(variant) {
+  return Object.entries(variant?.options || {})
+    .sort(([left], [right]) => left.localeCompare(right))
+    .map(([key, value]) => `${key}:${String(value).trim()}`)
+    .join("|") || "All product inventory";
+}
+
+function makeInventoryHistory(previousProduct, nextProduct, inventoryReason = "", inventoryNote = "") {
+  const hasVariantStock = Array.isArray(previousProduct?.variants) && previousProduct.variants.length > 0
+    && Array.isArray(nextProduct.variants) && nextProduct.variants.length > 0;
+  const changes = [];
+
+  if (hasVariantStock) {
+    const previousVariants = new Map(previousProduct.variants.map((variant) => [optionIdentity(variant), variant]));
+    const nextVariants = new Map(nextProduct.variants.map((variant) => [optionIdentity(variant), variant]));
+    const identities = new Set([...previousVariants.keys(), ...nextVariants.keys()]);
+
+    identities.forEach((identity) => {
+      const previousStock = Number(previousVariants.get(identity)?.stock ?? 0);
+      const nextStock = Number(nextVariants.get(identity)?.stock ?? 0);
+      if (previousStock !== nextStock) changes.push({ option: identity, previousStock, nextStock });
+    });
+  } else if (previousProduct) {
+    const previousStock = Number(previousProduct.stock) || 0;
+    const nextStock = Number(nextProduct.stock) || 0;
+    if (previousStock !== nextStock) changes.push({ option: "Default inventory", previousStock, nextStock });
+  } else {
+    const nextVariants = Array.isArray(nextProduct.variants) ? nextProduct.variants : [];
+    if (nextVariants.length) {
+      nextVariants.forEach((variant) => {
+        const nextStock = Number(variant.stock) || 0;
+        if (nextStock > 0) changes.push({ option: optionIdentity(variant), previousStock: 0, nextStock });
+      });
+    } else if (Number(nextProduct.stock) > 0) {
+      changes.push({ option: "Default inventory", previousStock: 0, nextStock: Number(nextProduct.stock) });
+    }
+  }
+
+  if (changes.length > 0 && previousProduct && !inventoryReason) {
+    throw new Error("Choose a reason for the inventory change.");
+  }
+
+  const normalizedNote = String(inventoryNote || "").trim();
+  if (changes.length > 0 && inventoryReason === "Other" && !normalizedNote) {
+    throw new Error("Add a short note to explain the inventory change.");
+  }
+
+  const createdAt = new Date().toISOString();
+  return changes.map((change) => ({
+    id: `${nextProduct.id}-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`,
+    productId: String(nextProduct.id),
+    productTitle: nextProduct.title,
+    ...change,
+    change: change.nextStock - change.previousStock,
+    reason: inventoryReason || "Initial stock",
+    note: normalizedNote,
+    createdAt,
+  }));
+}
+
+export function adjustAdminInventory({ product, variantId = null, quantity, reason = "", note = "" }) {
+  const nextQuantity = Number(quantity);
+  if (!Number.isInteger(nextQuantity) || nextQuantity < 0) {
+    throw new Error("Quantity must be a whole number of pieces, zero or higher.");
+  }
+  if (!String(reason).trim()) throw new Error("Choose a reason for the inventory change.");
+
+  let nextProduct;
+  if (variantId != null) {
+    if (!Array.isArray(product.variants)) throw new Error("This product option could not be found.");
+    let foundVariant = false;
+    const variants = product.variants.map((variant) => {
+      if (String(variant.id) !== String(variantId)) return variant;
+      foundVariant = true;
+      return { ...variant, stock: nextQuantity };
+    });
+    if (!foundVariant) throw new Error("This product option could not be found.");
+    nextProduct = {
+      ...product,
+      variants,
+      stock: variants.reduce((total, variant) => total + (Number(variant.stock) || 0), 0),
+    };
+  } else {
+    nextProduct = { ...product, stock: nextQuantity };
+  }
+
+  return saveAdminProduct(nextProduct, {
+    previousProduct: product,
+    inventoryReason: String(reason).trim(),
+    inventoryNote: String(note).trim(),
+  });
+}
+
+export function saveAdminProduct(product, { previousProduct = null, inventoryReason = "", inventoryNote = "" } = {}) {
   const catalog = readCatalog();
   const stock = Number(product.stock);
   if (!Number.isInteger(stock) || stock < 0) {
@@ -73,6 +220,9 @@ export function saveAdminProduct(product) {
     availabilityStatus: Number(product.stock) > 0 ? "In Stock" : "Out of Stock",
   };
 
+  const inventoryChanges = makeInventoryHistory(previousProduct, normalizedProduct, inventoryReason, inventoryNote);
+  catalog.inventoryHistory = [...inventoryChanges, ...catalog.inventoryHistory].slice(0, 300);
+
   if (String(product.id).startsWith("kemra-")) {
     catalog.created = catalog.created.map((item) =>
       String(item.id) === normalizedProduct.id ? normalizedProduct : item
@@ -87,6 +237,52 @@ export function saveAdminProduct(product) {
   catalog.deleted = catalog.deleted.filter((id) => id !== normalizedProduct.id);
   if (!writeCatalog(catalog)) throw new Error("The browser could not save this demo product.");
   return normalizedProduct;
+}
+
+export function saveAdminProductsBulk(updates) {
+  const catalog = readCatalog();
+  const normalizedUpdates = updates.map((update) => {
+    const id = String(update.id || "");
+    const variants = Array.isArray(update.variants) ? update.variants.map((variant) => {
+      const variantPrice = Number(variant.price);
+      if (!Number.isFinite(variantPrice) || variantPrice < 0) throw new Error("Enter a valid non-negative price for every product option.");
+      return { ...variant, price: variantPrice };
+    }) : [];
+    const price = variants.length ? Math.min(...variants.map((variant) => variant.price)) : Number(update.price);
+    const publicationStatus = update.publicationStatus;
+    const tags = [...new Set((Array.isArray(update.tags) ? update.tags : [])
+      .map((tag) => String(tag || "").trim())
+      .filter((tag) => tag && tag.length <= 255))].slice(0, 250);
+
+    if (!id) throw new Error("Every selected product must have an ID.");
+    if (!Number.isFinite(price) || price < 0) throw new Error("Enter a valid non-negative price for every product.");
+    if (!["draft", "active", "unlisted", "archived"].includes(publicationStatus)) {
+      throw new Error("Choose a valid status for every product.");
+    }
+
+    return { id, price, variants, publicationStatus, tags };
+  });
+
+  const createdIds = new Set(catalog.created.map((product) => String(product.id)));
+  normalizedUpdates.forEach((update) => {
+    const productPatch = {
+      id: update.id,
+      price: update.price,
+      publicationStatus: update.publicationStatus,
+      tags: update.tags,
+      ...(update.variants.length ? { variants: update.variants } : {}),
+    };
+    if (createdIds.has(update.id)) {
+      catalog.created = catalog.created.map((product) => String(product.id) === update.id
+        ? { ...product, ...productPatch }
+        : product);
+    } else {
+      catalog.updated[update.id] = { ...catalog.updated[update.id], ...productPatch };
+    }
+  });
+
+  if (!writeCatalog(catalog)) throw new Error("The browser could not save these demo product changes.");
+  return normalizedUpdates.length;
 }
 
 export function createAdminProduct(product) {

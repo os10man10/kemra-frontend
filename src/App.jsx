@@ -16,6 +16,7 @@ import AboutPage from "./pages/AboutPage";
 import ContactPage from "./pages/ContactPage";
 const AdminPage = lazy(() => import("./pages/Admin/AdminPage"));
 const AdminProductsPage = lazy(() => import("./pages/Admin/AdminProductsPage"));
+const AdminInventoryPage = lazy(() => import("./pages/Admin/AdminInventoryPage"));
 const AdminBannersPage = lazy(() => import("./pages/Admin/AdminBannersPage"));
 const AdminCollectionsPage = lazy(() => import("./pages/Admin/AdminCollectionsPage"));
 const AdminStoreSettingsPage = lazy(() => import("./pages/Admin/AdminStoreSettingsPage"));
@@ -166,6 +167,7 @@ function App() {
                   <Route path="/" element={<Home />} />
                   <Route path="/admin" element={<AdminPage />} />
                   <Route path="/admin/products" element={<AdminProductsPage />} />
+                  <Route path="/admin/inventory" element={<AdminInventoryPage />} />
                   <Route path="/admin/banners" element={<AdminBannersPage />} />
                   <Route path="/admin/collections" element={<AdminCollectionsPage />} />
                   <Route path="/admin/settings" element={<AdminStoreSettingsPage />} />
