@@ -59,7 +59,7 @@ function AdminPage() {
   const collections = getAdminCollections();
   const orders = getAdminOrders();
   const activeBannerCount = banners.filter((banner) => banner.enabled).length;
-  const newOrderCount = orders.filter((order) => order.status === "New").length;
+  const newOrderCount = orders.filter((order) => order.fulfillmentStatus === "New").length;
   const lowStockCount = productSummary.status === "ready"
     ? productSummary.products.filter(isProductLowStock).length
     : undefined;

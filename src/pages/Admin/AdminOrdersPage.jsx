@@ -1,10 +1,16 @@
 import { useMemo, useState } from "react";
 import { Link } from "react-router-dom";
 import { FiArrowLeft, FiPackage, FiSearch, FiShoppingBag } from "react-icons/fi";
-import { getAdminOrders, orderStatuses, updateAdminOrderStatus } from "./adminOrders";
+import {
+  getAdminOrders,
+  paymentStatuses,
+  fulfillmentStatuses,
+  updateAdminOrderPaymentStatus,
+  updateAdminOrderFulfillmentStatus,
+} from "./adminOrders";
 import "./AdminOrdersPage.css";
 
-const filters = ["All", ...orderStatuses];
+const filters = ["All", ...fulfillmentStatuses];
 
 function formatDate(value) {
   const date = new Date(value);
@@ -20,20 +26,29 @@ function AdminOrdersPage() {
   const visibleOrders = useMemo(() => {
     const query = search.trim().toLowerCase();
     return orders.filter((order) => {
-      const matchesFilter = activeFilter === "All" || order.status === activeFilter;
+      const matchesFilter = activeFilter === "All" || order.fulfillmentStatus === activeFilter;
       const matchesSearch = !query || [order.id, order.customer?.name, order.customer?.email, order.customer?.phone]
         .some((value) => String(value || "").toLowerCase().includes(query));
       return matchesFilter && matchesSearch;
     });
   }, [orders, activeFilter, search]);
 
-  const changeStatus = (orderId, status) => {
-    if (!updateAdminOrderStatus(orderId, status)) {
+  const changePaymentStatus = (orderId, status) => {
+    if (!updateAdminOrderPaymentStatus(orderId, status)) {
       setNotice("The browser could not update this order.");
       return;
     }
     setOrders(getAdminOrders());
-    setNotice(`Order ${orderId} updated to ${status}.`);
+    setNotice(`Order ${orderId} payment status updated to ${status}.`);
+  };
+
+  const changeFulfillmentStatus = (orderId, status) => {
+    if (!updateAdminOrderFulfillmentStatus(orderId, status)) {
+      setNotice("The browser could not update this order.");
+      return;
+    }
+    setOrders(getAdminOrders());
+    setNotice(`Order ${orderId} fulfillment status updated to ${status}.`);
   };
 
   return (
@@ -55,7 +70,7 @@ function AdminOrdersPage() {
         <div className="admin-orders-filters" role="tablist" aria-label="Filter orders by status">
           {filters.map((filter) => (
             <button className={activeFilter === filter ? "is-active" : ""} key={filter} type="button" role="tab" aria-selected={activeFilter === filter} onClick={() => setActiveFilter(filter)}>
-              {filter}<span>{filter === "All" ? orders.length : orders.filter((order) => order.status === filter).length}</span>
+              {filter}<span>{filter === "All" ? orders.length : orders.filter((order) => order.fulfillmentStatus === filter).length}</span>
             </button>
           ))}
         </div>
@@ -68,7 +83,10 @@ function AdminOrdersPage() {
               <article className="admin-order-card" key={order.id}>
                 <div className="admin-order-card__top">
                   <div><strong>{order.id}</strong><span>{formatDate(order.createdAt)}</span></div>
-                  <span className={`admin-order-status is-${String(order.status).toLowerCase()}`}>{order.status}</span>
+                  <div className="admin-order-status-pills">
+                    <span className={`admin-order-payment-status is-${String(order.paymentStatus || "Pending").toLowerCase()}`}>{order.paymentStatus}</span>
+                    <span className={`admin-order-status is-${String(order.fulfillmentStatus || "New").toLowerCase()}`}>{order.fulfillmentStatus}</span>
+                  </div>
                 </div>
                 <div className="admin-order-card__details">
                   <div><small>Customer</small><strong>{order.customer?.name || "Guest"}</strong><span>{order.customer?.phone || order.customer?.email || "No contact details"}</span></div>
@@ -90,14 +108,18 @@ function AdminOrdersPage() {
                     <dl className="admin-order-customer">
                       <div><dt>Email</dt><dd>{order.customer?.email || "—"}</dd></div>
                       <div><dt>Address</dt><dd>{[order.customer?.address, order.customer?.city, order.customer?.region].filter(Boolean).join(", ") || "—"}</dd></div>
-                      <div><dt>Payment</dt><dd>Cash on delivery · not collected</dd></div>
+                      <div><dt>Payment</dt><dd>{order.paymentStatus}</dd></div>
+                      <div><dt>Fulfillment</dt><dd>{order.fulfillmentStatus}</dd></div>
                       <div><dt>Subtotal</dt><dd>${Number(order.subtotal || 0).toFixed(2)}</dd></div>
                       {Number(order.discountAmount) > 0 && <div><dt>Discount</dt><dd>−${Number(order.discountAmount).toFixed(2)}</dd></div>}
                       <div><dt>Total</dt><dd>${Number(order.total || 0).toFixed(2)}</dd></div>
                     </dl>
                   </div>
                 </details>
-                <label className="admin-order-status-control"><span>Update status</span><select value={order.status} onChange={(event) => changeStatus(order.id, event.target.value)}>{orderStatuses.map((status) => <option key={status} value={status}>{status}</option>)}</select></label>
+                <div className="admin-order-status-controls">
+                  <label className="admin-order-status-control"><span>Payment</span><select value={order.paymentStatus} onChange={(event) => changePaymentStatus(order.id, event.target.value)} aria-label={`Payment status for ${order.id}`}>{paymentStatuses.map((status) => <option key={status} value={status}>{status}</option>)}</select></label>
+                  <label className="admin-order-status-control"><span>Fulfillment</span><select value={order.fulfillmentStatus} onChange={(event) => changeFulfillmentStatus(order.id, event.target.value)} aria-label={`Fulfillment status for ${order.id}`}>{fulfillmentStatuses.map((status) => <option key={status} value={status}>{status}</option>)}</select></label>
+                </div>
               </article>
             ))}
           </div>

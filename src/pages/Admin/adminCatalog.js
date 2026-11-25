@@ -180,6 +180,72 @@ export function adjustAdminInventory({ product, variantId = null, quantity, reas
   });
 }
 
+export function applyAdminInventoryChanges(changes) {
+  const list = Array.isArray(changes) ? changes : [];
+
+  // 1. Validate every change before writing anything.
+  const validated = list.map((change) => {
+    const nextQuantity = Number(change.quantity);
+    if (!Number.isInteger(nextQuantity) || nextQuantity < 0) {
+      throw new Error("Quantity must be a whole number of pieces, zero or higher.");
+    }
+    const reason = String(change.reason || "").trim();
+    if (!reason) throw new Error("Choose a reason for the inventory change.");
+    const note = String(change.note || "").trim();
+    if (reason === "Other" && !note) throw new Error("Add a short note to explain the inventory change.");
+    const product = change.product;
+    if (!product) throw new Error("The product is no longer available. Reload inventory and try again.");
+    if (change.variantId != null) {
+      const variants = Array.isArray(product.variants) ? product.variants : [];
+      if (!variants.some((variant) => String(variant?.id) === String(change.variantId))) {
+        throw new Error("This product option could not be found.");
+      }
+    }
+    return { product, variantId: change.variantId, quantity: nextQuantity, reason, note };
+  });
+
+  // 2. Apply changes in memory so several options of one product accumulate
+  //    on top of each other instead of the last one overwriting the first.
+  const evolving = new Map();
+  const historyEntries = [];
+  const applied = validated.map((change) => {
+    const previousProduct = evolving.get(String(change.product.id)) || change.product;
+    let nextProduct;
+    if (change.variantId != null) {
+      const variants = Array.isArray(previousProduct.variants) ? previousProduct.variants : [];
+      const nextVariants = variants.map((variant) => (String(variant.id) === String(change.variantId) ? { ...variant, stock: change.quantity } : variant));
+      nextProduct = {
+        ...previousProduct,
+        variants: nextVariants,
+        stock: nextVariants.reduce((total, variant) => total + (Number(variant.stock) || 0), 0),
+      };
+    } else {
+      nextProduct = { ...previousProduct, stock: change.quantity };
+    }
+    evolving.set(String(nextProduct.id), nextProduct);
+    historyEntries.push(...makeInventoryHistory(previousProduct, nextProduct, change.reason, change.note));
+    return nextProduct;
+  });
+
+  // 3. Write the catalog once for the whole batch.
+  const catalog = readCatalog();
+  catalog.inventoryHistory = [...historyEntries, ...catalog.inventoryHistory].slice(0, 300);
+  applied.forEach((newProduct) => {
+    const id = String(newProduct.id);
+    if (id.startsWith("kemra-")) {
+      catalog.created = catalog.created.map((item) => (String(item.id) === id ? newProduct : item));
+      if (!catalog.created.some((item) => String(item.id) === id)) catalog.created.push(newProduct);
+    } else {
+      catalog.updated[id] = newProduct;
+    }
+    catalog.deleted = catalog.deleted.filter((item) => item !== id);
+  });
+  if (!writeCatalog(catalog)) {
+    throw new Error("The browser could not save these inventory changes.");
+  }
+  return applied.length;
+}
+
 export function saveAdminProduct(product, { previousProduct = null, inventoryReason = "", inventoryNote = "" } = {}) {
   const catalog = readCatalog();
   const stock = Number(product.stock);

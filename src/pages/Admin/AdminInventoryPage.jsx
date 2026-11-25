@@ -1,8 +1,8 @@
-import { useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useState } from "react";
 import { Link } from "react-router-dom";
-import { FiArrowLeft, FiEdit2, FiPackage, FiSearch } from "react-icons/fi";
+import { FiArrowLeft, FiEdit2, FiPackage, FiSearch, FiX } from "react-icons/fi";
 import { getAdminCollections } from "./adminCollections";
-import { adjustAdminInventory, getInventoryHistory, getLowStockThreshold } from "./adminCatalog";
+import { adjustAdminInventory, applyAdminInventoryChanges, getInventoryHistory, getLowStockThreshold } from "./adminCatalog";
 import { getProducts } from "../../services/products";
 import "./AdminInventoryPage.css";
 
@@ -55,6 +55,11 @@ function AdminInventoryPage() {
   const [adjustmentError, setAdjustmentError] = useState("");
   const [isSavingAdjustment, setIsSavingAdjustment] = useState(false);
   const [notice, setNotice] = useState("");
+  const [selectedRowIds, setSelectedRowIds] = useState([]);
+  const [isBulkEditorOpen, setIsBulkEditorOpen] = useState(false);
+  const [bulkDrafts, setBulkDrafts] = useState({});
+  const [isSavingBulk, setIsSavingBulk] = useState(false);
+  const [bulkError, setBulkError] = useState("");
 
   useEffect(() => {
     const controller = new AbortController();
@@ -73,6 +78,23 @@ function AdminInventoryPage() {
       });
     return () => controller.abort();
   }, [retryToken]);
+
+  const loadProducts = useCallback(async () => {
+    const controller = new AbortController();
+    setIsLoading(true);
+    setLoadError("");
+    try {
+      const catalog = await getProducts({ signal: controller.signal, includeUnpublished: true });
+      if (!controller.signal.aborted) setProducts(catalog);
+    } catch {
+      if (!controller.signal.aborted) {
+        setLoadError("Inventory could not be loaded. Check your connection and try again.");
+        setProducts([]);
+      }
+    } finally {
+      if (!controller.signal.aborted) setIsLoading(false);
+    }
+  }, []);
 
   const rows = useMemo(() => inventoryRows(products, collections), [products, collections]);
   const threshold = getLowStockThreshold();
@@ -106,6 +128,23 @@ function AdminInventoryPage() {
 
   const lowStockCount = rows.filter((row) => row.quantity !== null && row.quantity > 0 && row.quantity <= threshold).length;
   const outOfStockCount = rows.filter((row) => row.quantity === 0).length;
+  const selectedVisibleRows = useMemo(
+    () => visibleRows.filter((row) => selectedRowIds.includes(row.id)),
+    [visibleRows, selectedRowIds]
+  );
+  const bulkChanges = useMemo(
+    () => selectedVisibleRows.map((row) => {
+      const draft = bulkDrafts[row.id] || {};
+      const newQuantity = Number(String(draft.quantity ?? "").trim());
+      return {
+        row,
+        oldQuantity: row.quantity,
+        newQuantity: Number.isInteger(newQuantity) ? newQuantity : null,
+        change: Number.isInteger(newQuantity) ? newQuantity - Number(row.quantity ?? 0) : null,
+      };
+    }),
+    [selectedVisibleRows, bulkDrafts]
+  );
 
   const openAdjustment = (row) => {
     setAdjustmentRow(row);
@@ -144,6 +183,104 @@ function AdminInventoryPage() {
       setAdjustmentError(error.message || "The inventory quantity could not be saved.");
     } finally {
       setIsSavingAdjustment(false);
+    }
+  };
+
+  const allVisibleSelected = visibleRows.length > 0 && visibleRows.every((row) => selectedRowIds.includes(row.id));
+
+  const toggleSelectAll = () => {
+    const ids = visibleRows.map((row) => row.id);
+    const everySelected = ids.length > 0 && ids.every((id) => selectedRowIds.includes(id));
+    setSelectedRowIds((current) => (everySelected
+      ? current.filter((id) => !ids.includes(id))
+      : [...new Set([...current, ...ids])]));
+  };
+
+  const toggleSelectRow = (rowId) => {
+    setSelectedRowIds((current) => (current.includes(rowId)
+      ? current.filter((id) => id !== rowId)
+      : [...current, rowId]));
+  };
+
+  const openBulkEditor = () => {
+    const drafts = {};
+    selectedVisibleRows.forEach((row) => {
+      drafts[row.id] = {
+        quantity: String(row.quantity ?? ""),
+        reason: "",
+        note: "",
+      };
+    });
+    setBulkDrafts(drafts);
+    setBulkError("");
+    setIsBulkEditorOpen(true);
+  };
+
+  const closeBulkEditor = () => {
+    if (isSavingBulk) return;
+    setIsBulkEditorOpen(false);
+    setBulkError("");
+  };
+
+  const updateBulkDraft = (rowId, field, value) => {
+    setBulkDrafts((current) => ({
+      ...current,
+      [rowId]: { ...(current[rowId] || {}), [field]: value },
+    }));
+  };
+
+  const bulkValidationErrors = () => {
+    const errors = [];
+    selectedVisibleRows.forEach((row) => {
+      const draft = bulkDrafts[row.id] || {};
+      const quantityText = String(draft.quantity ?? "").trim();
+      if (!/^\d+$/.test(quantityText) || Number(quantityText) < 0) {
+        errors.push("Every selected row needs a whole quantity of 0 or more.");
+      }
+      if (!draft.reason) {
+        errors.push("Choose a reason for every selected row.");
+      }
+      if (String(draft.reason || "").trim() === "Other" && !String(draft.note || "").trim()) {
+        errors.push("Add a short note for every row with the reason Other.");
+      }
+    });
+    return errors;
+  };
+
+  const saveBulk = async (event) => {
+    event.preventDefault();
+    setBulkError("");
+    const validationErrors = bulkValidationErrors();
+    if (selectedVisibleRows.length === 0) {
+      setBulkError("No rows are selected.");
+      return;
+    }
+    if (validationErrors.length > 0) {
+      setBulkError(validationErrors[0]);
+      return;
+    }
+
+    const changes = selectedVisibleRows.map((row) => ({
+      product: products.find((item) => String(item.id) === row.productId),
+      variantId: row.variantId,
+      quantity: bulkDrafts[row.id]?.quantity,
+      reason: bulkDrafts[row.id]?.reason,
+      note: bulkDrafts[row.id]?.note,
+    }));
+
+    setIsSavingBulk(true);
+    try {
+      const savedCount = applyAdminInventoryChanges(changes);
+      setInventoryHistory(getInventoryHistory());
+      setIsBulkEditorOpen(false);
+      setSelectedRowIds([]);
+      await loadProducts();
+      setNotice(`Inventory updated in this browser preview for ${savedCount} item${savedCount === 1 ? "" : "s"}.`);
+    } catch (error) {
+      setBulkError(error.message || "The inventory changes could not be saved.");
+      await loadProducts();
+    } finally {
+      setIsSavingBulk(false);
     }
   };
 
@@ -208,6 +345,19 @@ function AdminInventoryPage() {
               <option value="quantity-desc">Quantity (high to low)</option>
             </select>
           </label>
+          <button type="button" className={`admin-inventory-select-all${allVisibleSelected ? " is-active" : ""}`} onClick={toggleSelectAll} disabled={visibleRows.length === 0}>
+            <span className="admin-inventory-visually-hidden">Select all visible rows</span>
+            {allVisibleSelected ? "Deselect all" : "Select all"}
+          </button>
+          <button type="button" className="admin-inventory-bulk-edit" onClick={openBulkEditor} disabled={selectedVisibleRows.length === 0}>
+            <FiEdit2 aria-hidden="true" /> <span>Bulk edit</span>
+          </button>
+          {selectedVisibleRows.length > 0 && (
+            <div className="admin-inventory-bulk-bar" role="status">
+              <span><strong>{selectedVisibleRows.length}</strong> selected</span>
+              <button type="button" onClick={() => setSelectedRowIds([])}>Clear selection</button>
+            </div>
+          )}
         </div>
 
         {loadError && <div className="admin-inventory-error" role="alert"><p>{loadError}</p><button type="button" onClick={() => { setIsLoading(true); setLoadError(""); setRetryToken((current) => current + 1); }}>Try again</button></div>}
@@ -215,11 +365,13 @@ function AdminInventoryPage() {
           : visibleRows.length === 0 ? <p className="admin-inventory-state">No inventory items match these filters.</p>
             : <div className="admin-inventory-table-wrap">
               <table className="admin-inventory-table">
-                <thead><tr><th scope="col">Product</th><th scope="col">Collection</th><th scope="col">SKU</th><th scope="col">Quantity</th><th scope="col">Status</th><th scope="col">Actions</th></tr></thead>
+                <thead><tr><th scope="col" className="admin-inventory-check-cell"><input type="checkbox" aria-label="Select all inventory rows" checked={allVisibleSelected} onChange={toggleSelectAll} /></th><th scope="col">Product</th><th scope="col">Collection</th><th scope="col">SKU</th><th scope="col">Quantity</th><th scope="col">Status</th><th scope="col">Actions</th></tr></thead>
                 <tbody>{visibleRows.map((row) => {
                   const status = row.quantity === null ? "Not tracked" : row.quantity === 0 ? "Out of stock" : row.quantity <= threshold ? "Low stock" : "In stock";
                   const statusClass = row.quantity === null ? "is-untracked" : row.quantity === 0 ? "is-empty" : row.quantity <= threshold ? "is-low" : "";
+                  const isSelected = selectedRowIds.includes(row.id);
                   return <tr key={row.id}>
+                    <td data-label="Select" className="admin-inventory-check-cell"><input type="checkbox" aria-label={`Select ${row.title} · ${row.optionLabel}`} checked={isSelected} onChange={() => toggleSelectRow(row.id)} /></td>
                     <td data-label="Product"><strong>{row.title}</strong><small>{row.optionLabel}</small></td>
                     <td data-label="Collection">{row.collectionName}</td>
                     <td data-label="SKU">{row.sku || "—"}</td>
@@ -267,6 +419,111 @@ function AdminInventoryPage() {
           </form>
         </section>
       </div>}
+
+      {isBulkEditorOpen && selectedVisibleRows.length > 0 && (
+        <div className="admin-inventory-dialog-backdrop" onMouseDown={(event) => {
+          if (event.target === event.currentTarget) closeBulkEditor();
+        }}>
+          <section className="admin-inventory-dialog admin-inventory-dialog--wide" role="dialog" aria-modal="true" aria-labelledby="admin-inventory-bulk-title">
+            <header><div><p className="admin-eyebrow">Mass inventory adjustment</p><h2 id="admin-inventory-bulk-title">Bulk edit quantities</h2></div><button type="button" onClick={closeBulkEditor} disabled={isSavingBulk} aria-label="Close bulk editor"><FiX aria-hidden="true" /></button></header>
+            <div className="admin-inventory-dialog-product">
+              <strong>{selectedVisibleRows.length} product{selectedVisibleRows.length === 1 ? "" : "s"} selected</strong>
+              <small>Set each new quantity, then review the changes below. Changes are saved only after you apply them.</small>
+            </div>
+
+            <form onSubmit={saveBulk}>
+              {bulkError && <p className="admin-inventory-dialog-error" role="alert">{bulkError}</p>}
+
+              <table className="admin-inventory-dialog-table">
+                <thead>
+                  <tr>
+                    <th>Product</th><th>Old quantity</th><th>New quantity</th><th>Change</th><th>Reason</th><th>Note</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {bulkChanges.map(({ row, oldQuantity, newQuantity, change }) => {
+                    const draft = bulkDrafts[row.id] || {};
+                    const changeLabel = !Number.isInteger(newQuantity) || change === 0 ? "—" : change > 0 ? `+${change}` : `${change}`;
+                    return <tr key={row.id}>
+                      <td data-label="Product"><strong>{row.title}</strong><small>{row.optionLabel}</small><span className="admin-inventory-dialog-sku">SKU: {row.sku || "—"}</span></td>
+                      <td data-label="Old"><strong>{oldQuantity ?? "—"}</strong></td>
+                      <td data-label="New">
+                        <input
+                          type="number"
+                          min="0"
+                          step="1"
+                          required
+                          disabled={isSavingBulk}
+                          value={draft.quantity}
+                          onChange={(event) => updateBulkDraft(row.id, "quantity", event.target.value)}
+                          aria-label={`New quantity for ${row.title}, ${row.optionLabel}`}
+                        />
+                      </td>
+                      <td data-label="Change"><strong className={change > 0 ? "is-up" : change < 0 ? "is-down" : ""}>{changeLabel}</strong></td>
+                      <td data-label="Reason">
+                        <select required value={draft.reason} disabled={isSavingBulk} onChange={(event) => updateBulkDraft(row.id, "reason", event.target.value)} aria-label={`Reason for ${row.title}`}>
+                          <option value="">Choose a reason</option>
+                          <option value="Inventory correction">Inventory correction</option>
+                          <option value="Inventory count">Inventory count</option>
+                          <option value="Received">Received</option>
+                          <option value="Return restock">Return restock</option>
+                          <option value="Damaged">Damaged</option>
+                          <option value="Theft or loss">Theft or loss</option>
+                          <option value="Promotion or donation">Promotion or donation</option>
+                          <option value="Other">Other</option>
+                        </select>
+                      </td>
+                      <td data-label="Note">
+                        <textarea
+                          rows="2"
+                          maxLength="160"
+                          disabled={isSavingBulk}
+                          value={draft.note || ""}
+                          onChange={(event) => updateBulkDraft(row.id, "note", event.target.value)}
+                          placeholder="Optional note"
+                          aria-label={`Note for ${row.title}`}
+                        />
+                      </td>
+                    </tr>;
+                  })}
+                </tbody>
+              </table>
+
+              <div className="admin-inventory-review">
+                <h3>Review changes before saving</h3>
+                <table className="admin-inventory-dialog-table admin-inventory-dialog-table--review">
+                  <thead>
+                    <tr><th>Product</th><th>Old</th><th>New</th><th>Change</th><th>Reason</th></tr>
+                  </thead>
+                  <tbody>
+                    {bulkChanges.map(({ row, oldQuantity, newQuantity, change }) => {
+                      const draft = bulkDrafts[row.id] || {};
+                      const changeLabel = !Number.isInteger(newQuantity) ? "—" : change > 0 ? `+${change}` : `${change}`;
+                      return <tr key={row.id}>
+                        <td><strong>{row.title}</strong><small>{row.optionLabel}</small></td>
+                        <td>{oldQuantity ?? "—"}</td>
+                        <td>{Number.isInteger(newQuantity) ? newQuantity : "—"}</td>
+                        <td><strong className={change > 0 ? "is-up" : change < 0 ? "is-down" : ""}>{changeLabel}</strong></td>
+                        <td>{draft.reason || "—"}</td>
+                      </tr>;
+                    })}
+                  </tbody>
+                </table>
+              </div>
+
+              <p className="admin-inventory-dialog-hint">
+                {selectedVisibleRows.length} item{selectedVisibleRows.length === 1 ? "" : "s"} selected. Quantity must be a whole number of 0 or more; each row requires a reason. This demo saves changes in this browser and adds them to inventory activity.
+              </p>
+              <footer>
+                <button type="button" onClick={closeBulkEditor} disabled={isSavingBulk}>Cancel</button>
+                <button type="submit" disabled={isSavingBulk}>
+                  {isSavingBulk ? "Saving…" : `Apply changes (${selectedVisibleRows.length})`}
+                </button>
+              </footer>
+            </form>
+          </section>
+        </div>
+      )}
     </div>
   );
 }

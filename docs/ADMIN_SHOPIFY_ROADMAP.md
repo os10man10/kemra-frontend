@@ -55,7 +55,7 @@
 
 **مرجع Shopify:** [Managing orders](https://help.shopify.com/en/manual/fulfillment/managing-orders)، [Order statuses](https://help.shopify.com/en/manual/fulfillment/managing-orders/order-status)، [Order fulfillment](https://help.shopify.com/en/manual/fulfillment)
 
-1. فصل حالة الدفع عن حالة التجهيز والشحن؛ لا نجمعهما في خانة حالة واحدة.
+1. [x] فصل حالة الدفع عن حالة التجهيز والشحن؛ لا نجمعهما في خانة حالة واحدة. الحقلان الآن `paymentStatus` و`fulfillmentStatus`، وكل منهما تحكّم مستقل. الطلبات القديمة ذات الحقل `status` تُقرأ بأمان: التجهيز من قيمتها المعروفة، والدفع `Pending` ما لم تكن القيمة `Paid` صراحةً. الحفظ تجريبي في المتصفح فقط.
 2. إكمال تفاصيل الطلب: بيانات العميل، العناصر والخيارات، العنوان، الإجمالي، والخصم.
 3. إضافة سجل زمني لأحداث الطلب، مثل الإنشاء وتغيير الحالة والتجهيز.
 4. تجهيز واجهة التدفق التجريبي للتجهيز والشحن والإلغاء والمرتجع/الاسترداد بحسب الحالات التي يدعمها Shopify.

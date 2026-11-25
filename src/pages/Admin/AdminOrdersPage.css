@@ -26,7 +26,13 @@
 .admin-order-card__top > div { display: flex; align-items: center; flex-wrap: wrap; gap: 10px; }
 .admin-order-card__top strong { color: #20392e; font-size: 12px; }
 .admin-order-card__top > div span { color: #898b81; font-size: 10px; }
+.admin-order-status-pills { display: flex; gap: 6px; align-items: center; }
+.admin-order-payment-status { padding: 4px 8px; border-radius: 999px; font-size: 9px; font-weight: 700; }
+.admin-order-payment-status.is-pending { color: #705f41; background: #f2eee5; }
+.admin-order-payment-status.is-paid { color: #2d5f38; background: #e8efe6; }
 .admin-order-status { padding: 5px 9px; border-radius: 999px; color: #705f41; background: #f2eee5; font-size: 9px; font-weight: 700; }
+.admin-order-status-controls { display: grid; gap: 10px; margin-top: 14px; }
+.admin-order-status-controls > * { align-items: center; }
 .admin-order-status.is-preparing { color: #725326; background: #f7ecd5; }
 .admin-order-status.is-shipped { color: #345b75; background: #e6eef3; }
 .admin-order-status.is-delivered { color: #35644d; background: #e8efe6; }
