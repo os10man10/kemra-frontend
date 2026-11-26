@@ -34,6 +34,16 @@ public static class AuthEndpoints
     public const string CsrfHeaderName = "X-CSRF-TOKEN";
     public const string LoginRateLimitPolicy = "AdminLogin";
 
+    // Fixed, non-secret values used only to make an unknown-email attempt cost about as much
+    // as a real password verification. The hash is created once in-process, never stored.
+    private const string DummyTimingPassword = "timing-only-not-a-real-password";
+    private static readonly ApplicationUser DummyTimingUser = new()
+    {
+        UserName = "timing-dummy@invalid.local"
+    };
+    private static readonly Lazy<string> DummyTimingHash = new(() =>
+        new PasswordHasher<ApplicationUser>().HashPassword(DummyTimingUser, DummyTimingPassword));
+
     public static IEndpointRouteBuilder MapAuthEndpoints(this IEndpointRouteBuilder endpoints)
     {
         endpoints.MapGet(CsrfRoute, (HttpContext context, IAntiforgery antiforgery) =>
@@ -51,7 +61,8 @@ public static class AuthEndpoints
             LoginRequest request,
             IAntiforgery antiforgery,
             SignInManager<ApplicationUser> signInManager,
-            UserManager<ApplicationUser> userManager) =>
+            UserManager<ApplicationUser> userManager,
+            IPasswordHasher<ApplicationUser> passwordHasher) =>
         {
             if (!await IsCsrfValidAsync(context, antiforgery))
             {
@@ -68,6 +79,10 @@ public static class AuthEndpoints
                 var user = await userManager.FindByEmailAsync(request.Email.Trim());
                 if (user is null)
                 {
+                    // Spend the same password-hashing time as the wrong-password path so an
+                    // unknown email cannot be detected by response timing. The failure stays
+                    // the same generic 401 with no hint about which field was wrong.
+                    VerifyDummyPasswordHash(passwordHasher, request.Password);
                     return InvalidCredentials();
                 }
 
@@ -154,6 +169,19 @@ public static class AuthEndpoints
 
         await signInManager.SignInAsync(user, isPersistent: false);
         return Results.Ok(new LoginResponse(true));
+    }
+
+    /// <summary>
+    /// Verifies a submitted password against a fixed dummy hash without touching the user
+    /// store. Exposed so tests can prove the timing path works with no database.
+    /// </summary>
+    public static PasswordVerificationResult VerifyDummyPasswordHash(
+        IPasswordHasher<ApplicationUser> passwordHasher,
+        string password)
+    {
+        ArgumentNullException.ThrowIfNull(passwordHasher);
+        return passwordHasher.VerifyHashedPassword(
+            DummyTimingUser, DummyTimingHash.Value, password ?? string.Empty);
     }
 
     private static async Task<bool> IsCsrfValidAsync(HttpContext context, IAntiforgery antiforgery)

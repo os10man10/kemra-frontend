@@ -498,7 +498,12 @@ public static class AdminCatalogEndpointChecks
     }
 
     private static HttpClient CreateCookieClient(HttpClient client) =>
-        new(new HttpClientHandler { UseCookies = true })
+        new(new HttpClientHandler
+        {
+            UseCookies = true,
+            // Test-only: accept the local development certificate used by the smoke app.
+            ServerCertificateCustomValidationCallback = (_, _, _, _) => true
+        })
         {
             BaseAddress = client.BaseAddress
         };

@@ -20,6 +20,12 @@ public static class KemraApi
 {
     public const string CorsPolicyName = "KemraFrontend";
 
+    /// <summary>Minimum admin password length, shared with the local Owner provisioning command.</summary>
+    public const int AdminPasswordMinimumLength = 12;
+
+    /// <summary>Admin session lifetime. Sliding renewal is enabled so an active owner is not logged out mid-task.</summary>
+    public static readonly TimeSpan AdminSessionLifetime = TimeSpan.FromHours(8);
+
     public static WebApplication CreateApp(string[] args)
     {
         var builder = WebApplication.CreateBuilder(args);
@@ -36,9 +42,7 @@ public static class KemraApi
             options.Cookie.Name = ".Kemra.Antiforgery";
             options.Cookie.HttpOnly = true;
             options.Cookie.SameSite = SameSiteMode.Lax;
-            options.Cookie.SecurePolicy = builder.Environment.IsDevelopment()
-                ? CookieSecurePolicy.None
-                : CookieSecurePolicy.Always;
+            options.Cookie.SecurePolicy = CookieSecurePolicy.Always;
         });
 
         // The SQL Server provider is configured here, but no connection string is stored in
@@ -84,6 +88,7 @@ public static class KemraApi
                 options.Lockout.AllowedForNewUsers = true;
                 options.Lockout.MaxFailedAccessAttempts = 5;
                 options.Lockout.DefaultLockoutTimeSpan = TimeSpan.FromMinutes(5);
+                options.Password.RequiredLength = AdminPasswordMinimumLength;
             })
             .AddRoles<ApplicationRole>()
             .AddEntityFrameworkStores<KemraDbContext>()
@@ -96,9 +101,9 @@ public static class KemraApi
             {
                 options.Cookie.HttpOnly = true;
                 options.Cookie.SameSite = SameSiteMode.Lax;
-                options.Cookie.SecurePolicy = builder.Environment.IsDevelopment()
-                    ? CookieSecurePolicy.None
-                    : CookieSecurePolicy.Always;
+                options.Cookie.SecurePolicy = CookieSecurePolicy.Always;
+                options.ExpireTimeSpan = AdminSessionLifetime;
+                options.SlidingExpiration = true;
                 options.Events.OnRedirectToLogin = context =>
                     WriteApiProblemAsync(context.HttpContext, StatusCodes.Status401Unauthorized, "Unauthorized");
                 options.Events.OnRedirectToAccessDenied = context =>

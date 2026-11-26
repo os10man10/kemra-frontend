@@ -149,7 +149,7 @@ public static class OwnerProvisioningChecks
             var emptyRequest = await AdminOwnerProvisioning.ReadRequestAsync(empty, "test-server", "KemraDev");
 
             var mismatch = new FakeProvisioningConsole(
-                ["KemraDev", "owner@example.com"], ["Secret123!", "Secret124!"]);
+                ["KemraDev", "owner@example.com"], ["Secret1234!A", "Secret1245!A"]);
             var mismatchRequest = await AdminOwnerProvisioning.ReadRequestAsync(
                 mismatch, "test-server", "KemraDev");
 
@@ -158,13 +158,25 @@ public static class OwnerProvisioningChecks
                 && empty.Output.Any(line => line.Contains("required", StringComparison.Ordinal))
                 && mismatch.Output.Any(line => line.Contains("did not match", StringComparison.Ordinal))
                 && !string.Join("\n", empty.Output).Contains("Secret123!", StringComparison.Ordinal)
-                && !string.Join("\n", mismatch.Output).Contains("Secret123!", StringComparison.Ordinal)
-                && !string.Join("\n", mismatch.Output).Contains("Secret124!", StringComparison.Ordinal);
+                && !string.Join("\n", mismatch.Output).Contains("Secret1234!A", StringComparison.Ordinal)
+                && !string.Join("\n", mismatch.Output).Contains("Secret1245!A", StringComparison.Ordinal);
+        });
+
+        await checkAsync("A shorter-than-12 owner password is rejected before any store write", async () =>
+        {
+            var console = new FakeProvisioningConsole(
+                ["KemraDev", "owner@example.com"], ["Short1!", "Short1!"]);
+            var request = await AdminOwnerProvisioning.ReadRequestAsync(console, "test-server", "KemraDev");
+
+            return request is null
+                && console.ReadSecretCount == 2
+                && console.Output.Any(line => line.Contains("at least 12 characters", StringComparison.Ordinal))
+                && !string.Join("\n", console.Output).Contains("Short1!", StringComparison.Ordinal);
         });
 
         await checkAsync("Valid input is collected through hidden reads and never echoed", async () =>
         {
-            const string password = "S3cret!pass";
+            const string password = "S3cret!pass2026";
             var console = new FakeProvisioningConsole(
                 ["KemraDev", "  owner@example.com  "], [password, password]);
 

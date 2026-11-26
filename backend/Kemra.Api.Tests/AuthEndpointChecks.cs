@@ -54,7 +54,33 @@ public static class AuthEndpointChecks
                     && setCookie.Any(value => value.Contains(".Kemra.Antiforgery", StringComparison.Ordinal));
             });
 
+            await checkAsync("Development antiforgery cookie carries the Secure attribute", async () =>
+            {
+                // A fresh jar is needed: an existing antiforgery cookie is not re-issued.
+                using var fresh = CreateCookieClient(client);
+                var response = await fresh.GetAsync(AuthEndpoints.CsrfRoute);
+                var setCookie = response.Headers.TryGetValues("Set-Cookie", out var values)
+                    ? values.ToArray()
+                    : [];
+
+                return setCookie.Any(value =>
+                    value.Contains(".Kemra.Antiforgery", StringComparison.Ordinal)
+                    && value.Contains("secure", StringComparison.OrdinalIgnoreCase));
+            });
+
             var csrfToken = await GetCsrfTokenAsync(cookies);
+
+            await checkAsync("Unknown-email timing verification fails generically without a database", () =>
+            {
+                using var scope = app.Services.CreateScope();
+                var hasher = scope.ServiceProvider.GetRequiredService<IPasswordHasher<ApplicationUser>>();
+                var wrong = AuthEndpoints.VerifyDummyPasswordHash(hasher, "NotARealPassword1!");
+                var empty = AuthEndpoints.VerifyDummyPasswordHash(hasher, string.Empty);
+
+                return Task.FromResult(
+                    wrong == PasswordVerificationResult.Failed
+                    && empty == PasswordVerificationResult.Failed);
+            });
 
             await checkAsync("Login without a CSRF header is rejected", async () =>
             {
@@ -300,7 +326,13 @@ public static class AuthEndpointChecks
     }
 
     private static HttpClient CreateCookieClient(HttpClient client) =>
-        new(new HttpClientHandler { UseCookies = true })
+        new(new HttpClientHandler
+        {
+            UseCookies = true,
+            // Test-only: the smoke app uses a local ASP.NET Core development certificate that
+            // is deliberately not added to the machine trust store.
+            ServerCertificateCustomValidationCallback = (_, _, _, _) => true
+        })
         {
             BaseAddress = client.BaseAddress
         };

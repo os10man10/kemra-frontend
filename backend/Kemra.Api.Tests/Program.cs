@@ -65,7 +65,10 @@ async Task WithAppAsync(
     var args = new List<string>
     {
         "--environment", environment,
-        "--urls", "http://127.0.0.1:0",
+        // Secure cookies are never sent over plain http by the .NET cookie jar. Test apps
+        // therefore use the local development certificate over https. Kestrel rejects
+        // dynamic ports with the "localhost" host name, so bind the loopback IP directly.
+        "--urls", "https://127.0.0.1:0",
         "--contentRoot", apiContentRoot,
         // Test process only: even the default provider configuration must not depend on
         // Windows Event Log access. SmokeIsolationChecks also clears the provider list.
@@ -104,7 +107,15 @@ async Task WithAppAsync(
             throw new InvalidOperationException("Kestrel did not report a bound address.");
         }
 
-        using var client = new HttpClient { BaseAddress = new Uri(boundAddress) };
+        // Test-only certificate acceptance: the harness never changes the machine trust
+        // store and never writes a certificate or secret into the repository.
+        using var client = new HttpClient(new HttpClientHandler
+        {
+            ServerCertificateCustomValidationCallback = (_, _, _, _) => true
+        })
+        {
+            BaseAddress = new Uri(boundAddress)
+        };
         await runChecks(app, client);
     }
     finally

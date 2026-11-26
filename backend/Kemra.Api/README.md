@@ -24,11 +24,12 @@ curl http://localhost:5080/api/v1/health
 
 ### دخول الأدمن
 
-- `GET /api/v1/admin/auth/csrf`: يصدر request token في الحقل `token` ويخزّن كوكي `.Kemra.Antiforgery` HttpOnly؛ الرد `no-store`. لا يقرأ العميل الكوكي بل يرسل القيمة في الترويسة `X-CSRF-TOKEN`.
-- `POST /api/v1/admin/auth/login`: جسم `{ "email": "...", "password": "..." }`؛ يتطلب CSRF صالحًا. يستخدم `SignInManager.CheckPasswordSignInAsync` مع `lockoutOnFailure: true` ثم يتحقق من دور `Owner`، ولا يصدر كوكي الجلسة إلا بعد نجاح الاثنين. أي فشل (بريد غير معروف، كلمة خطأ، قفل، أو دور غير Owner) يعطي `401` عامًا؛ أخطاء المخزن تعطي `503` عامًا. مسار الدخول محدد بـ5 محاولات/دقيقة لكل IP ويرد `429` بعدها.
+- `GET /api/v1/admin/auth/csrf`: يصدر request token في الحقل `token` ويخزّن كوكي `.Kemra.Antiforgery` HttpOnly و`Secure` في كل البيئات؛ الرد `no-store`. لا يقرأ العميل الكوكي بل يرسل القيمة في الترويسة `X-CSRF-TOKEN`.
+- `POST /api/v1/admin/auth/login`: جسم `{ "email": "...", "password": "..." }`؛ يتطلب CSRF صالحًا. يستخدم `SignInManager.CheckPasswordSignInAsync` مع `lockoutOnFailure: true` ثم يتحقق من دور `Owner`، ولا يصدر كوكي الجلسة إلا بعد نجاح الاثنين. أي فشل (بريد غير معروف، كلمة خطأ، قفل، أو دور غير Owner) يعطي `401` عامًا؛ أخطاء المخزن تعطي `503` عامًا. عند إيميل غير معروف تُشغَّل تجزئة وهمية عبر `PasswordHasher` لإقارب زمن الرد من كلمة مرور خاطئة، دون تغيير الرسالة أو الكشف عن وجود الحساب. مسار الدخول محدد بـ5 محاولات/دقيقة لكل IP ويرد `429` بعدها.
 - `GET /api/v1/admin/auth/session`: محمي بـ`AdminOwnerOnly`؛ يرد `{ "authenticated": true }` فقط، بلا بريد أو دور أو معرّف. المجهول يحصل على `401` وغير Owner على `403`.
 - ما من ردّ دخول أو خروج يعيد CSRF؛ بعد أي تغيير جلسة يجب طلب `GET /api/v1/admin/auth/csrf` من جديد، وهو يصدر رمزًا مناسبًا للهوية الحالية.
 - `POST /api/v1/admin/auth/logout`: محمي بسياسة `AdminOwnerOnly` وCSRF.
+- كوكي الجلسة `Secure` و`HttpOnly` و`SameSite=Lax` في كل البيئات، مع مدة 8 ساعات وتمديد منزلق عند النشاط. على `http://localhost` يتعامل Chrome وFirefox مع الكوكي الآمن، أما Safari فيحتاج HTTPS محليًا؛ تعمل فحوص smoke على `https://127.0.0.1` بشهادة تطوير محلية ورد تحقق شهادة خاص بالاختبار فقط.
 - CORS يسمح بالـcredentials فقط مع `Cors:AllowedOrigins` (أربعة origins في `Development`)، بلا wildcard. لا توجد مسارات تسجيل أو استعادة كلمة مرور أو 2FA أو إدارة حسابات عبر HTTP.
 - **مؤجل:** إثبات تسجيل دخول ناجح بكلمة مرور حقيقية مقابل مخزن Identity على قاعدة منفصلة؛ فحوص المشروع الحالية تختبر البنية وCSRF وCORS والـrate limit وسياسة الخروج دون قاعدة بيانات.
 
@@ -58,7 +59,7 @@ GET /openapi/v1.json
 - `KemraDbContext` يرث `IdentityDbContext<ApplicationUser, ApplicationRole, int>` ويستدعي `base.OnModelCreating(modelBuilder)` قبل إعدادات Kemra؛ `ApplicationUser` و`ApplicationRole` بلا حقول مخصصة.
 - المخطط `Version1` الافتراضي بأسماء `AspNet*`: `AspNetUsers`, `AspNetRoles`, `AspNetUserRoles`, `AspNetUserClaims`, `AspNetRoleClaims`, `AspNetUserLogins`, `AspNetUserTokens`. لا يوجد `AspNetUserPasskeys` ولا إعداد `Version3`.
 - `InventoryMovements.OrderId?` و`UserId?` يشيران إلى `Orders.Id` و`AspNetUsers.Id` بـ`DeleteBehavior.Restrict` والفهارس `IX_InventoryMovements_OrderId` و`IX_InventoryMovements_UserId`؛ لا يُضاف `ActorUserId` إلى `OrderEvents`.
-- سُجّلت في الخطوة 1b من المرحلة 3 خدمات Identity (`AddIdentityCore<ApplicationUser>()`، `AddRoles<ApplicationRole>()`، `AddEntityFrameworkStores<KemraDbContext>()`، `AddSignInManager()`)، ومخططات Cookie/default على `IdentityConstants.ApplicationScheme` مع `401`/`403` بصيغة Problem Details، وسياسة `AdminOwnerOnly` بدور `Owner` فقط، و`UseAuthentication()`/`UseAuthorization()`.
+- سُجّلت في الخطوة 1b من المرحلة 3 خدمات Identity (`AddIdentityCore<ApplicationUser>()`، `AddRoles<ApplicationRole>()`، `AddEntityFrameworkStores<KemraDbContext>()`، `AddSignInManager()`)، ومخططات Cookie/default على `IdentityConstants.ApplicationScheme` مع `401`/`403` بصيغة Problem Details، وسياسة `AdminOwnerOnly` بدور `Owner` فقط، و`UseAuthentication()`/`UseAuthorization()`. في الخطوة A رُفع `Password.RequiredLength` إلى 12، ويطبّق أمر `--provision-owner` الحد نفسه قبل أي كتابة.
 - أُضيفت شريحة الدخول والخروج بـCookie مع CSRF وقفل Identity وrate limit لكل IP؛ الخروج محمي بـ`AdminOwnerOnly`. لا يوجد تسجيل عام أو bootstrap عبر HTTP، ولا endpoints إدارية إنتاجية أخرى، ولم يُختبر تسجيل دخول حقيقي على قاعدة منفصلة.
 
 ## نموذج البنرات
@@ -102,6 +103,7 @@ dotnet run --project Kemra.Api
 
 - كل المسارات تحت بادئة قابلة للإصدار `/api/v1`.
 - CORS يقرأ `Cors:AllowedOrigins` من الإعدادات؛ البيئة الافتراضية لا تسمح بأي origin.
+- `AllowedHosts: "*"` يبقى كما هو في `Development`؛ تحديد دومين `Production` قرار مفتوح في المرحلة 11، مع HTTPS redirection وHSTS وForwardedHeaders التي لم تُفعّل بعد. حد الدخول المعتمد على IP يحتاج ضبط proxy صحيحًا خلف أي reverse proxy.
 - لا أسرار ولا connection strings هنا، ولم يُضف إعداد دائم؛ يُمرَّر `ConnectionStrings:Kemra` لعملية التشغيل عند الحاجة فقط.
 - تحقق Migrations: طُبقت السلسلة الكاملة (7) ورُجعت إلى `0` على `KemraMigrationCheck_20261126` ثم حُذفت القاعدة؛ `KemraDev` بقيت عند `20261125170935_InitialCatalog` مع 11 جدول كتالوج و5 صفوف `Audiences`. لا يسمح هذا التحقق بتطبيق migrations عليها.
 - لم تُضف بعد: خدمة الخصومات أو تطبيقها ورفع الوسائط وواجهات الطلبات وإدارة المخزون وواجهات البنرات؛ سُجّلت البنية الأساسية للمصادقة والسياسة في الخطوة 1b من المرحلة 3، وأُضيفت شريحة الدخول والخروج بـCookie وCSRF، بينما الصلاحيات التشغيلية للواجهات الإدارية ما زالت مؤجلة. واجهات قراءة الكتالوج أُضيفت مبكرًا ضمن عمل المرحلة 5 ولا تُحسب إنجازًا للمرحلة 2.

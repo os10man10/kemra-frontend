@@ -69,14 +69,17 @@ public static class AuthInfrastructureChecks
                 return Task.FromResult(signInManager.AuthenticationScheme == IdentityConstants.ApplicationScheme);
             });
 
-            await checkAsync("Development cookie is HttpOnly, SameSite=Lax and SecurePolicy=None", () =>
+            await checkAsync("Development cookie is HttpOnly, SameSite=Lax, SecurePolicy=Always and has an 8-hour sliding lifetime", () =>
             {
                 var options = app.Services.GetRequiredService<IOptionsMonitor<CookieAuthenticationOptions>>()
                     .Get(IdentityConstants.ApplicationScheme);
                 return Task.FromResult(
                     options.Cookie.HttpOnly
                     && options.Cookie.SameSite == SameSiteMode.Lax
-                    && options.Cookie.SecurePolicy == CookieSecurePolicy.None
+                    && options.Cookie.SecurePolicy == CookieSecurePolicy.Always
+                    && options.ExpireTimeSpan == KemraApi.AdminSessionLifetime
+                    && options.ExpireTimeSpan > TimeSpan.Zero
+                    && options.SlidingExpiration
                     && options.Events.OnRedirectToLogin is not null
                     && options.Events.OnRedirectToAccessDenied is not null);
             });
@@ -149,7 +152,7 @@ public static class AuthInfrastructureChecks
                     && options.Cookie.Name == ".Kemra.Antiforgery"
                     && options.Cookie.HttpOnly
                     && options.Cookie.SameSite == SameSiteMode.Lax
-                    && options.Cookie.SecurePolicy == CookieSecurePolicy.None);
+                    && options.Cookie.SecurePolicy == CookieSecurePolicy.Always);
             });
 
             await checkAsync("Identity lockout is enabled for new users with five attempts and five minutes", () =>
@@ -159,6 +162,14 @@ public static class AuthInfrastructureChecks
                     options.Lockout.AllowedForNewUsers
                     && options.Lockout.MaxFailedAccessAttempts == 5
                     && options.Lockout.DefaultLockoutTimeSpan == TimeSpan.FromMinutes(5));
+            });
+
+            await checkAsync("Identity requires admin passwords of at least 12 characters", () =>
+            {
+                var options = app.Services.GetRequiredService<IOptions<IdentityOptions>>().Value;
+                return Task.FromResult(
+                    options.Password.RequiredLength == KemraApi.AdminPasswordMinimumLength
+                    && options.Password.RequiredLength >= 12);
             });
 
             await checkAsync("Login is rate limited; logout and session require the Owner policy", () =>
@@ -215,13 +226,15 @@ public static class AuthInfrastructureChecks
 
         await withAppAsync("Production", async (app, _) =>
         {
-            await checkAsync("Non-Development cookie forces SecurePolicy=Always", () =>
+            await checkAsync("Production cookie keeps SecurePolicy=Always with the sliding lifetime", () =>
             {
                 var options = app.Services.GetRequiredService<IOptionsMonitor<CookieAuthenticationOptions>>()
                     .Get(IdentityConstants.ApplicationScheme);
                 return Task.FromResult(
                     options.Cookie.HttpOnly
-                    && options.Cookie.SecurePolicy == CookieSecurePolicy.Always);
+                    && options.Cookie.SecurePolicy == CookieSecurePolicy.Always
+                    && options.ExpireTimeSpan == KemraApi.AdminSessionLifetime
+                    && options.SlidingExpiration);
             });
         }, null);
     }

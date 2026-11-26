@@ -195,9 +195,16 @@ public static class AdminOwnerProvisioning
             return "Owner password is required. Nothing was changed.";
         }
 
-        return string.Equals(password, confirmation, StringComparison.Ordinal)
+        if (!string.Equals(password, confirmation, StringComparison.Ordinal))
+        {
+            return "Passwords did not match. Nothing was changed.";
+        }
+
+        // Mirror the Identity policy here so a too-short password is rejected interactively
+        // instead of being surfaced as a generic Identity validation failure later.
+        return password.Length >= KemraApi.AdminPasswordMinimumLength
             ? null
-            : "Passwords did not match. Nothing was changed.";
+            : $"Owner password must be at least {KemraApi.AdminPasswordMinimumLength} characters. Nothing was changed.";
     }
 
     /// <summary>Case-sensitive match of the typed database name, ignoring accidental outer spaces.</summary>
