@@ -1,0 +1,297 @@
+using System.Net;
+using System.Text.Json;
+using Kemra.Api;
+using Kemra.Api.Endpoints;
+using Kemra.Api.Models;
+using Microsoft.AspNetCore.Antiforgery;
+using Microsoft.AspNetCore.Authentication;
+using Microsoft.AspNetCore.Authentication.Cookies;
+using Microsoft.AspNetCore.Authorization;
+using Microsoft.AspNetCore.Authorization.Infrastructure;
+using Microsoft.AspNetCore.Builder;
+using Microsoft.AspNetCore.Http;
+using Microsoft.AspNetCore.Identity;
+using Microsoft.AspNetCore.Identity.EntityFrameworkCore;
+using Microsoft.AspNetCore.Mvc;
+using Microsoft.AspNetCore.RateLimiting;
+using Microsoft.AspNetCore.Routing;
+using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Options;
+
+namespace Kemra.Api.Tests;
+
+/// <summary>
+/// Harness-only checks for the 1b auth infrastructure. They inspect service registration,
+/// cookie options and a test-scheme probe endpoint; no Identity store is queried and no
+/// database connection is opened.
+/// </summary>
+public static class AuthInfrastructureChecks
+{
+    public const string ProbeRoute = "/__smoke/admin-probe";
+
+    public static async Task RunAsync(
+        Func<string, Func<Task<bool>>, Task> checkAsync,
+        Func<string, Func<WebApplication, HttpClient, Task>, Action<WebApplication>?, Task> withAppAsync)
+    {
+        await withAppAsync("Development", async (app, client) =>
+        {
+            await checkAsync("Identity stores and managers are registered without any account or role data", () =>
+            {
+                using var scope = app.Services.CreateScope();
+                var services = scope.ServiceProvider;
+                return Task.FromResult(
+                    services.GetService<IUserStore<ApplicationUser>>() is not null
+                    && services.GetService<IRoleStore<ApplicationRole>>() is not null
+                    && services.GetService<UserManager<ApplicationUser>>() is not null
+                    && services.GetService<RoleManager<ApplicationRole>>() is not null
+                    && services.GetService<SignInManager<ApplicationUser>>() is not null);
+            });
+
+            await checkAsync("Default authenticate, challenge and sign-in schemes use IdentityConstants.ApplicationScheme", async () =>
+            {
+                var schemes = app.Services.GetRequiredService<IAuthenticationSchemeProvider>();
+                var schemeName = IdentityConstants.ApplicationScheme;
+                var authenticate = await schemes.GetDefaultAuthenticateSchemeAsync();
+                var challenge = await schemes.GetDefaultChallengeSchemeAsync();
+                var signIn = await schemes.GetDefaultSignInSchemeAsync();
+                var registered = await schemes.GetSchemeAsync(schemeName);
+
+                return authenticate?.Name == schemeName
+                    && challenge?.Name == schemeName
+                    && signIn?.Name == schemeName
+                    && registered is not null;
+            });
+
+            await checkAsync("SignInManager signs in with the Identity application scheme", () =>
+            {
+                using var scope = app.Services.CreateScope();
+                var signInManager = scope.ServiceProvider.GetRequiredService<SignInManager<ApplicationUser>>();
+                return Task.FromResult(signInManager.AuthenticationScheme == IdentityConstants.ApplicationScheme);
+            });
+
+            await checkAsync("Development cookie is HttpOnly, SameSite=Lax and SecurePolicy=None", () =>
+            {
+                var options = app.Services.GetRequiredService<IOptionsMonitor<CookieAuthenticationOptions>>()
+                    .Get(IdentityConstants.ApplicationScheme);
+                return Task.FromResult(
+                    options.Cookie.HttpOnly
+                    && options.Cookie.SameSite == SameSiteMode.Lax
+                    && options.Cookie.SecurePolicy == CookieSecurePolicy.None
+                    && options.Events.OnRedirectToLogin is not null
+                    && options.Events.OnRedirectToAccessDenied is not null);
+            });
+
+            await checkAsync("Cookie login challenge returns 401 Problem Details without a redirect", () =>
+                InvokeCookieEventAsync(app, "/Account/Login", StatusCodes.Status401Unauthorized));
+
+            await checkAsync("Cookie access-denied event returns 403 Problem Details without a redirect", () =>
+                InvokeCookieEventAsync(app, "/Account/AccessDenied", StatusCodes.Status403Forbidden));
+
+            await checkAsync("AdminOwnerOnly policy requires exactly the Owner role", async () =>
+            {
+                var provider = app.Services.GetRequiredService<IAuthorizationPolicyProvider>();
+                var policy = await provider.GetPolicyAsync(AdminPolicies.OwnerOnly);
+                var rolesRequirement = policy?.Requirements.OfType<RolesAuthorizationRequirement>().SingleOrDefault();
+                return policy is not null
+                    && rolesRequirement is not null
+                    && rolesRequirement.AllowedRoles.SequenceEqual([AdminRoles.Owner]);
+            });
+
+            await checkAsync("Health and catalog endpoints have no authorization metadata", () =>
+            {
+                var publicPaths = GetRouteEndpoints(app).Where(endpoint =>
+                    endpoint.RoutePattern.RawText == HealthEndpoints.Route
+                    || (endpoint.RoutePattern.RawText?.StartsWith("/api/v1/catalog", StringComparison.Ordinal) ?? false))
+                    .ToArray();
+
+                return Task.FromResult(
+                    publicPaths.Length >= 4
+                    && publicPaths.All(endpoint => endpoint.Metadata.GetMetadata<IAuthorizeData>() is null));
+            });
+
+            await checkAsync("Only CSRF, login, logout and session are mapped under the admin path", () =>
+            {
+                var routes = GetRouteEndpoints(app)
+                    .Select(endpoint => endpoint.RoutePattern.RawText ?? string.Empty)
+                    .ToArray();
+
+                var adminRoutes = routes
+                    .Where(route => route.StartsWith("/api/v1/admin", StringComparison.Ordinal))
+                    .OrderBy(route => route, StringComparer.Ordinal)
+                    .ToArray();
+
+                string[] expected =
+                [
+                    AuthEndpoints.CsrfRoute,
+                    AuthEndpoints.LoginRoute,
+                    AuthEndpoints.LogoutRoute,
+                    AuthEndpoints.SessionRoute,
+                    // GET and POST share the same category route.
+                    AdminCatalogEndpoints.CategoriesRoute,
+                    AdminCatalogEndpoints.CategoriesRoute
+                ];
+                Array.Sort(expected, StringComparer.Ordinal);
+
+                return Task.FromResult(
+                    adminRoutes.SequenceEqual(expected)
+                    && !routes.Any(route =>
+                        route is "/login" or "/logout" or "/register"
+                        || route.Contains("forgot-password", StringComparison.OrdinalIgnoreCase)
+                        || route.Contains("reset-password", StringComparison.OrdinalIgnoreCase)
+                        || route.Contains("2fa", StringComparison.OrdinalIgnoreCase)));
+            });
+
+            await checkAsync("Antiforgery uses the X-CSRF-TOKEN header and an HttpOnly cookie", () =>
+            {
+                var options = app.Services.GetRequiredService<IOptions<AntiforgeryOptions>>().Value;
+                return Task.FromResult(
+                    options.HeaderName == AuthEndpoints.CsrfHeaderName
+                    && options.Cookie.Name == ".Kemra.Antiforgery"
+                    && options.Cookie.HttpOnly
+                    && options.Cookie.SameSite == SameSiteMode.Lax
+                    && options.Cookie.SecurePolicy == CookieSecurePolicy.None);
+            });
+
+            await checkAsync("Identity lockout is enabled for new users with five attempts and five minutes", () =>
+            {
+                var options = app.Services.GetRequiredService<IOptions<IdentityOptions>>().Value;
+                return Task.FromResult(
+                    options.Lockout.AllowedForNewUsers
+                    && options.Lockout.MaxFailedAccessAttempts == 5
+                    && options.Lockout.DefaultLockoutTimeSpan == TimeSpan.FromMinutes(5));
+            });
+
+            await checkAsync("Login is rate limited; logout and session require the Owner policy", () =>
+            {
+                var endpoints = GetRouteEndpoints(app);
+                var login = endpoints.SingleOrDefault(endpoint =>
+                    endpoint.RoutePattern.RawText == AuthEndpoints.LoginRoute);
+                var logout = endpoints.SingleOrDefault(endpoint =>
+                    endpoint.RoutePattern.RawText == AuthEndpoints.LogoutRoute);
+                var session = endpoints.SingleOrDefault(endpoint =>
+                    endpoint.RoutePattern.RawText == AuthEndpoints.SessionRoute);
+
+                return Task.FromResult(
+                    login?.Metadata.GetMetadata<EnableRateLimitingAttribute>()?.PolicyName
+                        == AuthEndpoints.LoginRateLimitPolicy
+                    && logout?.Metadata.GetMetadata<IAuthorizeData>()?.Policy == AdminPolicies.OwnerOnly
+                    && session?.Metadata.GetMetadata<IAuthorizeData>()?.Policy == AdminPolicies.OwnerOnly);
+            });
+
+            await checkAsync("Anonymous probe is rejected with 401 and no redirect", async () =>
+            {
+                var response = await client.GetAsync(ProbeRoute);
+                Console.WriteLine($"      status = {(int)response.StatusCode} {response.StatusCode}");
+                return response.StatusCode == HttpStatusCode.Unauthorized
+                    && response.Headers.Location is null;
+            });
+
+            await checkAsync("Test identity without Owner is rejected with 403 and no redirect", async () =>
+            {
+                using var request = new HttpRequestMessage(HttpMethod.Get, ProbeRoute);
+                request.Headers.Add(TestAuthHandler.RoleHeader, "Viewer");
+                var response = await client.SendAsync(request);
+                Console.WriteLine($"      status = {(int)response.StatusCode} {response.StatusCode}");
+                return response.StatusCode == HttpStatusCode.Forbidden
+                    && response.Headers.Location is null;
+            });
+
+            await checkAsync("Test identity with Owner is accepted", async () =>
+            {
+                using var request = new HttpRequestMessage(HttpMethod.Get, ProbeRoute);
+                request.Headers.Add(TestAuthHandler.RoleHeader, AdminRoles.Owner);
+                var response = await client.SendAsync(request);
+                Console.WriteLine($"      status = {(int)response.StatusCode} {response.StatusCode}");
+                return response.StatusCode == HttpStatusCode.OK;
+            });
+
+            await checkAsync("Health remains publicly available after adding authorization", async () =>
+            {
+                var response = await client.GetAsync(HealthEndpoints.Route);
+                Console.WriteLine($"      status = {(int)response.StatusCode} {response.StatusCode}");
+                return response.StatusCode == HttpStatusCode.OK;
+            });
+        }, ConfigureTestApp);
+
+        await withAppAsync("Production", async (app, _) =>
+        {
+            await checkAsync("Non-Development cookie forces SecurePolicy=Always", () =>
+            {
+                var options = app.Services.GetRequiredService<IOptionsMonitor<CookieAuthenticationOptions>>()
+                    .Get(IdentityConstants.ApplicationScheme);
+                return Task.FromResult(
+                    options.Cookie.HttpOnly
+                    && options.Cookie.SecurePolicy == CookieSecurePolicy.Always);
+            });
+        }, null);
+    }
+
+    /// <summary>Adds a harness-only test scheme and probe endpoint to the test app instance.</summary>
+    public static void ConfigureTestApp(WebApplication app)
+    {
+        app.Services.GetRequiredService<IAuthenticationSchemeProvider>()
+            .AddScheme(new AuthenticationScheme(
+                TestAuthHandler.SchemeName,
+                TestAuthHandler.SchemeName,
+                typeof(TestAuthHandler)));
+
+        var policy = new AuthorizationPolicyBuilder(TestAuthHandler.SchemeName)
+            .RequireRole(AdminRoles.Owner)
+            .Build();
+
+        app.MapGet(ProbeRoute, () => Results.Ok(new { authenticated = true }))
+            .RequireAuthorization(policy);
+    }
+
+    private static RouteEndpoint[] GetRouteEndpoints(WebApplication app) =>
+        app.Services.GetServices<EndpointDataSource>()
+            .SelectMany(source => source.Endpoints)
+            .OfType<RouteEndpoint>()
+            .ToArray();
+
+    private static async Task<bool> InvokeCookieEventAsync(
+        WebApplication app,
+        string redirectUri,
+        int expectedStatus)
+    {
+        var options = app.Services.GetRequiredService<IOptionsMonitor<CookieAuthenticationOptions>>()
+            .Get(IdentityConstants.ApplicationScheme);
+        var body = new MemoryStream();
+        var context = new DefaultHttpContext
+        {
+            RequestServices = app.Services,
+            Response = { Body = body }
+        };
+        var scheme = new AuthenticationScheme(
+            IdentityConstants.ApplicationScheme,
+            IdentityConstants.ApplicationScheme,
+            typeof(CookieAuthenticationHandler));
+
+        var redirectContext = new RedirectContext<CookieAuthenticationOptions>(
+            context, scheme, options, new AuthenticationProperties(), redirectUri);
+
+        if (expectedStatus == StatusCodes.Status401Unauthorized && options.Events.OnRedirectToLogin is not null)
+        {
+            await options.Events.OnRedirectToLogin(redirectContext);
+        }
+        else if (options.Events.OnRedirectToAccessDenied is not null)
+        {
+            await options.Events.OnRedirectToAccessDenied(redirectContext);
+        }
+        else
+        {
+            return false;
+        }
+
+        body.Position = 0;
+        using var document = JsonDocument.Parse(body);
+        var problem = document.RootElement;
+        Console.WriteLine($"      status = {context.Response.StatusCode}, content-type = {context.Response.ContentType}");
+        return context.Response.StatusCode == expectedStatus
+            && !context.Response.Headers.ContainsKey("Location")
+            && context.Response.ContentType?.Contains("problem+json", StringComparison.OrdinalIgnoreCase) == true
+            && problem.ValueKind == JsonValueKind.Object
+            && problem.TryGetProperty("status", out var status) && status.GetInt32() == expectedStatus
+            && problem.TryGetProperty("title", out var title) && title.GetString() is { Length: > 0 };
+    }
+}

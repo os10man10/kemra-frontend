@@ -19,7 +19,7 @@ function SiteFooter() {
     .filter((social) => social.href);
   const collections = getAdminCollections().filter((collection) => collection.navigationEnabled);
 
-  if (pathname === "/login" || pathname === "/register") return null;
+  if (pathname === "/login") return null;
 
   return (
     <footer className="site-footer">

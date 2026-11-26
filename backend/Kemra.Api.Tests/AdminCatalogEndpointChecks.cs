@@ -1,0 +1,539 @@
+using System.Net;
+using System.Net.Http.Json;
+using System.Text.Json;
+using Kemra.Api;
+using Kemra.Api.Data;
+using Kemra.Api.Endpoints;
+using Microsoft.AspNetCore.Authentication;
+using Microsoft.AspNetCore.Authorization;
+using Microsoft.AspNetCore.Builder;
+using Microsoft.AspNetCore.Http;
+using Microsoft.AspNetCore.Http.Metadata;
+using Microsoft.AspNetCore.Routing;
+using Microsoft.Data.SqlClient;
+using Microsoft.EntityFrameworkCore;
+using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Options;
+
+namespace Kemra.Api.Tests;
+
+/// <summary>
+/// Checks for the admin catalog read and create slices. Authorization, CSRF, DTO, validation
+/// and query-shape checks never open a connection. The SQL-backed 200/201/409 checks require a
+/// dedicated test connection whose database name matches the documented separate test
+/// database; the shared ConnectionStrings__Kemra setting alone never enables them. No
+/// database is created, deleted or modified here.
+/// </summary>
+public static class AdminCatalogEndpointChecks
+{
+    private const string OwnerProbeRoute = "/__smoke/admin-catalog-owner-probe";
+
+    // Explicit opt-in for this slice only. It is not the general ConnectionStrings__Kemra
+    // setting, and it is never written to a file or printed.
+    private const string TestConnectionSetting = "KEMRA_ADMIN_CATALOG_TEST_CONNECTION";
+
+    // Documented in docs/BACKEND_ROADMAP.md and backend/README.md as the only separate test
+    // database used for schema verification. If it is not configured, the SQL check skips.
+    private const string DocumentedTestDatabase = "KemraMigrationCheck_20261126";
+
+    private static readonly string[] DtoFields =
+    [
+        "Id", "Slug", "Name", "Position", "IsVisible", "IsComingSoon"
+    ];
+
+    private static readonly string[] JsonFields =
+    [
+        "id", "slug", "name", "position", "isVisible", "isComingSoon"
+    ];
+
+    private static readonly string[] CreateRequestFields =
+    [
+        "IsComingSoon", "IsVisible", "Name", "Position", "Slug"
+    ];
+
+    public static async Task RunAsync(
+        Func<string, Func<Task<bool>>, Task> checkAsync,
+        Func<string, Func<WebApplication, HttpClient, Task>, Action<WebApplication>?, string[]?, Task> withAppAsync)
+    {
+        // The general connection string is read only to prove it is not an enable flag.
+        var generalConnectionPresent = !string.IsNullOrWhiteSpace(
+            Environment.GetEnvironmentVariable("ConnectionStrings__Kemra"));
+        var plan = ResolveSqlTestPlan(
+            generalConnectionPresent,
+            Environment.GetEnvironmentVariable(TestConnectionSetting));
+
+        await checkAsync(
+            "ConnectionStrings__Kemra alone does not enable the admin catalog SQL test; missing test setting skips it", () =>
+            {
+                var generalOnly = ResolveSqlTestPlan(generalConnectionPresent: true, dedicatedConnection: null);
+                return Task.FromResult(
+                    generalOnly.GeneralConnectionPresent
+                    && !generalOnly.ShouldRun
+                    && generalOnly.SkipReason.Contains(TestConnectionSetting, StringComparison.Ordinal));
+            });
+
+        await checkAsync("SQL gate skips an invalid dedicated connection setting without connecting", () =>
+        {
+            var plan = ResolveSqlTestPlan(
+                generalConnectionPresent: true,
+                dedicatedConnection: "definitely-not-a-connection-string");
+            return Task.FromResult(
+                !plan.ShouldRun
+                && plan.SkipReason.Contains("not a valid SQL connection setting", StringComparison.Ordinal));
+        });
+
+        await checkAsync("SQL gate skips a dedicated connection naming a non-documented database", () =>
+        {
+            var builder = new SqlConnectionStringBuilder
+            {
+                DataSource = "(local)",
+                InitialCatalog = "NotTheDocumentedTestDatabase"
+            };
+            var plan = ResolveSqlTestPlan(true, builder.ConnectionString);
+            return Task.FromResult(
+                !plan.ShouldRun
+                && plan.SkipReason.Contains("documented separate test database", StringComparison.Ordinal));
+        });
+
+        await checkAsync("SQL gate accepts the documented test database name without opening a connection", () =>
+        {
+            var builder = new SqlConnectionStringBuilder
+            {
+                DataSource = "(local)",
+                InitialCatalog = DocumentedTestDatabase
+            };
+            var plan = ResolveSqlTestPlan(true, builder.ConnectionString);
+            return Task.FromResult(plan.ShouldRun && plan.ConnectionString is not null);
+        });
+
+        await checkAsync("admin category DTO exposes only the six fields the admin model needs", () =>
+        {
+            var actual = typeof(AdminCategoryListItemDto).GetProperties()
+                .Select(property => property.Name)
+                .OrderBy(name => name, StringComparer.Ordinal)
+                .ToArray();
+
+            return Task.FromResult(actual.SequenceEqual(Sorted(DtoFields)));
+        });
+
+        await checkAsync("admin category create request exposes only whitelisted writable fields", () =>
+        {
+            var actual = typeof(AdminCreateCategoryRequest).GetProperties()
+                .Select(property => property.Name)
+                .OrderBy(name => name, StringComparer.Ordinal)
+                .ToArray();
+
+            return Task.FromResult(
+                actual.SequenceEqual(CreateRequestFields)
+                && !actual.Contains("Id")
+                && !actual.Contains("ParentId"));
+        });
+
+        await checkAsync("admin category validation accepts a normalised valid request with model defaults", () =>
+        {
+            var accepted = AdminCatalogEndpoints.TryValidateCategoryCreate(
+                new AdminCreateCategoryRequest("  Fragrances  ", "  Fragrances  ", 3, null, null),
+                out var values,
+                out var errors);
+
+            return Task.FromResult(
+                accepted
+                && errors.Count == 0
+                && values == new AdminCategoryCreateValues("fragrances", "Fragrances", 3, true, false));
+        });
+
+        await checkAsync("admin category validation rejects invalid input without a database", () =>
+        {
+            AdminCreateCategoryRequest[] invalid =
+            [
+                new(null, "Name", 0, null, null),
+                new(" ", "Name", 0, null, null),
+                new("Bad Slug!", "Name", 0, null, null),
+                new("-slug", "Name", 0, null, null),
+                new("slug--name", "Name", 0, null, null),
+                new("slug", null, 0, null, null),
+                new("slug", " ", 0, null, null),
+                new("slug", new string('x', AdminCatalogEndpoints.CategoryNameMaxLength + 1), 0, null, null),
+                new(new string('a', AdminCatalogEndpoints.CategorySlugMaxLength + 1), "Name", 0, null, null),
+                new("slug", "Name", -1, null, null)
+            ];
+
+            return Task.FromResult(invalid.All(request =>
+                !AdminCatalogEndpoints.TryValidateCategoryCreate(request, out var values, out var errors)
+                && values is null
+                && errors.Count > 0));
+        });
+
+        await checkAsync("admin category projection is no-tracking, ordered and returns DTOs only", () =>
+        {
+            var options = new DbContextOptionsBuilder<KemraDbContext>().UseSqlServer().Options;
+            using var db = new KemraDbContext(options);
+            var query = AdminCatalogEndpoints.ProjectCategories(db.Categories.AsNoTracking());
+            var expression = query.Expression.ToString();
+
+            return Task.FromResult(
+                query.ElementType == typeof(AdminCategoryListItemDto)
+                && expression.Contains("AsNoTracking", StringComparison.Ordinal)
+                && expression.Contains("OrderBy", StringComparison.Ordinal)
+                && expression.Contains("ThenBy", StringComparison.Ordinal)
+                && expression.Contains("Position", StringComparison.Ordinal)
+                && expression.Contains("IsVisible", StringComparison.Ordinal)
+                && expression.Contains("IsComingSoon", StringComparison.Ordinal)
+                && !expression.Contains("ParentId", StringComparison.Ordinal));
+        });
+
+        await withAppAsync("Development", async (app, client) =>
+        {
+            await checkAsync("admin categories routes are GET/POST and require AdminOwnerOnly", () =>
+            {
+                var routeEndpoints = GetRouteEndpoints(app)
+                    .Where(endpoint => endpoint.RoutePattern.RawText == AdminCatalogEndpoints.CategoriesRoute)
+                    .ToArray();
+                var methods = routeEndpoints
+                    .SelectMany(endpoint => endpoint.Metadata.GetMetadata<IHttpMethodMetadata>()?.HttpMethods ?? [])
+                    .ToArray();
+
+                return Task.FromResult(
+                    routeEndpoints.Length == 2
+                    && routeEndpoints.All(endpoint =>
+                        endpoint.Metadata.GetMetadata<IAuthorizeData>()?.Policy == AdminPolicies.OwnerOnly)
+                    && methods.Count(method => string.Equals(method, "GET", StringComparison.OrdinalIgnoreCase)) == 1
+                    && methods.Count(method => string.Equals(method, "POST", StringComparison.OrdinalIgnoreCase)) == 1);
+            });
+
+            await checkAsync("OpenAPI exposes the admin categories route without changing public catalog paths", async () =>
+            {
+                var response = await client.GetAsync("/openapi/v1.json");
+                if (response.StatusCode != HttpStatusCode.OK) return false;
+
+                using var document = JsonDocument.Parse(await response.Content.ReadAsStringAsync());
+                return document.RootElement.TryGetProperty("paths", out var paths)
+                    && paths.TryGetProperty(AdminCatalogEndpoints.CategoriesRoute, out var route)
+                    && route.TryGetProperty("get", out _)
+                    && route.TryGetProperty("post", out _)
+                    && paths.TryGetProperty("/api/v1/catalog/categories", out _)
+                    && paths.TryGetProperty("/api/v1/catalog/products", out _);
+            });
+        }, null, null);
+
+        // The default scheme is replaced by a harness scheme. Authorization and CSRF
+        // rejections short-circuit before any query or save, so no database is needed.
+        await withAppAsync("Development", async (app, client) =>
+        {
+            using var csrfClient = CreateCookieClient(client);
+            var csrfToken = await GetCsrfTokenAsync(csrfClient, AdminRoles.Owner);
+
+            await checkAsync("anonymous admin category request is rejected with 401 without a database", async () =>
+            {
+                var response = await client.GetAsync(AdminCatalogEndpoints.CategoriesRoute);
+                Console.WriteLine($"      status = {(int)response.StatusCode} {response.StatusCode}");
+                return response.StatusCode == HttpStatusCode.Unauthorized;
+            });
+
+            await checkAsync("non-Owner admin category request is rejected with 403 without a database", async () =>
+            {
+                using var request = new HttpRequestMessage(HttpMethod.Get, AdminCatalogEndpoints.CategoriesRoute);
+                request.Headers.Add(TestAuthHandler.RoleHeader, "Viewer");
+                var response = await client.SendAsync(request);
+                Console.WriteLine($"      status = {(int)response.StatusCode} {response.StatusCode}");
+                return response.StatusCode == HttpStatusCode.Forbidden;
+            });
+
+            await checkAsync("Owner passes AdminOwnerOnly on a no-database probe", async () =>
+            {
+                using var request = new HttpRequestMessage(HttpMethod.Get, OwnerProbeRoute);
+                request.Headers.Add(TestAuthHandler.RoleHeader, AdminRoles.Owner);
+                var response = await client.SendAsync(request);
+                return response.StatusCode == HttpStatusCode.OK;
+            });
+
+            await checkAsync("anonymous admin category create is rejected with 401 without a database", async () =>
+            {
+                using var request = CreatePostRequest(ValidCategoryCreateRequest());
+                var response = await client.SendAsync(request);
+                Console.WriteLine($"      status = {(int)response.StatusCode} {response.StatusCode}");
+                return response.StatusCode == HttpStatusCode.Unauthorized;
+            });
+
+            await checkAsync("non-Owner admin category create is rejected with 403 without a database", async () =>
+            {
+                using var request = CreatePostRequest(ValidCategoryCreateRequest(), "Viewer");
+                var response = await client.SendAsync(request);
+                Console.WriteLine($"      status = {(int)response.StatusCode} {response.StatusCode}");
+                return response.StatusCode == HttpStatusCode.Forbidden;
+            });
+
+            await checkAsync("invalid admin category create input is rejected with 400 without a database", async () =>
+            {
+                using var request = CreatePostRequest(
+                    new AdminCreateCategoryRequest("Bad Slug!", "Name", -1, null, null),
+                    AdminRoles.Owner,
+                    csrfToken);
+                var response = await csrfClient.SendAsync(request);
+                var body = await response.Content.ReadAsStringAsync();
+
+                return response.StatusCode == HttpStatusCode.BadRequest
+                    && !body.Contains("CSRF", StringComparison.OrdinalIgnoreCase)
+                    && !ContainsServerDetails(body);
+            });
+
+            await checkAsync("admin category create without a CSRF token is rejected with 400 before any save", async () =>
+            {
+                using var request = CreatePostRequest(ValidCategoryCreateRequest(), AdminRoles.Owner);
+                var response = await csrfClient.SendAsync(request);
+                var body = await response.Content.ReadAsStringAsync();
+                Console.WriteLine($"      status = {(int)response.StatusCode} {response.StatusCode}");
+
+                return response.StatusCode == HttpStatusCode.BadRequest
+                    && body.Contains("CSRF", StringComparison.OrdinalIgnoreCase)
+                    && !ContainsServerDetails(body);
+            });
+
+            await checkAsync("admin category create with a wrong CSRF token is rejected with 400 before any save", async () =>
+            {
+                using var request = CreatePostRequest(
+                    ValidCategoryCreateRequest(),
+                    AdminRoles.Owner,
+                    "wrong-token");
+                var response = await csrfClient.SendAsync(request);
+                var body = await response.Content.ReadAsStringAsync();
+                Console.WriteLine($"      status = {(int)response.StatusCode} {response.StatusCode}");
+
+                return response.StatusCode == HttpStatusCode.BadRequest
+                    && body.Contains("CSRF", StringComparison.OrdinalIgnoreCase)
+                    && !ContainsServerDetails(body);
+            });
+        }, ConfigureTestApp, null);
+
+        if (plan.ShouldRun)
+        {
+            // The dedicated connection reaches only this test app instance. The process-level
+            // ConnectionStrings__Kemra setting is left untouched.
+            string[] appArgs = [$"--ConnectionStrings:Kemra={plan.ConnectionString}"];
+            await withAppAsync("Development", async (app, client) =>
+            {
+                using var csrfClient = CreateCookieClient(client);
+                var csrfToken = await GetCsrfTokenAsync(csrfClient, AdminRoles.Owner);
+
+                await checkAsync("Owner admin category request returns whitelisted DTOs in stable order", async () =>
+                {
+                    using var request = new HttpRequestMessage(HttpMethod.Get, AdminCatalogEndpoints.CategoriesRoute);
+                    request.Headers.Add(TestAuthHandler.RoleHeader, AdminRoles.Owner);
+                    var response = await client.SendAsync(request);
+                    if (response.StatusCode != HttpStatusCode.OK) return false;
+
+                    using var document = JsonDocument.Parse(await response.Content.ReadAsStringAsync());
+                    if (document.RootElement.ValueKind != JsonValueKind.Array) return false;
+
+                    var positions = new List<int>();
+                    foreach (var item in document.RootElement.EnumerateArray())
+                    {
+                        var names = item.EnumerateObject()
+                            .Select(property => property.Name)
+                            .OrderBy(name => name, StringComparer.Ordinal)
+                            .ToArray();
+                        if (!names.SequenceEqual(Sorted(JsonFields))) return false;
+
+                        if (!item.TryGetProperty("id", out var id) || !id.TryGetInt32(out _)) return false;
+                        if (!TryGetNonEmptyString(item, "slug") || !TryGetNonEmptyString(item, "name")) return false;
+                        if (!item.TryGetProperty("position", out var position)
+                            || !position.TryGetInt32(out var value)
+                            || value < 0) return false;
+
+                        foreach (var flag in new[] { "isVisible", "isComingSoon" })
+                        {
+                            if (!item.TryGetProperty(flag, out var toggle)
+                                || (toggle.ValueKind != JsonValueKind.True && toggle.ValueKind != JsonValueKind.False))
+                            {
+                                return false;
+                            }
+                        }
+
+                        positions.Add(value);
+                    }
+
+                    return positions.SequenceEqual(positions.OrderBy(value => value));
+                });
+
+                var slug = $"smoke-created-{Guid.NewGuid():N}";
+                var requestBody = new AdminCreateCategoryRequest(slug, "Smoke category", 0, true, false);
+
+                await checkAsync("Owner admin category create returns 201 with whitelisted fields on SQL", async () =>
+                {
+                    using var request = CreatePostRequest(requestBody, AdminRoles.Owner, csrfToken);
+                    var response = await csrfClient.SendAsync(request);
+                    Console.WriteLine($"      status = {(int)response.StatusCode} {response.StatusCode}");
+                    if (response.StatusCode != HttpStatusCode.Created) return false;
+
+                    using var document = JsonDocument.Parse(await response.Content.ReadAsStringAsync());
+                    var payload = document.RootElement;
+                    if (payload.ValueKind != JsonValueKind.Object) return false;
+
+                    var names = payload.EnumerateObject()
+                        .Select(property => property.Name)
+                        .OrderBy(name => name, StringComparer.Ordinal)
+                        .ToArray();
+                    return names.SequenceEqual(Sorted(JsonFields))
+                        && payload.TryGetProperty("id", out var id)
+                        && id.TryGetInt32(out var createdId)
+                        && createdId > 0
+                        && TryGetNonEmptyString(payload, "slug")
+                        && string.Equals(payload.GetProperty("slug").GetString(), slug, StringComparison.Ordinal);
+                });
+
+                await checkAsync("duplicate admin category slug returns a generic 409 on SQL", async () =>
+                {
+                    using var request = CreatePostRequest(requestBody, AdminRoles.Owner, csrfToken);
+                    var response = await csrfClient.SendAsync(request);
+                    var body = await response.Content.ReadAsStringAsync();
+                    Console.WriteLine($"      status = {(int)response.StatusCode} {response.StatusCode}");
+
+                    return response.StatusCode == HttpStatusCode.Conflict
+                        && body.Contains("409", StringComparison.Ordinal)
+                        && !ContainsServerDetails(body);
+                });
+            }, ConfigureTestApp, appArgs);
+        }
+        else
+        {
+            Console.WriteLine(
+                $"SKIP  Owner admin category SQL 200/201/409 checks: {plan.SkipReason}. " +
+                "Successful save and the real duplicate-slug 409 are not verified.");
+        }
+    }
+
+    /// <summary>
+    /// Decides whether the SQL-backed 200 check may run. Presence of the general connection
+    /// string is recorded but never used to enable the check. The dedicated setting must name
+    /// the documented test database; this parses the name without opening a connection.
+    /// </summary>
+    private static SqlTestPlan ResolveSqlTestPlan(
+        bool generalConnectionPresent,
+        string? dedicatedConnection)
+    {
+        if (string.IsNullOrWhiteSpace(dedicatedConnection))
+        {
+            return SqlTestPlan.Skip(generalConnectionPresent, $"{TestConnectionSetting} is not configured");
+        }
+
+        string databaseName;
+        try
+        {
+            databaseName = new SqlConnectionStringBuilder(dedicatedConnection).InitialCatalog;
+        }
+        catch (ArgumentException)
+        {
+            return SqlTestPlan.Skip(
+                generalConnectionPresent,
+                $"{TestConnectionSetting} is not a valid SQL connection setting");
+        }
+
+        if (!string.Equals(databaseName, DocumentedTestDatabase, StringComparison.OrdinalIgnoreCase))
+        {
+            return SqlTestPlan.Skip(
+                generalConnectionPresent,
+                "the configured database is not the documented separate test database");
+        }
+
+        return SqlTestPlan.Run(generalConnectionPresent, dedicatedConnection);
+    }
+
+    private sealed record SqlTestPlan(
+        bool GeneralConnectionPresent,
+        bool ShouldRun,
+        string? ConnectionString,
+        string SkipReason)
+    {
+        public static SqlTestPlan Run(bool generalConnectionPresent, string connectionString) =>
+            new(generalConnectionPresent, true, connectionString, string.Empty);
+
+        public static SqlTestPlan Skip(bool generalConnectionPresent, string reason) =>
+            new(generalConnectionPresent, false, null, reason);
+    }
+
+    /// <summary>Adds a no-store identity for the harness and reuses the real Owner policy.</summary>
+    public static void ConfigureTestApp(WebApplication app)
+    {
+        // Mutate the built app's options before resolving the scheme provider so the policy
+        // evaluator sees TestAdmin as the default scheme when it first reads them.
+        var authOptions = app.Services.GetRequiredService<IOptions<AuthenticationOptions>>()
+            .Value;
+        authOptions.DefaultAuthenticateScheme = TestAuthHandler.SchemeName;
+        authOptions.DefaultChallengeScheme = TestAuthHandler.SchemeName;
+        authOptions.DefaultForbidScheme = TestAuthHandler.SchemeName;
+
+        app.Services.GetRequiredService<IAuthenticationSchemeProvider>()
+            .AddScheme(new AuthenticationScheme(
+                TestAuthHandler.SchemeName,
+                TestAuthHandler.SchemeName,
+                typeof(TestAuthHandler)));
+
+        app.MapGet(OwnerProbeRoute, () => Results.Ok(new { authenticated = true }))
+            .RequireAuthorization(AdminPolicies.OwnerOnly);
+    }
+
+    private static AdminCreateCategoryRequest ValidCategoryCreateRequest() =>
+        new("valid-category", "Valid category", 0, null, null);
+
+    private static HttpRequestMessage CreatePostRequest(
+        AdminCreateCategoryRequest body,
+        string? role = null,
+        string? csrfToken = null)
+    {
+        var request = new HttpRequestMessage(HttpMethod.Post, AdminCatalogEndpoints.CategoriesRoute)
+        {
+            Content = JsonContent.Create(body)
+        };
+        if (!string.IsNullOrWhiteSpace(role))
+        {
+            request.Headers.Add(TestAuthHandler.RoleHeader, role);
+        }
+
+        if (!string.IsNullOrWhiteSpace(csrfToken))
+        {
+            request.Headers.Add(AuthEndpoints.CsrfHeaderName, csrfToken);
+        }
+
+        return request;
+    }
+
+    private static HttpClient CreateCookieClient(HttpClient client) =>
+        new(new HttpClientHandler { UseCookies = true })
+        {
+            BaseAddress = client.BaseAddress
+        };
+
+    private static async Task<string> GetCsrfTokenAsync(HttpClient client, string? role = null)
+    {
+        using var request = new HttpRequestMessage(HttpMethod.Get, AuthEndpoints.CsrfRoute);
+        if (!string.IsNullOrWhiteSpace(role))
+        {
+            request.Headers.Add(TestAuthHandler.RoleHeader, role);
+        }
+
+        var response = await client.SendAsync(request);
+        response.EnsureSuccessStatusCode();
+        var payload = await response.Content.ReadFromJsonAsync<CsrfTokenResponse>();
+        return payload?.Token ?? string.Empty;
+    }
+
+    private static bool ContainsServerDetails(string body) =>
+        body.Contains("SqlException", StringComparison.OrdinalIgnoreCase)
+        || body.Contains("ConnectionString", StringComparison.OrdinalIgnoreCase)
+        || body.Contains("stack trace", StringComparison.OrdinalIgnoreCase)
+        || body.Contains("password", StringComparison.OrdinalIgnoreCase);
+
+    private static RouteEndpoint[] GetRouteEndpoints(WebApplication app) =>
+        app.Services.GetServices<EndpointDataSource>()
+            .SelectMany(source => source.Endpoints)
+            .OfType<RouteEndpoint>()
+            .ToArray();
+
+    private static string[] Sorted(string[] values) =>
+        values.OrderBy(value => value, StringComparer.Ordinal).ToArray();
+
+    private static bool TryGetNonEmptyString(JsonElement parent, string name) =>
+        parent.TryGetProperty(name, out var value)
+        && value.ValueKind == JsonValueKind.String
+        && !string.IsNullOrWhiteSpace(value.GetString());
+}

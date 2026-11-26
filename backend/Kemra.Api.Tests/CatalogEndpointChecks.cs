@@ -27,6 +27,10 @@ public static class CatalogEndpointChecks
         "categorySlug, collectionSlug and audienceCode filters are applied",
         "paging clamps page to 1 and pageSize to 50",
         "an out-of-range page returns no items",
+        "GET /api/v1/catalog/products/{id} returns 404 for a missing id",
+        "product detail query filters on status, category visibility and active variants",
+        "product detail projection orders images by Position then Id",
+        "product detail projection includes active variants with prices and option selections",
     ];
 
     public static async Task RunAsync(
@@ -61,10 +65,40 @@ public static class CatalogEndpointChecks
                 && IsVisible("published", true, false, true));
         });
 
+        // The DTO contract itself can be checked without any rows.
+        await checkAsync("product detail DTO exposes basic data, images, variants and option selections", () =>
+        {
+            bool HasProperties(Type type, params string[] names) =>
+                names.All(name => type.GetProperty(name) is not null);
+
+            Type ElementType(Type type) => type.GetGenericArguments()[0];
+
+            var detail = typeof(ProductDetailDto);
+            var variant = typeof(ProductVariantDto);
+
+            return Task.FromResult(
+                HasProperties(
+                    detail,
+                    "Id", "Slug", "Title", "Description", "Brand",
+                    "Category", "Audience", "Price", "CompareAtPrice",
+                    "Images", "Variants")
+                && HasProperties(typeof(ProductDetailCategoryDto), "Slug", "Name")
+                && HasProperties(typeof(ProductDetailAudienceDto), "Code", "Label")
+                && HasProperties(typeof(ProductImageDto), "Url", "AltText")
+                && HasProperties(variant, "Id", "Sku", "Price", "CompareAtPrice", "Options")
+                && HasProperties(
+                    typeof(ProductVariantOptionDto),
+                    "GroupId", "GroupKey", "GroupLabel", "OptionValueId",
+                    "Value", "Label", "Swatch")
+                && ElementType(detail.GetProperty("Images")!.PropertyType) == typeof(ProductImageDto)
+                && ElementType(detail.GetProperty("Variants")!.PropertyType) == typeof(ProductVariantDto)
+                && ElementType(variant.GetProperty("Options")!.PropertyType) == typeof(ProductVariantOptionDto));
+        });
+
         await withAppAsync("Development", async (app, client) =>
         {
             // The OpenAPI document does not query SQL, so it also runs in both modes.
-            await checkAsync("OpenAPI exposes both catalog read endpoints", async () =>
+            await checkAsync("OpenAPI exposes all three catalog read endpoints", async () =>
             {
                 var response = await client.GetAsync("/openapi/v1.json");
                 if (response.StatusCode != HttpStatusCode.OK) return false;
@@ -72,7 +106,8 @@ public static class CatalogEndpointChecks
                 using var document = JsonDocument.Parse(await response.Content.ReadAsStringAsync());
                 return document.RootElement.TryGetProperty("paths", out var paths)
                     && paths.TryGetProperty(CatalogEndpoints.CategoriesRoute, out _)
-                    && paths.TryGetProperty(CatalogEndpoints.ProductsRoute, out _);
+                    && paths.TryGetProperty(CatalogEndpoints.ProductsRoute, out _)
+                    && paths.TryGetProperty(CatalogEndpoints.ProductDetailRoute, out _);
             });
 
             if (!hasDatabase)
@@ -160,6 +195,15 @@ public static class CatalogEndpointChecks
                     && HasValidPaging(body, expectedPage: 999999, expectedPageSize: 1)
                     && IsEmptyProductPage(body);
             });
+
+            // The catalog tables are currently empty, so this proves the 404 path executes
+            // against the filtered query; it does not test a real unpublished row.
+            await checkAsync(DatabaseCheckNames[11], async () =>
+            {
+                var response = await client.GetAsync($"{CatalogEndpoints.ProductsRoute}/999999");
+                Console.WriteLine($"      status = {(int)response.StatusCode} {response.StatusCode}");
+                return response.StatusCode == HttpStatusCode.NotFound;
+            });
         });
 
         if (!hasDatabase)
@@ -215,6 +259,43 @@ public static class CatalogEndpointChecks
                 && sql.Contains("[Brand]", StringComparison.Ordinal)
                 && slugPredicateCount >= 2
                 && sql.Contains("[Code]", StringComparison.Ordinal));
+        });
+
+        await checkAsync(DatabaseCheckNames[12], () =>
+        {
+            var sql = CatalogEndpoints.ProjectProductDetails(
+                    CatalogQueries.PublishedProducts(db, new CatalogProductFilter()),
+                    42)
+                .ToQueryString();
+
+            return Task.FromResult(
+                sql.Contains("[PublicationStatus]", StringComparison.Ordinal)
+                && sql.Contains("[IsVisible]", StringComparison.Ordinal)
+                && sql.Contains("[IsActive]", StringComparison.Ordinal)
+                && sql.Contains("[Id]", StringComparison.Ordinal));
+        });
+
+        await checkAsync(DatabaseCheckNames[13], () =>
+        {
+            var sql = CatalogEndpoints.ProjectProductDetails(db.Products.AsNoTracking(), 42).ToQueryString();
+            return Task.FromResult(
+                sql.Contains("[Url]", StringComparison.Ordinal)
+                && sql.Contains("[AltText]", StringComparison.Ordinal)
+                && sql.Contains("[Position]", StringComparison.Ordinal)
+                && sql.Contains("ORDER BY", StringComparison.OrdinalIgnoreCase));
+        });
+
+        await checkAsync(DatabaseCheckNames[14], () =>
+        {
+            var sql = CatalogEndpoints.ProjectProductDetails(db.Products.AsNoTracking(), 42).ToQueryString();
+            return Task.FromResult(
+                sql.Contains("[IsActive]", StringComparison.Ordinal)
+                && sql.Contains("[CompareAtPrice]", StringComparison.Ordinal)
+                && sql.Contains("[GroupId]", StringComparison.Ordinal)
+                && sql.Contains("[OptionValueId]", StringComparison.Ordinal)
+                && sql.Contains("[Key]", StringComparison.Ordinal)
+                && sql.Contains("[Value]", StringComparison.Ordinal)
+                && sql.Contains("[Label]", StringComparison.Ordinal));
         });
     }
 

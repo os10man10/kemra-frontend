@@ -1,12 +1,12 @@
 # Kemra Backend
 
-هيكل ASP.NET Core Web API مستقل عن تطبيق React/Vite في جذر المستودع. يتضمن المرحلة 1 والجزء الأول من المرحلة 2: إعداد EF Core لمزوّد SQL Server ونماذج الكتالوج وعلاقاتها. **لا توجد قاعدة بيانات أو migrations أو endpoints كتالوج أو ربط بالواجهة بعد.**
+هيكل ASP.NET Core Web API مستقل عن تطبيق React/Vite في جذر المستودع. يتضمن المرحلة 1 وشرائح الكتالوج والمخزون ومخطط الطلبات وIdentity والبنرات وإعدادات المتجر والخصومات من المرحلة 2: 27 جدولًا في نموذج EF Core، مع 7 migrations مصدرية في `backend/Kemra.Api/Data/Migrations/20261125170935_InitialCatalog.cs` و`backend/Kemra.Api/Data/Migrations/20261126085452_AddInventory.cs` و`backend/Kemra.Api/Data/Migrations/20261126091354_AddOrders.cs` و`backend/Kemra.Api/Data/Migrations/20261126094417_AddAdminIdentity.cs` و`backend/Kemra.Api/Data/Migrations/20261126100543_AddBanners.cs` و`backend/Kemra.Api/Data/Migrations/20261126103037_AddStoreSettings.cs` و`backend/Kemra.Api/Data/Migrations/20261126105638_AddDiscounts.cs`. تحققت قابلية التطبيق والرجوع للسلسلة الكاملة على قاعدة مؤقتة ثم حُذفت، بينما تبقى `KemraDev` عند `20261125170935_InitialCatalog` فقط. سُجّلت البنية الأساسية للمصادقة والسياسة في الخطوة 1b، وأُضيفت شريحة دخول/خروج الأدمن بـCookie مع CSRF وقفل Identity وتحديد معدل محاولات الدخول؛ لم يُختبر تسجيل دخول حقيقي على قاعدة منفصلة، ولا checkout ولا خدمات ولا حجز مخزون ولا منطق idempotency أو إشعارات أو دفع، ولا رفع وسائط أو واجهات للبنرات أو خدمة إعدادات أو خدمة خصومات. أُضيفت واجهات قراءة الكتالوج العامة مبكرًا ضمن عمل المرحلة 5، ولا تُحسب إنجازًا للمرحلة 2. لا يوجد ربط بالواجهة بعد.
 
 ## المتطلبات
 
 - .NET SDK 10.0.x (تم التحقق محليًا: `10.0.404`) مع ASP.NET Core Runtime 10.0.15 أو أحدث في نفس الإصدار الرئيسي.
-- حزم EF Core/SQL Server متوفرة في كاش NuGet المحلي بالإصدار `10.0.15`؛ لا استعادة من الإنترنت مطلوبة.
-- لا يحتاج البناء أو التشغيل أو الاختبار إلى SQL Server أو أي خدمة خارجية في هذه الخطوة.
+- حزم EF Core/SQL Server و`Microsoft.AspNetCore.Identity.EntityFrameworkCore` بالإصدار `10.0.15`؛ استُعيدت من مصادر NuGet المهيأة.
+- لا يحتاج البناء أو فحوص نموذج EF Core إلى SQL Server. فحوص endpoint الخاصة بالقراءة تتخطى بوضوح عند غياب `ConnectionStrings__Kemra`، وتفتح اتصالًا للقراءة فقط عند توفيره.
 
 للتحقق من الإصدار:
 
@@ -40,7 +40,7 @@ cd backend
 dotnet run --project Kemra.Api.Tests
 ```
 
-المشروع `Kemra.Api.Tests` تطبيق console بدون حزم اختبار خارجية. يشغّل نفس خط أنابيب التطبيق على Kestrel بمنفذ ديناميكي، ويتحقق من `/api/v1/health` ومستند OpenAPI، ثم يفحص نموذج EF Core وبصمة خيارات الـVariant دون فتح اتصال بقاعدة بيانات. يخرج برمز `0` عند النجاح و`1` عند الفشل. لا يوجد `dotnet test` لأن حزم `Microsoft.NET.Test.Sdk`/xUnit غير متوفرة في كاش NuGet المحلي.
+المشروع `Kemra.Api.Tests` تطبيق console بدون حزم اختبار خارجية. يشغّل نفس خط أنابيب التطبيق على Kestrel بمنفذ ديناميكي، ويتحقق من `/api/v1/health` ومستند OpenAPI، ويفحص نموذج EF Core وبصمة خيارات الـVariant وبيانات وصف مخطط المخزون والطلبات وIdentity والبنرات والإعدادات والخصومات دون فتح اتصال. فحوص واجهات الكتالوج (المرحلة 5) تفحص شكل DTO والمسارات وSQL shape للقراءة؛ عند غياب `ConnectionStrings__Kemra` تظهر أسطر `SKIP` بدل الفشل، وعند توفيرها تقرأ قاعدة البيانات دون إضافة بيانات. فحوص المصادقة عبر HTTP تغطي CSRF والـcredentials في CORS وحدّ محاولات الدخول وسياسة الخروج، بلا اتصال بقاعدة بيانات. يخرج برمز `0` عند النجاح و`1` عند الفشل. لا يوجد `dotnet test` لأن حزم `Microsoft.NET.Test.Sdk`/xUnit غير متوفرة في كاش NuGet المحلي.
 
 الفحوص المضافة للكتالوج:
 
@@ -50,6 +50,61 @@ dotnet run --project Kemra.Api.Tests
 - مفاتيح أجنبية مركّبة تمنع اختيار قيمة أو Variant من منتج آخر.
 - أعمدة الأموال `decimal(18,2)`، و`MediaAssets` بلا بايتات ملف.
 
+فحوص شريحة المخزون:
+
+- أنواع الحقول وقابليتها للـnull، والمفاتيح، وغياب عمود `Available`.
+- FK إلى `Product` والـFK المركّب `(ProductId, VariantId) → Variants(ProductId, Id)`، وFK الحركات إلى `Inventory`.
+- قيود `OnHand >= 0` و`Reserved >= 0` و`Reserved <= OnHand`.
+- الفهارس الفريدة المفلترة لمستويَي المخزون ولـ`(BatchId, InventoryId)`، مع فحص شرط الفلتر.
+- تطابق migration `AddInventory` والـsnapshot مع النموذج، وعدم وجود `OrderId`/`UserId` فيها.
+
+فحوص شريحة الطلبات:
+
+- أنواع المفاتيح Identity و`decimal(18,2)` و`nchar(64)` وrowversion، وثبات `OrderNumber` و`IdempotencyKey` كفهارس فريدة.
+- المبالغ الخمسة غير السالبة، والحالات الثلاث بقيمها الأولية وقيود CHECK، و`Quantity > 0` في `OrderItems`.
+- `OrderCustomerSnapshots.OrderId` كـPK/FK بلا Identity مع الحقول المطلوبة والاختيارية، وFKs بـ`Restrict` والـFK المركّب `(ProductId, VariantId) → Variants(ProductId, Id)`.
+- حقول لقطة `OrderItems` المستقلة، وبيانات `OrderEvents` ووقتها، وبقاء migration `AddOrders` خاليًا من مراجع حركات المخزون.
+- تطابق migration `AddOrders` والـsnapshot مع النموذج؛ الفحوص تقرأ ملفات المصدر فقط ولا تفتح اتصالًا.
+
+فحوص شريحة Identity:
+
+- وراثة `KemraDbContext` من `IdentityDbContext<ApplicationUser, ApplicationRole, int>`، وثبات مخطط `Version1`، ووجود الجداول السبعة وغياب `AspNetUserPasskeys`.
+- مفاتيح `int` للمستخدم والدور، وعلامات concurrency، والمفاتيح المركّبة لجداول الـclaims/logins/roles/tokens، وأسماء الفهارس الثلاثة للقيم المُطبَّعة.
+- العلاقات الداخلية المطلوبة بـCascade داخل `AspNet*` فقط، مع فهارس البحث الأربعة.
+- مراجع `InventoryMovements.OrderId?`/`UserId?` بـ`Restrict` والفهارس، ومحتوى migration `AddAdminIdentity` بلا passkeys ولا بيانات ولا `ActorUserId`.
+
+فحوص شريحة البنرات:
+
+- `Banner` بمفتاح `int Identity`، و`Title` و`CtaLabel` مطلوبان بطولي 256 و64، و`Subtitle?` بطول 1000، وغياب بايتات الملفات وحقول الجدولة أو وجهة `TargetType`/`TargetId`.
+- `IsVisible` افتراضه `false` في النموذج والـmigration والـsnapshot.
+- قيود `CK_Banners_Position` و`CK_Banners_Destination_ExactlyOne` و`CK_Banners_Poster_NotPrimary`، وأربعة FKs كلها بـ`Restrict`، وخمسة فهارس غير فريدة عدا المفتاح الأساسي.
+- عدم إضافة navigation عكسية إلى `MediaAsset` أو `Category` أو `Collection`.
+- migration `AddBanners` تنشئ جدول `Banners` فقط و`Down` يحذفه فقط، بلا بيانات seed أو تعديل جداول أخرى، مع تطابق آخر designer والـsnapshot.
+
+فحوص شريحة إعدادات المتجر:
+
+- `Id` ثابت قيمته `1` مع `ValueGeneratedNever()` و`CK_StoreSettings_Singleton`، وغياب أي قيد يحصر العملات أو أي CHECK للعملة.
+- أنواع وأطوال `nchar(3)` و`nvarchar(256)` و`nvarchar(220)` و`nvarchar(2048)`، والقيم الافتراضية `EGP` و`4` في النموذج والـmigration والـsnapshot.
+- `CK_StoreSettings_LowStockThreshold` بشرط بين 1 و999، وغياب FKs أو navigations أو فهارس عدا الـPK.
+- غياب حقول الدفع أو الأسرار أو تعدد المتاجر أو `RowVersion` أو `Available`.
+- migration `AddStoreSettings` تنشئ جدول `StoreSettings` فقط و`Down` يحذفه فقط، بلا seed أو تعديل جداول سابقة، مع تطابق آخر designer والـsnapshot.
+
+فحوص شريحة الخصومات:
+
+- `Discount` بمفتاح `int Identity`، و`Code` مطلوب `nvarchar(20)` مع فهرس فريد `IX_Discounts_Code`، و`DiscountType` مطلوب `nvarchar(16)`، و`Value` و`MinimumSubtotal` بـ`decimal(18,2)`؛ الافتراضان `IsActive = true` و`MinimumSubtotal = 0`، والتواريخ `date?` بلا أوقات أو مناطق زمنية.
+- القيود الستة مغطاة بفحص مستقل لكل واحد: `CK_Discounts_Code_Length` و`CK_Discounts_Type` و`CK_Discounts_Value_Positive` و`CK_Discounts_Percentage_Max` و`CK_Discounts_MinimumSubtotal_NonNegative` و`CK_Discounts_Date_Order`، مع فحص أن العدد ستة بالضبط.
+- غياب FKs وnavigations وفهارس أخرى عدا الـPK والفهرس الفريد، وغياب حقول النطاق أو حدود الاستخدام أو العملات أو الدفع أو الأسرار أو `RowVersion`.
+- `Orders.DiscountCodeSnapshot?` بطول 20 بلا FK إلى `Discounts` وبلا فهرس، مع بقاء `OrderItems.DiscountAmountSnapshot` كما هو.
+- migration `AddDiscounts` تضيف جدول `Discounts` وعمود `Orders.DiscountCodeSnapshot` فقط، و`Down` يحذف العمود ثم الجدول، بلا seed أو تعديل migrations سابقة، مع تطابق آخر designer والـsnapshot.
+
+فحوص المخزون والطلبات وIdentity والبنرات والإعدادات والخصومات تغطي هذه القيود والفهارس، وتغطي فحوص الكتالوج الآن بيانات نموذج EF Core: 16 قيد CHECK و22 فهرسًا و12 مفتاحًا أجنبيًا، بما في ذلك المفاتيح الأساسية البديلة (principal keys) وسلوك الحذف؛ وهي فحوص بيانات وصفية للنموذج فقط لا تثبت فرض القيود في قاعدة بيانات حية. أما التحقق من التطبيق والرجوع فتم في سلسلة تحقق منفصلة على قاعدة مؤقتة واحدة، لا ضمن فحوص smoke ولا على `KemraDev`.
+
+## تحقق Migrations والبنية الأساسية للمصادقة
+
+- طُبقت الـ7 migrations كاملة ثم رُجعت إلى `0` بنجاح على `KemraMigrationCheck_20261126` وحدها، ثم حُذفت القاعدة. تحققت 27 جدولًا و7 معرّفات في `__EFMigrationsHistory` و42 قيد CHECK و32 FK؛ لا يوجد إعداد اتصال دائم.
+- `KemraDev` لم تتغير: `20261125170935_InitialCatalog` فقط، 11 جدول كتالوج، و5 صفوف في `Audiences`. لا تُطبَّق الـmigrations المتبقية عليها دون موافقة منفصلة.
+- المرحلة 3/الخطوة 1b: سُجّلت خدمات Identity ومخططات Cookie وسياسة `AdminOwnerOnly` و`UseAuthentication()`/`UseAuthorization()`. أُضيفت شريحة `GET/POST /api/v1/admin/auth/{csrf,login,logout}` مع CSRF عبر `X-CSRF-TOKEN`، وقفل Identity، وrate limit للدخول، وCORS بـcredentials لل origins المصرح بها فقط؛ الخروج محمي بـ`AdminOwnerOnly`. فحوص HTTP تغطي CSRF وCORS والـ429 والخروج لغير Owner وغياب التسجيل العام دون قاعدة بيانات. مؤجل: اختبار الدخول الحقيقي على قاعدة منفصلة، واستعادة كلمة المرور و2FA وendpoints إدارية أخرى.
+
 ## البنية
 
 | المسار | الغرض |
@@ -57,9 +112,9 @@ dotnet run --project Kemra.Api.Tests
 | `Kemra.Api/` | تطبيق ASP.NET Core Web API، الهدف `net10.0`. |
 | `Kemra.Api/Program.cs` | نقطة الدخول. |
 | `Kemra.Api/KemraApi.cs` | بناء التطبيق وخط الأنابيب المشترك مع الاختبار، وتسجيل `KemraDbContext`. |
-| `Kemra.Api/Data/KemraDbContext.cs` | نموذج EF Core وعلاقات الكتالوج وقيوده عبر Fluent API. |
+| `Kemra.Api/Data/KemraDbContext.cs` | نموذج EF Core وعلاقات الكتالوج والمخزون والطلبات والبنرات والإعدادات والخصومات وIdentity وقيودها عبر Fluent API. |
 | `Kemra.Api/Catalog/VariantOptionsFingerprint.cs` | حساب `OptionsKey`/`OptionsHash` من معرّفات القيم لا من أسماء العرض. |
-| `Kemra.Api/Models/` | كيانات الكتالوج فقط. |
+| `Kemra.Api/Models/` | كيانات الكتالوج والمخزون والطلبات والبنرات والإعدادات والخصومات، و`ApplicationUser`/`ApplicationRole`. |
 | `Kemra.Api/Endpoints/HealthEndpoints.cs` | endpoint الصحة تحت `/api/v1`. |
 | `Kemra.Api/appsettings*.json` | إعدادات Development / Testing / Production. |
 | `Kemra.Api.Tests/` | اختبار Smoke وفحوص النموذج بدون حزم إضافية. |
@@ -67,12 +122,19 @@ dotnet run --project Kemra.Api.Tests
 ## الإعدادات والصلاحية
 
 - `Cors:AllowedOrigins` في `appsettings.Development.json` يسمح فقط بمنافذ Vite المحلية (`5173`، `4173`). في `Testing` و`Production` القائمة فارغة.
-- لا توجد أسرار أو connection strings في المستودع. مزوّد SQL Server مُهيّأ، ويمكن توفير `ConnectionStrings:Kemra` لاحقًا عبر متغيرات البيئة أو `dotnet user-secrets`. لا يقرأ أي endpoint قاعدة بيانات حاليًا.
+- لا توجد أسرار أو connection strings في المستودع، ولم تُضف إعدادات دائمة. مزوّد SQL Server مُهيّأ، ويُمرَّر `ConnectionStrings:Kemra` لعملية التشغيل عند الحاجة فقط. واجهات الكتالوج العامة تقرأ قاعدة البيانات عند توفير الاتصال؛ فحوص النموذج نفسها لا تفتح اتصالًا.
 - مستند OpenAPI مُنشر في `Development` فقط؛ لا واجهة Scalar/UI في هذه المرحلة.
 
 ## النطاق الحالي
 
-- endpoint واحد عام: `GET /api/v1/health`.
+- مسارات عامة: `GET /api/v1/health`، وواجهات قراءة الكتالوج `GET /api/v1/catalog/categories` و`GET /api/v1/catalog/products` و`GET /api/v1/catalog/products/{id}` (أُضيفت مبكرًا ضمن المرحلة 5، ولا تُحسب ضمن المرحلة 2).
 - شكل أخطاء موحد وتسجيل افتراضي.
-- نموذج كتالوج EF Core: `Audiences`, `Categories`, `Collections`, `Products`, `ProductCollections`, `ProductOptionGroups`, `ProductOptionValues`, `Variants`, `VariantOptionValues`, `MediaAssets`, `ProductImages`.
-- **غير موجود بعد:** قاعدة بيانات أو migration، `Inventory`, `Orders`, `Discounts`, Identity، رفع وسائط، endpoints كتالوج، أو ربط بالفرونت إند.
+- نموذج كتالوج EF Core: `Audiences`, `Categories`, `Collections`, `Products`, `ProductCollections`, `ProductOptionGroups`, `ProductOptionValues`, `Variants`, `VariantOptionValues`, `MediaAssets`, `ProductImages` — 11 جدولًا، مع migration مصدرية في `backend/Kemra.Api/Data/Migrations/20261125170935_InitialCatalog.cs`. وجود الملف لا يثبت تطبيقه على `KemraDev` حاليًا.
+- شريحة مخطط المخزون: `Inventory` و`InventoryMovements` مع علاقاتهما وقيود `CHECK` والفهارس المفلترة، ومigration مصدرية في `backend/Kemra.Api/Data/Migrations/20261126085452_AddInventory.cs`. وجود الملف لا يثبت تطبيقه على `KemraDev` حاليًا. لا توجد خدمة مخزون ولا endpoints ولا حجز أو عمليات كتابة؛ قاعدة عدم خلط مخزون المنتج والـVariants ستُفرض في خدمة المخزون لاحقًا. أُضيفت مراجع `OrderId`/`UserId` إلى `InventoryMovements` في migration Identity مع FK بـ`Restrict`، لكن لا يوجد كود يكتب قيمها بعد.
+- شريحة مخطط الطلبات: `Orders`, `OrderCustomerSnapshots`, `OrderItems`, `OrderEvents` مع علاقاتها وقيود `CHECK` وفهارسها الفريدة، ومigration مصدرية في `backend/Kemra.Api/Data/Migrations/20261126091354_AddOrders.cs`. وجود الملف لا يثبت تطبيقه على `KemraDev` حاليًا. المخطط فقط: لا checkout ولا services ولا حجز مخزون ولا منطق idempotency أو إشعارات أو دفع. `CurrencyCode` بطول 3 والافتراض `EGP` يحدده التطبيق، و`RequestHash` بطول 64 بلا أسرار أو كود حساب بعد، وقواعد انتقال الحالات وتسجيل الأحداث تُضاف لاحقًا. لا يوجد عمود طريقة دفع بعد.
+- شريحة مخطط Identity: `AspNetUsers`, `AspNetRoles`, `AspNetUserRoles`, `AspNetUserClaims`, `AspNetRoleClaims`, `AspNetUserLogins`, `AspNetUserTokens` بمخطط `Version1` ومفتاح `int`، ومigration مصدرية في `backend/Kemra.Api/Data/Migrations/20261126094417_AddAdminIdentity.cs`. وجود الملف لا يثبت تطبيقه على `KemraDev` حاليًا. لا صفوف مستخدمين أو أدوار ولا تسجيل دخول حقيقي؛ سُجّلت البنية الأساسية للمصادقة والسياسة في الخطوة 1b.
+- شريحة مخطط البنرات: `Banners` بكيان `Banner` و`DbSet<Banner>`، و4 FKs بـ`Restrict` و5 فهارس غير فريدة، وقيود `CK_Banners_Position` و`CK_Banners_Destination_ExactlyOne` و`CK_Banners_Poster_NotPrimary`، ومigration مصدرية في `backend/Kemra.Api/Data/Migrations/20261126100543_AddBanners.cs`. وجود الملف لا يثبت تطبيقه على `KemraDev` حاليًا. لا رفع وسائط ولا endpoints ولا ربط بالواجهة؛ التحقق من نوع الـposter وتوافقه مع الوسيط الأساسي مؤجل لخدمة الأدمن.
+- شريحة إعدادات المتجر: `StoreSettings` بكيان `StoreSettings` و`DbSet<StoreSettings>`، وصف واحد بـ`Id = 1` ثابت مع `ValueGeneratedNever()` و`CK_StoreSettings_Singleton`، و`DefaultCurrencyCode` بـ`nchar(3)` وافتراض `EGP` بلا قيد يحصر العملات، و`LowStockThreshold` بين 1 و999 وافتراضه 4، و`SupportEmail` مطلوب بطول 256، و`FooterDescription?` بطول 220، وأربعة روابط اختيارية بطول 2048، ومigration مصدرية في `backend/Kemra.Api/Data/Migrations/20261126103037_AddStoreSettings.cs`. لا FKs ولا فهارس إضافية ولا seed ولا خدمة أو ربط بالواجهة. القيم الافتراضية الحالية للواجهة موثقة في `docs/BACKEND_DATA_MODEL.md` دون زرعها في قاعدة البيانات.
+- شريحة الخصومات: `Discounts` بكيان `Discount` و`DbSet<Discount>`، وكود مطلوب `nvarchar(20)` فريد بطول 3–20 بعد التطبيع في الخدمة، ونوع `percentage` أو `fixed` وقيمة موجبة وحد أدنى افتراضه 0، وتاريخان `date?` بيوم نهاية شامل وفق تاريخ المتجر في مصر، و`IsActive` افتراضه `true`، وستة قيود CHECK ومigration مصدرية في `backend/Kemra.Api/Data/Migrations/20261126105638_AddDiscounts.cs`. تضيف الـmigration أيضًا `Orders.DiscountCodeSnapshot?` بطول 20 بلا FK أو فهرس؛ الخصم على `Subtotal` قبل الشحن والضرائب، و`OrderItems.DiscountAmountSnapshot` يظل كما هو لخصم البنود المؤجل. لا خدمة خصومات ولا ربط بالواجهة ولا seed.
+- **نواقص المرحلة 2 (غير منفذة):** لا شيء من جداولها. لا يُنشأ جدول `Customers`؛ الشراء كضيف وبيانات العميل تُحفظ في لقطة الطلب `OrderCustomerSnapshots`. البنية الأساسية للمصادقة والسياسة منفذة في الخطوة 1b من المرحلة 3؛ أما تسجيل الدخول الفعلي وحماية endpoints الإدارية الإنتاجية فلم تُنفَّذ بعد.
+- **غير موجود بعد:** رفع وسائط، ربط بالفرونت إند، وتطبيق فعلي للـmigrations على `KemraDev`. تحقق التطبيق والرجوع تم على قاعدة مؤقتة واحدة وحُذفت، ولا يوجد إعداد اتصال دائم. فحوص المخزون والطلبات وIdentity والبنرات والإعدادات والخصومات تغطي مخططاتها، وتغطي فحوص الكتالوج بيانات نموذج EF Core لكل قيوده الـ16 وفهارسه الـ22 ومفاتيحه الأجنبية الـ12، بما في ذلك المفاتيح الأساسية البديلة (principal keys) وسلوك الحذف؛ وهي فحوص بيانات وصفية للنموذج لا تثبت الفرض في قاعدة حية.

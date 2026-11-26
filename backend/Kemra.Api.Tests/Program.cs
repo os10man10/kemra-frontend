@@ -35,6 +35,13 @@ async Task CheckAsync(string name, Func<Task<bool>> assertion)
 }
 
 await CatalogModelChecks.RunAsync(CheckAsync);
+await InventoryModelChecks.RunAsync(CheckAsync);
+await OrderModelChecks.RunAsync(CheckAsync);
+await IdentityModelChecks.RunAsync(CheckAsync);
+await BannerModelChecks.RunAsync(CheckAsync);
+await StoreSettingsModelChecks.RunAsync(CheckAsync);
+await DiscountModelChecks.RunAsync(CheckAsync);
+await OwnerProvisioningChecks.RunAsync(CheckAsync);
 
 // Point every test app at the API project's own appsettings files, regardless of the
 // directory from which `dotnet run` was invoked.
@@ -59,17 +66,36 @@ async Task WithAppAsync(
     {
         "--environment", environment,
         "--urls", "http://127.0.0.1:0",
-        "--contentRoot", apiContentRoot
+        "--contentRoot", apiContentRoot,
+        // Test process only: even the default provider configuration must not depend on
+        // Windows Event Log access. SmokeIsolationChecks also clears the provider list.
+        "--Logging:EventLog:LogLevel:Default=None"
     };
     args.AddRange(extraArgs ?? []);
 
-    var app = KemraApi.CreateApp(args.ToArray());
+    // Per-app temporary key directory. The hosting startup below reads these values while
+    // WebApplication.CreateBuilder is still running, before KemraApi.CreateApp calls Build.
+    var keyDirectory = Path.Combine(
+        Path.GetTempPath(),
+        $"kemra-smoke-dp-{Guid.NewGuid():N}");
+    Directory.CreateDirectory(keyDirectory);
 
-    configure?.Invoke(app);
-    await app.StartAsync();
+    var previousHostingStartup = Environment.GetEnvironmentVariable(SmokeDataProtectionStartup.HostingStartupSetting);
+    var previousKeyDirectory = Environment.GetEnvironmentVariable(SmokeDataProtectionStartup.KeyDirectorySetting);
+    Environment.SetEnvironmentVariable(
+        SmokeDataProtectionStartup.HostingStartupSetting,
+        SmokeDataProtectionStartup.TestAssemblyName);
+    Environment.SetEnvironmentVariable(SmokeDataProtectionStartup.KeyDirectorySetting, keyDirectory);
+    SmokeDataProtectionStartup.CurrentKeyDirectory = keyDirectory;
 
+    WebApplication? app = null;
     try
     {
+        app = KemraApi.CreateApp(args.ToArray());
+
+        configure?.Invoke(app);
+        await app.StartAsync();
+
         var boundAddress = app.Services.GetRequiredService<IServer>()
             .Features.Get<IServerAddressesFeature>()?.Addresses.FirstOrDefault();
 
@@ -83,10 +109,55 @@ async Task WithAppAsync(
     }
     finally
     {
-        await app.StopAsync();
-        await app.DisposeAsync();
+        if (app is not null)
+        {
+            await app.StopAsync();
+            await app.DisposeAsync();
+        }
+
+        Environment.SetEnvironmentVariable(
+            SmokeDataProtectionStartup.HostingStartupSetting,
+            previousHostingStartup);
+        Environment.SetEnvironmentVariable(
+            SmokeDataProtectionStartup.KeyDirectorySetting,
+            previousKeyDirectory);
+        SmokeDataProtectionStartup.CurrentKeyDirectory = null;
+
+        if (Directory.Exists(keyDirectory))
+        {
+            try
+            {
+                Directory.Delete(keyDirectory, recursive: true);
+            }
+            catch (IOException)
+            {
+                // Best effort only; never touch the permanent user-profile key store.
+            }
+            catch (UnauthorizedAccessException)
+            {
+                // Best effort only; never touch the permanent user-profile key store.
+            }
+        }
     }
 }
+
+// Harness-only auth checks add a test scheme and probe endpoint to a test app instance.
+await AuthInfrastructureChecks.RunAsync(CheckAsync, (environment, runChecks, configure) =>
+    WithAppAsync(environment, runChecks, configure));
+
+// CSRF, CORS-credentials, rate limiting and Owner-only logout are exercised over HTTP.
+// Credential checks against the real Identity store stay deferred until a disposable database.
+await AuthEndpointChecks.RunAsync(CheckAsync, (environment, runChecks, configure) =>
+    WithAppAsync(environment, runChecks, configure));
+
+// Test-only isolation: temporary Data Protection keys and Console-only logging for every app.
+await SmokeIsolationChecks.RunAsync(CheckAsync, (environment, runChecks, configure) =>
+    WithAppAsync(environment, runChecks, configure));
+
+// Admin catalog read slice: authorization and DTO/query checks need no database. The
+// SQL-backed 200 check needs a dedicated test connection naming the documented test DB.
+await AdminCatalogEndpointChecks.RunAsync(CheckAsync, (environment, runChecks, configure, extraArgs) =>
+    WithAppAsync(environment, runChecks, configure, extraArgs));
 
 // Read-only catalog checks use the same app pipeline with ConnectionStrings__Kemra
 // supplied by the process environment; no rows are created or changed.
@@ -223,11 +294,17 @@ foreach (var environment in new[] { "Testing", "Production" })
                 app.MapGet("/__smoke/throw", ThrowSmokeException);
             }
         },
-        // EventLog needs OS write permissions on Windows; the smoke app must not use it.
-        extraArgs: environment == "Production"
-            ? ["--Logging:EventLog:LogLevel:Default=None"]
-            : []);
+        // WithAppAsync already neutralises EventLog for every smoke app; no production
+        // configuration is changed to achieve that.
+        extraArgs: []);
 }
+
+await CheckAsync("smoke Data Protection temporary directories are removed", () =>
+    Task.FromResult(
+        !Directory.EnumerateDirectories(
+            Path.GetTempPath(),
+            "kemra-smoke-dp-*",
+            SearchOption.TopDirectoryOnly).Any()));
 
 if (failures.Count > 0)
 {

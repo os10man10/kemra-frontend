@@ -1,19 +1,20 @@
 import { useState } from "react";
 import { FaEye, FaEyeSlash, FaArrowLeft } from "react-icons/fa";
-import { Link } from "react-router-dom";
+import { Link, useLocation, useNavigate } from "react-router-dom";
+import { useAuth } from "../auth/useAuth";
+import { getCsrfToken, signInOwner } from "../services/auth";
 import "./auth.css";
 
-function PasswordInput({ name, autoComplete, placeholder, minLength }) {
+function PasswordInput({ autoComplete, placeholder }) {
   const [isVisible, setIsVisible] = useState(false);
 
   return (
     <span className="password-input-wrap">
       <input
         type={isVisible ? "text" : "password"}
-        name={name}
+        name="password"
         autoComplete={autoComplete}
         placeholder={placeholder}
-        minLength={minLength}
         required
       />
       <button
@@ -29,41 +30,54 @@ function PasswordInput({ name, autoComplete, placeholder, minLength }) {
   );
 }
 
-function AuthPage({ mode }) {
-  const isRegister = mode === "register";
+/** Owner-only sign-in. There is deliberately no public registration flow here. */
+function AuthPage() {
   const [formMessage, setFormMessage] = useState(null);
+  const [isSubmitting, setIsSubmitting] = useState(false);
+  const { refreshSession } = useAuth();
+  const navigate = useNavigate();
+  const location = useLocation();
 
-  function handleSubmit(event) {
+  const requestedFrom = location.state?.from;
+  const returnTo = requestedFrom?.pathname
+    ? `${requestedFrom.pathname}${requestedFrom.search ?? ""}`
+    : "/admin";
+
+  async function handleSubmit(event) {
     event.preventDefault();
     const form = event.currentTarget;
+    const formData = new FormData(form);
+    const email = String(formData.get("email") ?? "").trim();
+    const password = String(formData.get("password") ?? "");
 
-    if (isRegister) {
-      const formData = new FormData(form);
-      const password = formData.get("password");
-      const confirmPassword = formData.get("confirmPassword");
-      const confirmPasswordInput = form.elements.namedItem("confirmPassword");
+    setFormMessage(null);
+    setIsSubmitting(true);
 
-      if (password !== confirmPassword) {
-        confirmPasswordInput.setCustomValidity("Passwords do not match.");
-        confirmPasswordInput.reportValidity();
-        setFormMessage({ type: "error", text: "The passwords don’t match. Please check them and try again." });
+    try {
+      const csrfToken = await getCsrfToken();
+      await signInOwner(email, password, csrfToken);
+
+      // The session changed, so the old token no longer fits the new identity.
+      await getCsrfToken();
+      const authenticated = await refreshSession();
+      if (!authenticated) {
+        setFormMessage({
+          type: "error",
+          text: "Sign-in could not be confirmed. Please try again.",
+        });
         return;
       }
-    }
 
-    setFormMessage({
-      type: "info",
-      text: isRegister
-        ? "Your details are ready. Account creation will be available when the backend is connected."
-        : "Your details are ready. Sign-in will be available when the backend is connected.",
-    });
-  }
-
-  function handleFormInput(event) {
-    if (isRegister && (event.target.name === "password" || event.target.name === "confirmPassword")) {
-      event.currentTarget.elements.namedItem("confirmPassword")?.setCustomValidity("");
+      form.reset();
+      navigate(returnTo, { replace: true });
+    } catch (error) {
+      setFormMessage({
+        type: "error",
+        text: error?.message || "Sign-in failed. Please try again.",
+      });
+    } finally {
+      setIsSubmitting(false);
     }
-    if (formMessage) setFormMessage(null);
   }
 
   return (
@@ -73,64 +87,31 @@ function AuthPage({ mode }) {
         <span>Back to home</span>
       </Link>
       <div className="auth-card">
-        <p className="auth-eyebrow">Welcome to Kemra</p>
-        <h2>{isRegister ? "Create your account" : "Welcome back to Kemra"}</h2>
-        <p className="auth-intro">
-          {isRegister
-            ? "Join us to discover the Kemra collection."
-            : "Sign in to continue to your account."}
-        </p>
+        <p className="auth-eyebrow">Kemra admin</p>
+        <h2>Owner sign in</h2>
+        <p className="auth-intro">Sign in to manage the Kemra store.</p>
 
-        <form className="auth-form" onSubmit={handleSubmit} onInput={handleFormInput}>
-          {isRegister && (
-            <label>
-              Full name
-              <input type="text" name="name" autoComplete="name" placeholder="Your name" required />
-            </label>
-          )}
+        <form className="auth-form" onSubmit={handleSubmit} onInput={() => setFormMessage(null)}>
           <label>
             Email
             <input type="email" name="email" autoComplete="email" placeholder="you@example.com" required />
           </label>
           <label>
             Password
-            <PasswordInput
-              name="password"
-              autoComplete={isRegister ? "new-password" : "current-password"}
-              placeholder="At least 8 characters"
-              minLength={8}
-            />
+            <PasswordInput autoComplete="current-password" placeholder="Your password" />
           </label>
-          {isRegister && (
-            <label>
-              Confirm password
-              <PasswordInput name="confirmPassword" autoComplete="new-password" placeholder="Enter your password again" minLength={8} />
-            </label>
-          )}
-          {!isRegister && (
-            <div className="auth-options">
-              <label className="remember-option">
-                <input type="checkbox" name="remember" /> Remember me
-              </label>
-              <a href="mailto:support@kemra.com?subject=Password%20reset">Forgot password?</a>
-            </div>
-          )}
-          <button className="auth-submit" type="submit">
-            {isRegister ? "Create account" : "Sign in"}
+          <button className="auth-submit" type="submit" disabled={isSubmitting}>
+            {isSubmitting ? "Signing in…" : "Sign in"}
           </button>
           {formMessage && (
-            <p className={`auth-form-message is-${formMessage.type}`} role={formMessage.type === "error" ? "alert" : "status"}>
+            <p
+              className={`auth-form-message is-${formMessage.type}`}
+              role={formMessage.type === "error" ? "alert" : "status"}
+            >
               {formMessage.text}
             </p>
           )}
         </form>
-
-        <p className="auth-switch">
-          {isRegister ? "Already have an account?" : "New to Kemra?"}{" "}
-          <Link to={isRegister ? "/login" : "/register"}>
-            {isRegister ? "Sign in" : "Create an account"}
-          </Link>
-        </p>
       </div>
     </section>
   );

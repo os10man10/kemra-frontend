@@ -31,3 +31,47 @@ public sealed record ProductListResponseDto(
     int PageSize,
     int Total,
     int TotalPages);
+
+/// <summary>Category summary embedded in the public product detail response.</summary>
+public sealed record ProductDetailCategoryDto(string Slug, string Name);
+
+/// <summary>Audience summary embedded in the public product detail response.</summary>
+public sealed record ProductDetailAudienceDto(string Code, string Label);
+
+/// <summary>Ordered product image reference. File bytes stay outside SQL Server.</summary>
+public sealed record ProductImageDto(string Url, string? AltText);
+
+/// <summary>
+/// One selected option in a variant. Stable keys/values and display labels are both returned
+/// so the UI can render selectable combinations without exposing EF entities.
+/// </summary>
+public sealed record ProductVariantOptionDto(
+    int GroupId,
+    string GroupKey,
+    string GroupLabel,
+    int OptionValueId,
+    string Value,
+    string Label,
+    string? Swatch);
+
+/// <summary>One active, sellable variant with its real option selections.</summary>
+public sealed record ProductVariantDto(
+    int Id,
+    string? Sku,
+    decimal Price,
+    decimal? CompareAtPrice,
+    IReadOnlyList<ProductVariantOptionDto> Options);
+
+/// <summary>Full public product detail. EF Core entities are never returned directly.</summary>
+public sealed record ProductDetailDto(
+    int Id,
+    string? Slug,
+    string Title,
+    string? Description,
+    string? Brand,
+    ProductDetailCategoryDto Category,
+    ProductDetailAudienceDto Audience,
+    ProductPriceRangeDto Price,
+    decimal? CompareAtPrice,
+    IReadOnlyList<ProductImageDto> Images,
+    IReadOnlyList<ProductVariantDto> Variants);

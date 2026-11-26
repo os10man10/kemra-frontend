@@ -9,6 +9,7 @@ public static class CatalogEndpoints
 {
     public const string CategoriesRoute = "/api/v1/catalog/categories";
     public const string ProductsRoute = "/api/v1/catalog/products";
+    public const string ProductDetailRoute = ProductsRoute + "/{id}";
 
     public static IEndpointRouteBuilder MapCatalogEndpoints(this IEndpointRouteBuilder endpoints)
     {
@@ -58,6 +59,23 @@ public static class CatalogEndpoints
         .WithSummary("Lists published products with search, filters and paging.")
         .Produces<ProductListResponseDto>(StatusCodes.Status200OK);
 
+        endpoints.MapGet(ProductDetailRoute, async (
+            int id,
+            KemraDbContext db,
+            CancellationToken cancellationToken) =>
+        {
+            var query = CatalogQueries.PublishedProducts(db, new CatalogProductFilter());
+            var product = await ProjectProductDetails(query, id)
+                .FirstOrDefaultAsync(cancellationToken);
+
+            return product is null ? Results.NotFound() : Results.Ok(product);
+        })
+        .WithName("GetCatalogProductById")
+        .WithTags("Catalog")
+        .WithSummary("Gets one published product by id.")
+        .Produces<ProductDetailDto>(StatusCodes.Status200OK)
+        .Produces(StatusCodes.Status404NotFound);
+
         return endpoints;
     }
 
@@ -104,4 +122,65 @@ public static class CatalogEndpoints
                         : entry.Product.Price),
                 entry.FirstImage == null ? null : entry.FirstImage.Url,
                 entry.FirstImage == null ? null : entry.FirstImage.AltText));
+
+    /// <summary>
+    /// Projects one product to the public detail DTO. Only active variants are returned;
+    /// a product without variants keeps its own price. Exposed so SQL can be reviewed in
+    /// tests without inserting catalog rows.
+    /// </summary>
+    public static IQueryable<ProductDetailDto> ProjectProductDetails(
+        IQueryable<Product> query,
+        int id) =>
+        query
+            .Where(product => product.Id == id)
+            .Select(product => new ProductDetailDto(
+                product.Id,
+                product.SeoHandle,
+                product.Title,
+                product.Description,
+                product.Brand,
+                new ProductDetailCategoryDto(product.Category.Slug, product.Category.Name),
+                new ProductDetailAudienceDto(product.Audience.Code, product.Audience.Label),
+                new ProductPriceRangeDto(
+                    product.Variants.Any(variant => variant.IsActive)
+                        ? product.Variants
+                            .Where(variant => variant.IsActive)
+                            .Min(variant => variant.Price)
+                        : product.Price,
+                    product.Variants.Any(variant => variant.IsActive)
+                        ? product.Variants
+                            .Where(variant => variant.IsActive)
+                            .Max(variant => variant.Price)
+                        : product.Price),
+                product.CompareAtPrice,
+                product.Images
+                    .OrderBy(image => image.Position)
+                    .ThenBy(image => image.Id)
+                    .Select(image => new ProductImageDto(
+                        image.MediaAsset.Url,
+                        image.AltText))
+                    .ToList(),
+                product.Variants
+                    .Where(variant => variant.IsActive)
+                    .OrderBy(variant => variant.Id)
+                    .Select(variant => new ProductVariantDto(
+                        variant.Id,
+                        variant.Sku,
+                        variant.Price,
+                        variant.CompareAtPrice,
+                        variant.OptionValues
+                            .OrderBy(selection => selection.OptionValue.Group.Position)
+                            .ThenBy(selection => selection.GroupId)
+                            .ThenBy(selection => selection.OptionValue.Position)
+                            .ThenBy(selection => selection.OptionValueId)
+                            .Select(selection => new ProductVariantOptionDto(
+                                selection.GroupId,
+                                selection.OptionValue.Group.Key,
+                                selection.OptionValue.Group.Label,
+                                selection.OptionValueId,
+                                selection.OptionValue.Value,
+                                selection.OptionValue.Label,
+                                selection.OptionValue.Swatch))
+                            .ToList()))
+                    .ToList()));
 }

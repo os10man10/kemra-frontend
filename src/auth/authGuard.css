@@ -1,0 +1,62 @@
+.auth-guard-loading {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 10px;
+  min-height: 60vh;
+  color: var(--kemra-green-deep, #041d19);
+  font-family: var(--body-font, sans-serif);
+  font-size: 14px;
+}
+
+.auth-guard-spinner {
+  width: 18px;
+  height: 18px;
+  border: 2px solid rgb(8 43 37 / 20%);
+  border-top-color: var(--kemra-green, #082b25);
+  border-radius: 50%;
+  animation: auth-guard-spin 0.8s linear infinite;
+}
+
+@keyframes auth-guard-spin {
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+.auth-guard-unavailable {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 10px;
+  min-height: 60vh;
+  padding: 24px;
+  color: var(--kemra-green-deep, #041d19);
+  font-family: var(--body-font, sans-serif);
+  text-align: center;
+}
+
+.auth-guard-unavailable__title {
+  margin: 0;
+  font-size: 18px;
+  font-weight: 700;
+}
+
+.auth-guard-unavailable__message {
+  margin: 0;
+  color: #5a4934;
+  font-size: 14px;
+}
+
+.auth-guard-unavailable__retry {
+  margin-top: 6px;
+  padding: 10px 18px;
+  border: 0;
+  border-radius: 8px;
+  background: var(--kemra-green, #082b25);
+  color: var(--white-color, #fffaf0);
+  font: inherit;
+  font-weight: 700;
+  cursor: pointer;
+}

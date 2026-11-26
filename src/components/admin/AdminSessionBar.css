@@ -1,0 +1,45 @@
+.admin-session-bar {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 14px;
+  min-height: 38px;
+  padding: 6px 18px;
+  color: #f5eddf;
+  background: #0b3028;
+  font-family: var(--body-font, sans-serif);
+  font-size: 12px;
+}
+
+.admin-session-bar__label {
+  color: #c1c7be;
+  font-size: 10px;
+  font-weight: 700;
+  letter-spacing: 0.16em;
+  text-transform: uppercase;
+}
+
+.admin-session-bar__error {
+  color: #f0b9a6;
+}
+
+.admin-session-bar__button {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  padding: 6px 12px;
+  border: 1px solid rgb(221 193 138 / 45%);
+  border-radius: 7px;
+  color: #f5e2b6;
+  font: inherit;
+  cursor: pointer;
+}
+
+.admin-session-bar__button:hover:not(:disabled) {
+  background: rgb(221 193 138 / 13%);
+}
+
+.admin-session-bar__button:disabled {
+  opacity: 0.6;
+  cursor: wait;
+}

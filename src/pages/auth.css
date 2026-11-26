@@ -144,6 +144,11 @@
   background: var(--kemra-green-soft);
 }
 
+.auth-submit:disabled {
+  opacity: 0.65;
+  cursor: wait;
+}
+
 .auth-form-message {
   border: 1px solid transparent;
   border-radius: 8px;

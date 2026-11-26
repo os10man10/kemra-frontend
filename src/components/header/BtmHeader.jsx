@@ -3,7 +3,7 @@ import { IoMdArrowDropdown } from "react-icons/io";
 import { useState, useEffect } from "react";
 import { Link, useLocation } from "react-router-dom";
 import { PiSignInBold } from "react-icons/pi";
-import { FaEnvelope, FaInfoCircle, FaUserPlus } from "react-icons/fa";
+import { FaEnvelope, FaInfoCircle } from "react-icons/fa";
 import { FaClock, FaEllipsisH, FaHome } from "react-icons/fa";
 import { GiConverseShoe, GiPerfumeBottle } from "react-icons/gi";
 import { getProductCategories } from "../../services/products";
@@ -44,7 +44,7 @@ function CategorySkeletonList() {
 
 function BomHeader() {
   const location = useLocation();
-  const isAuthPage = location.pathname === "/login" || location.pathname === "/register";
+  const isAuthPage = location.pathname === "/login";
   const visibleCollections = getAdminCollections().filter((category) => category.navigationEnabled);
   const navLinks = [
     { title: "Home", link: "/" },
@@ -201,9 +201,6 @@ function BomHeader() {
             <Link to="/login" aria-label="Login" title="Login">
             <PiSignInBold />
           </Link>
-            <Link to="/register" aria-label="Register" title="Register">
-            <FaUserPlus />
-          </Link>
         </div>
       </div>
       {!isAuthPage && (
@@ -244,10 +241,6 @@ function BomHeader() {
                 <Link to="/login" onClick={() => setIsMoreOpen(false)} className={location.pathname === "/login" ? "active" : ""}>
                   <PiSignInBold aria-hidden="true" />
                   <span>Login</span>
-                </Link>
-                <Link to="/register" onClick={() => setIsMoreOpen(false)} className={location.pathname === "/register" ? "active" : ""}>
-                  <FaUserPlus aria-hidden="true" />
-                  <span>Register</span>
                 </Link>
               </div>
             </div>

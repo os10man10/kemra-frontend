@@ -3,6 +3,10 @@ import { FaArrowUp, FaCheck } from "react-icons/fa6";
 import BtmHeader from "./components/header/BtmHeader";
 import TopHeader from "./components/header/TopHeader";
 import { Route, Routes, useLocation, useNavigationType } from "react-router-dom";
+import { AuthProvider } from "./auth/AuthContext";
+import { useAuth } from "./auth/useAuth";
+import RequireOwner from "./auth/RequireOwner";
+import AdminSessionBar from "./components/admin/AdminSessionBar";
 import AuthPage from "./pages/AuthPage";
 import Home from "./pages/Home/Home";
 import CartPage from "./pages/CartPage";
@@ -116,9 +120,17 @@ function ScrollToTop() {
   return null;
 }
 
-function App() {
+/** The guard applies only to /admin paths; public storefront routes stay unchanged. */
+function SessionGate({ children }) {
+  const location = useLocation();
+  if (!location.pathname.startsWith("/admin")) return children;
+  return <RequireOwner>{children}</RequireOwner>;
+}
+
+function AppShell() {
   const location = useLocation();
   const isAdminRoute = location.pathname.startsWith("/admin");
+  const { status } = useAuth();
   const headerRef = useRef(null);
   const mainRef = useRef(null);
 
@@ -162,29 +174,31 @@ function App() {
               </>
             )}
             <main className={isAdminRoute ? "admin-app-main" : undefined} ref={mainRef}>
+              {isAdminRoute && status === "authenticated" && <AdminSessionBar />}
               <Suspense fallback={<p className="route-loading" role="status">Loading page…</p>}>
-                <Routes>
-                  <Route path="/" element={<Home />} />
-                  <Route path="/admin" element={<AdminPage />} />
-                  <Route path="/admin/products" element={<AdminProductsPage />} />
-                  <Route path="/admin/inventory" element={<AdminInventoryPage />} />
-                  <Route path="/admin/banners" element={<AdminBannersPage />} />
-                  <Route path="/admin/collections" element={<AdminCollectionsPage />} />
-                  <Route path="/admin/settings" element={<AdminStoreSettingsPage />} />
-                  <Route path="/admin/discounts" element={<AdminDiscountsPage />} />
-                  <Route path="/admin/orders" element={<AdminOrdersPage />} />
-                  <Route path="/login" element={<AuthPage mode="login" />} />
-                  <Route path="/register" element={<AuthPage mode="register" />} />
-                  <Route path="/cart" element={<CartPage />} />
-                  <Route path="/checkout" element={<CheckoutPage />} />
-                  <Route path="/favorites" element={<FavoritesPage />} />
-                  <Route path="/about" element={<AboutPage />} />
-                  <Route path="/contact" element={<ContactPage />} />
-                  <Route path="/search" element={<SearchResults />} />
-                  <Route path="/category/:category" element={<CategoryPage />} />
-                  <Route path="/products/:id" element={<ProductDetails />} />
-                  <Route path="*" element={<NotFoundPage />} />
-                </Routes>
+                <SessionGate>
+                  <Routes>
+                    <Route path="/" element={<Home />} />
+                    <Route path="/admin" element={<AdminPage />} />
+                    <Route path="/admin/products" element={<AdminProductsPage />} />
+                    <Route path="/admin/inventory" element={<AdminInventoryPage />} />
+                    <Route path="/admin/banners" element={<AdminBannersPage />} />
+                    <Route path="/admin/collections" element={<AdminCollectionsPage />} />
+                    <Route path="/admin/settings" element={<AdminStoreSettingsPage />} />
+                    <Route path="/admin/discounts" element={<AdminDiscountsPage />} />
+                    <Route path="/admin/orders" element={<AdminOrdersPage />} />
+                    <Route path="/login" element={<AuthPage />} />
+                    <Route path="/cart" element={<CartPage />} />
+                    <Route path="/checkout" element={<CheckoutPage />} />
+                    <Route path="/favorites" element={<FavoritesPage />} />
+                    <Route path="/about" element={<AboutPage />} />
+                    <Route path="/contact" element={<ContactPage />} />
+                    <Route path="/search" element={<SearchResults />} />
+                    <Route path="/category/:category" element={<CategoryPage />} />
+                    <Route path="/products/:id" element={<ProductDetails />} />
+                    <Route path="*" element={<NotFoundPage />} />
+                  </Routes>
+                </SessionGate>
               </Suspense>
             </main>
             {!isAdminRoute && <SiteFooter />}
@@ -192,6 +206,14 @@ function App() {
         </RatingProvider>
       </FavoritesProvider>
     </CartProvider>
+  );
+}
+
+function App() {
+  return (
+    <AuthProvider>
+      <AppShell />
+    </AuthProvider>
   );
 }
 

@@ -1,13 +1,15 @@
 using Kemra.Api.Models;
+using Microsoft.AspNetCore.Identity.EntityFrameworkCore;
 using Microsoft.EntityFrameworkCore;
 
 namespace Kemra.Api.Data;
 
 /// <summary>
-/// EF Core model for the first catalog slice. This file defines schema and constraints only;
-/// it never opens a connection and no migration is created in this step.
+/// EF Core model for the current Kemra schema: catalog, inventory, orders, banners and
+/// the admin Identity tables. This file defines schema and constraints only; migrations
+/// live under Data/Migrations/ and are not applied here.
 /// </summary>
-public sealed class KemraDbContext : DbContext
+public sealed class KemraDbContext : IdentityDbContext<ApplicationUser, ApplicationRole, int>
 {
     public KemraDbContext(DbContextOptions<KemraDbContext> options)
         : base(options)
@@ -36,8 +38,28 @@ public sealed class KemraDbContext : DbContext
 
     public DbSet<ProductImage> ProductImages => Set<ProductImage>();
 
+    public DbSet<Banner> Banners => Set<Banner>();
+
+    public DbSet<Inventory> Inventories => Set<Inventory>();
+
+    public DbSet<InventoryMovement> InventoryMovements => Set<InventoryMovement>();
+
+    public DbSet<Order> Orders => Set<Order>();
+
+    public DbSet<OrderCustomerSnapshot> OrderCustomerSnapshots => Set<OrderCustomerSnapshot>();
+
+    public DbSet<OrderItem> OrderItems => Set<OrderItem>();
+
+    public DbSet<OrderEvent> OrderEvents => Set<OrderEvent>();
+
+    public DbSet<StoreSettings> StoreSettings => Set<StoreSettings>();
+
+    public DbSet<Discount> Discounts => Set<Discount>();
+
     protected override void OnModelCreating(ModelBuilder modelBuilder)
     {
+        base.OnModelCreating(modelBuilder);
+
         ConfigureAudiences(modelBuilder);
         ConfigureCategories(modelBuilder);
         ConfigureCollections(modelBuilder);
@@ -49,6 +71,15 @@ public sealed class KemraDbContext : DbContext
         ConfigureVariantOptionValues(modelBuilder);
         ConfigureMediaAssets(modelBuilder);
         ConfigureProductImages(modelBuilder);
+        ConfigureBanners(modelBuilder);
+        ConfigureInventory(modelBuilder);
+        ConfigureInventoryMovements(modelBuilder);
+        ConfigureOrders(modelBuilder);
+        ConfigureOrderCustomerSnapshots(modelBuilder);
+        ConfigureOrderItems(modelBuilder);
+        ConfigureOrderEvents(modelBuilder);
+        ConfigureStoreSettings(modelBuilder);
+        ConfigureDiscounts(modelBuilder);
     }
 
     private static void ConfigureAudiences(ModelBuilder modelBuilder)
@@ -360,6 +391,371 @@ public sealed class KemraDbContext : DbContext
                 .WithMany(media => media.ProductImages)
                 .HasForeignKey(image => image.MediaAssetId)
                 .OnDelete(DeleteBehavior.Restrict);
+        });
+    }
+
+    private static void ConfigureBanners(ModelBuilder modelBuilder)
+    {
+        modelBuilder.Entity<Banner>(entity =>
+        {
+            entity.ToTable("Banners", table =>
+            {
+                table.HasCheckConstraint("CK_Banners_Position", "[Position] >= 0");
+                table.HasCheckConstraint(
+                    "CK_Banners_Destination_ExactlyOne",
+                    "([CategoryId] IS NOT NULL AND [CollectionId] IS NULL) OR ([CategoryId] IS NULL AND [CollectionId] IS NOT NULL)");
+                table.HasCheckConstraint(
+                    "CK_Banners_Poster_NotPrimary",
+                    "[PosterMediaAssetId] IS NULL OR [PosterMediaAssetId] <> [MediaAssetId]");
+            });
+
+            // A CHECK here cannot read MediaAssets.Kind. Service validation must ensure
+            // that a poster is an image and is compatible with the primary media type.
+            entity.HasKey(banner => banner.Id);
+            entity.Property(banner => banner.Id).UseIdentityColumn();
+            entity.Property(banner => banner.Title).IsRequired().HasMaxLength(256);
+            entity.Property(banner => banner.Subtitle).HasMaxLength(1000);
+            entity.Property(banner => banner.CtaLabel).IsRequired().HasMaxLength(64);
+            entity.Property(banner => banner.MediaAssetId).IsRequired();
+            entity.Property(banner => banner.PosterMediaAssetId);
+            entity.Property(banner => banner.CategoryId);
+            entity.Property(banner => banner.CollectionId);
+            entity.Property(banner => banner.Position).IsRequired();
+            entity.Property(banner => banner.IsVisible).IsRequired().HasDefaultValue(false);
+
+            entity.HasIndex(banner => banner.MediaAssetId)
+                .HasDatabaseName("IX_Banners_MediaAssetId");
+            entity.HasIndex(banner => banner.PosterMediaAssetId)
+                .HasDatabaseName("IX_Banners_PosterMediaAssetId");
+            entity.HasIndex(banner => banner.CategoryId)
+                .HasDatabaseName("IX_Banners_CategoryId");
+            entity.HasIndex(banner => banner.CollectionId)
+                .HasDatabaseName("IX_Banners_CollectionId");
+            entity.HasIndex(banner => new { banner.IsVisible, banner.Position })
+                .HasDatabaseName("IX_Banners_IsVisible_Position");
+
+            entity.HasOne(banner => banner.MediaAsset)
+                .WithMany()
+                .HasForeignKey(banner => banner.MediaAssetId)
+                .OnDelete(DeleteBehavior.Restrict);
+
+            entity.HasOne(banner => banner.PosterMediaAsset)
+                .WithMany()
+                .HasForeignKey(banner => banner.PosterMediaAssetId)
+                .OnDelete(DeleteBehavior.Restrict);
+
+            entity.HasOne(banner => banner.Category)
+                .WithMany()
+                .HasForeignKey(banner => banner.CategoryId)
+                .OnDelete(DeleteBehavior.Restrict);
+
+            entity.HasOne(banner => banner.Collection)
+                .WithMany()
+                .HasForeignKey(banner => banner.CollectionId)
+                .OnDelete(DeleteBehavior.Restrict);
+        });
+    }
+
+    private static void ConfigureInventory(ModelBuilder modelBuilder)
+    {
+        modelBuilder.Entity<Inventory>(entity =>
+        {
+            entity.ToTable("Inventory", table =>
+            {
+                table.HasCheckConstraint("CK_Inventory_OnHand_NonNegative", "[OnHand] >= 0");
+                table.HasCheckConstraint("CK_Inventory_Reserved_NonNegative", "[Reserved] >= 0");
+                table.HasCheckConstraint("CK_Inventory_Reserved_NotExceedOnHand", "[Reserved] <= [OnHand]");
+            });
+            entity.HasKey(stock => stock.Id);
+            entity.Property(stock => stock.Id).UseIdentityColumn();
+            entity.Property(stock => stock.ProductId).IsRequired();
+            entity.Property(stock => stock.VariantId);
+            entity.Property(stock => stock.OnHand).IsRequired();
+            entity.Property(stock => stock.Reserved).IsRequired();
+            entity.Property(stock => stock.UpdatedAt).IsRequired();
+            entity.Property(stock => stock.RowVersion).IsRowVersion();
+
+            // Exactly one product-level row when the product has no variants.
+            entity.HasIndex(stock => stock.ProductId)
+                .IsUnique()
+                .HasFilter("[VariantId] IS NULL")
+                .HasDatabaseName("IX_Inventory_ProductId_ProductLevel");
+
+            // Exactly one variant-level row per variant of a product.
+            entity.HasIndex(stock => new { stock.ProductId, stock.VariantId })
+                .IsUnique()
+                .HasFilter("[VariantId] IS NOT NULL")
+                .HasDatabaseName("IX_Inventory_ProductId_VariantId_VariantLevel");
+
+            entity.HasOne(stock => stock.Product)
+                .WithMany()
+                .HasForeignKey(stock => stock.ProductId)
+                .OnDelete(DeleteBehavior.Restrict);
+
+            // VariantId is nullable: when present it must belong to the same product.
+            entity.HasOne(stock => stock.Variant)
+                .WithMany()
+                .HasForeignKey(stock => new { stock.ProductId, stock.VariantId })
+                .HasPrincipalKey(variant => new { variant.ProductId, variant.Id })
+                .OnDelete(DeleteBehavior.Restrict);
+        });
+    }
+
+    private static void ConfigureInventoryMovements(ModelBuilder modelBuilder)
+    {
+        modelBuilder.Entity<InventoryMovement>(entity =>
+        {
+            entity.ToTable("InventoryMovements");
+            entity.HasKey(movement => movement.Id);
+            entity.Property(movement => movement.Id).UseIdentityColumn();
+            entity.Property(movement => movement.InventoryId).IsRequired();
+            entity.Property(movement => movement.OnHandBefore).IsRequired();
+            entity.Property(movement => movement.OnHandAfter).IsRequired();
+            entity.Property(movement => movement.ReservedBefore).IsRequired();
+            entity.Property(movement => movement.ReservedAfter).IsRequired();
+            entity.Property(movement => movement.Reason).IsRequired().HasMaxLength(32);
+            entity.Property(movement => movement.Note).HasMaxLength(2000);
+            entity.Property(movement => movement.BatchId);
+            entity.Property(movement => movement.OrderId);
+            entity.Property(movement => movement.UserId);
+            entity.Property(movement => movement.CreatedAt).IsRequired();
+
+            entity.HasIndex(movement => new { movement.BatchId, movement.InventoryId })
+                .IsUnique()
+                .HasFilter("[BatchId] IS NOT NULL")
+                .HasDatabaseName("IX_InventoryMovements_BatchId_InventoryId");
+
+            entity.HasIndex(movement => movement.OrderId)
+                .HasDatabaseName("IX_InventoryMovements_OrderId");
+
+            entity.HasIndex(movement => movement.UserId)
+                .HasDatabaseName("IX_InventoryMovements_UserId");
+
+            entity.HasOne(movement => movement.Inventory)
+                .WithMany(stock => stock.Movements)
+                .HasForeignKey(movement => movement.InventoryId)
+                .OnDelete(DeleteBehavior.Restrict);
+
+            entity.HasOne(movement => movement.Order)
+                .WithMany()
+                .HasForeignKey(movement => movement.OrderId)
+                .OnDelete(DeleteBehavior.Restrict);
+
+            entity.HasOne(movement => movement.User)
+                .WithMany()
+                .HasForeignKey(movement => movement.UserId)
+                .OnDelete(DeleteBehavior.Restrict);
+        });
+    }
+
+    private static void ConfigureOrders(ModelBuilder modelBuilder)
+    {
+        modelBuilder.Entity<Order>(entity =>
+        {
+            entity.ToTable("Orders", table =>
+            {
+                table.HasCheckConstraint("CK_Orders_Subtotal_NonNegative", "[Subtotal] >= 0");
+                table.HasCheckConstraint("CK_Orders_DiscountAmount_NonNegative", "[DiscountAmount] >= 0");
+                table.HasCheckConstraint("CK_Orders_ShippingAmount_NonNegative", "[ShippingAmount] >= 0");
+                table.HasCheckConstraint("CK_Orders_TaxAmount_NonNegative", "[TaxAmount] >= 0");
+                table.HasCheckConstraint("CK_Orders_TotalAmount_NonNegative", "[TotalAmount] >= 0");
+                table.HasCheckConstraint("CK_Orders_OrderStatus", "[OrderStatus] IN ('New', 'Confirmed', 'Cancelled')");
+                table.HasCheckConstraint("CK_Orders_PaymentStatus", "[PaymentStatus] IN ('Pending', 'Paid')");
+                table.HasCheckConstraint(
+                    "CK_Orders_FulfillmentStatus",
+                    "[FulfillmentStatus] IN ('Unfulfilled', 'Preparing', 'Shipped', 'Delivered')");
+            });
+            entity.HasKey(order => order.Id);
+            entity.Property(order => order.Id).UseIdentityColumn();
+            entity.Property(order => order.OrderNumber).IsRequired().HasMaxLength(32);
+            entity.Property(order => order.CurrencyCode).IsRequired().HasMaxLength(3).IsFixedLength();
+            entity.Property(order => order.Subtotal).HasColumnType("decimal(18,2)");
+            entity.Property(order => order.DiscountAmount).HasColumnType("decimal(18,2)");
+            entity.Property(order => order.DiscountCodeSnapshot).HasMaxLength(20);
+            entity.Property(order => order.ShippingAmount).HasColumnType("decimal(18,2)");
+            entity.Property(order => order.TaxAmount).HasColumnType("decimal(18,2)");
+            entity.Property(order => order.TotalAmount).HasColumnType("decimal(18,2)");
+            entity.Property(order => order.OrderStatus).IsRequired().HasMaxLength(32);
+            entity.Property(order => order.PaymentStatus).IsRequired().HasMaxLength(32);
+            entity.Property(order => order.FulfillmentStatus).IsRequired().HasMaxLength(32);
+            entity.Property(order => order.IdempotencyKey).IsRequired().HasMaxLength(128);
+            entity.Property(order => order.RequestHash).IsRequired().HasMaxLength(64).IsFixedLength();
+            entity.Property(order => order.CreatedAt).IsRequired();
+            entity.Property(order => order.UpdatedAt).IsRequired();
+            entity.Property(order => order.RowVersion).IsRowVersion();
+
+            entity.HasIndex(order => order.OrderNumber)
+                .IsUnique()
+                .HasDatabaseName("IX_Orders_OrderNumber");
+            entity.HasIndex(order => order.IdempotencyKey)
+                .IsUnique()
+                .HasDatabaseName("IX_Orders_IdempotencyKey");
+        });
+    }
+
+    private static void ConfigureOrderCustomerSnapshots(ModelBuilder modelBuilder)
+    {
+        modelBuilder.Entity<OrderCustomerSnapshot>(entity =>
+        {
+            entity.ToTable("OrderCustomerSnapshots");
+            entity.HasKey(snapshot => snapshot.OrderId);
+
+            // The key is supplied by Orders, not generated by SQL Server.
+            entity.Property(snapshot => snapshot.OrderId).ValueGeneratedNever();
+            entity.Property(snapshot => snapshot.FullName).IsRequired().HasMaxLength(256);
+            entity.Property(snapshot => snapshot.Phone).IsRequired().HasMaxLength(64);
+            entity.Property(snapshot => snapshot.Email).HasMaxLength(256);
+            entity.Property(snapshot => snapshot.AddressLine1).IsRequired().HasMaxLength(256);
+            entity.Property(snapshot => snapshot.AddressLine2).HasMaxLength(256);
+            entity.Property(snapshot => snapshot.City).IsRequired().HasMaxLength(128);
+            entity.Property(snapshot => snapshot.Region).HasMaxLength(128);
+            entity.Property(snapshot => snapshot.PostalCode).HasMaxLength(32);
+            entity.Property(snapshot => snapshot.Country).IsRequired().HasMaxLength(128);
+            entity.Property(snapshot => snapshot.Notes).HasMaxLength(2000);
+
+            entity.HasOne(snapshot => snapshot.Order)
+                .WithOne(order => order.CustomerSnapshot)
+                .HasForeignKey<OrderCustomerSnapshot>(snapshot => snapshot.OrderId)
+                .OnDelete(DeleteBehavior.Restrict);
+        });
+    }
+
+    private static void ConfigureOrderItems(ModelBuilder modelBuilder)
+    {
+        modelBuilder.Entity<OrderItem>(entity =>
+        {
+            entity.ToTable("OrderItems", table =>
+            {
+                table.HasCheckConstraint("CK_OrderItems_Quantity_Positive", "[Quantity] > 0");
+                table.HasCheckConstraint("CK_OrderItems_UnitPriceSnapshot_NonNegative", "[UnitPriceSnapshot] >= 0");
+                table.HasCheckConstraint("CK_OrderItems_DiscountAmountSnapshot_NonNegative", "[DiscountAmountSnapshot] >= 0");
+                table.HasCheckConstraint("CK_OrderItems_LineTotalSnapshot_NonNegative", "[LineTotalSnapshot] >= 0");
+            });
+            entity.HasKey(item => item.Id);
+            entity.Property(item => item.Id).UseIdentityColumn();
+            entity.Property(item => item.OrderId).IsRequired();
+            entity.Property(item => item.ProductId).IsRequired();
+            entity.Property(item => item.VariantId);
+            entity.Property(item => item.ProductNameSnapshot).IsRequired().HasMaxLength(256);
+            entity.Property(item => item.BrandSnapshot).HasMaxLength(128);
+            entity.Property(item => item.SkuSnapshot).HasMaxLength(128);
+            entity.Property(item => item.OptionsSnapshot).IsRequired().HasMaxLength(1024);
+            entity.Property(item => item.ImageUrlSnapshot).HasMaxLength(2048);
+            entity.Property(item => item.ImageAltTextSnapshot).HasMaxLength(256);
+            entity.Property(item => item.UnitPriceSnapshot).HasColumnType("decimal(18,2)");
+            entity.Property(item => item.Quantity).IsRequired();
+            entity.Property(item => item.DiscountAmountSnapshot).HasColumnType("decimal(18,2)");
+            entity.Property(item => item.LineTotalSnapshot).HasColumnType("decimal(18,2)");
+
+            entity.HasIndex(item => item.OrderId).HasDatabaseName("IX_OrderItems_OrderId");
+
+            entity.HasOne(item => item.Order)
+                .WithMany(order => order.Items)
+                .HasForeignKey(item => item.OrderId)
+                .OnDelete(DeleteBehavior.Restrict);
+
+            entity.HasOne(item => item.Product)
+                .WithMany()
+                .HasForeignKey(item => item.ProductId)
+                .OnDelete(DeleteBehavior.Restrict);
+
+            // A variant must belong to the same product recorded on the line.
+            entity.HasOne(item => item.Variant)
+                .WithMany()
+                .HasForeignKey(item => new { item.ProductId, item.VariantId })
+                .HasPrincipalKey(variant => new { variant.ProductId, variant.Id })
+                .OnDelete(DeleteBehavior.Restrict);
+        });
+    }
+
+    private static void ConfigureOrderEvents(ModelBuilder modelBuilder)
+    {
+        modelBuilder.Entity<OrderEvent>(entity =>
+        {
+            entity.ToTable("OrderEvents");
+            entity.HasKey(orderEvent => orderEvent.Id);
+            entity.Property(orderEvent => orderEvent.Id).UseIdentityColumn();
+            entity.Property(orderEvent => orderEvent.OrderId).IsRequired();
+            entity.Property(orderEvent => orderEvent.EventType).IsRequired().HasMaxLength(64);
+            entity.Property(orderEvent => orderEvent.PreviousValue).HasMaxLength(64);
+            entity.Property(orderEvent => orderEvent.NewValue).HasMaxLength(64);
+            entity.Property(orderEvent => orderEvent.Reason).HasMaxLength(128);
+            entity.Property(orderEvent => orderEvent.Note).HasMaxLength(2000);
+            entity.Property(orderEvent => orderEvent.OccurredAt).IsRequired();
+
+            entity.HasIndex(orderEvent => orderEvent.OrderId).HasDatabaseName("IX_OrderEvents_OrderId");
+
+            entity.HasOne(orderEvent => orderEvent.Order)
+                .WithMany(order => order.Events)
+                .HasForeignKey(orderEvent => orderEvent.OrderId)
+                .OnDelete(DeleteBehavior.Restrict);
+        });
+    }
+
+    private static void ConfigureStoreSettings(ModelBuilder modelBuilder)
+    {
+        modelBuilder.Entity<StoreSettings>(entity =>
+        {
+            entity.ToTable("StoreSettings", table =>
+            {
+                table.HasCheckConstraint("CK_StoreSettings_Singleton", "[Id] = 1");
+                table.HasCheckConstraint(
+                    "CK_StoreSettings_LowStockThreshold",
+                    "[LowStockThreshold] BETWEEN 1 AND 999");
+            });
+            entity.HasKey(storeSettings => storeSettings.Id);
+            entity.Property(storeSettings => storeSettings.Id).ValueGeneratedNever();
+            entity.Property(storeSettings => storeSettings.DefaultCurrencyCode)
+                .IsRequired()
+                .HasMaxLength(3)
+                .IsFixedLength()
+                .HasDefaultValue("EGP");
+            entity.Property(storeSettings => storeSettings.LowStockThreshold)
+                .IsRequired()
+                .HasDefaultValue(4);
+            entity.Property(storeSettings => storeSettings.SupportEmail).IsRequired().HasMaxLength(256);
+            entity.Property(storeSettings => storeSettings.FooterDescription).HasMaxLength(220);
+            entity.Property(storeSettings => storeSettings.InstagramUrl).HasMaxLength(2048);
+            entity.Property(storeSettings => storeSettings.FacebookUrl).HasMaxLength(2048);
+            entity.Property(storeSettings => storeSettings.WhatsAppUrl).HasMaxLength(2048);
+            entity.Property(storeSettings => storeSettings.TikTokUrl).HasMaxLength(2048);
+        });
+    }
+
+    private static void ConfigureDiscounts(ModelBuilder modelBuilder)
+    {
+        modelBuilder.Entity<Discount>(entity =>
+        {
+            entity.ToTable("Discounts", table =>
+            {
+                table.HasCheckConstraint("CK_Discounts_Code_Length", "LEN([Code]) BETWEEN 3 AND 20");
+                table.HasCheckConstraint("CK_Discounts_Type", "[DiscountType] IN ('percentage', 'fixed')");
+                table.HasCheckConstraint("CK_Discounts_Value_Positive", "[Value] > 0");
+                table.HasCheckConstraint(
+                    "CK_Discounts_Percentage_Max",
+                    "[DiscountType] <> 'percentage' OR [Value] <= 100");
+                table.HasCheckConstraint(
+                    "CK_Discounts_MinimumSubtotal_NonNegative",
+                    "[MinimumSubtotal] >= 0");
+                table.HasCheckConstraint(
+                    "CK_Discounts_Date_Order",
+                    "[EndsAt] IS NULL OR [StartsAt] IS NULL OR [EndsAt] >= [StartsAt]");
+            });
+            entity.HasKey(discount => discount.Id);
+            entity.Property(discount => discount.Id).UseIdentityColumn();
+            entity.Property(discount => discount.Code).IsRequired().HasMaxLength(20);
+            entity.Property(discount => discount.DiscountType).IsRequired().HasMaxLength(16);
+            entity.Property(discount => discount.Value).HasColumnType("decimal(18,2)");
+            entity.Property(discount => discount.MinimumSubtotal)
+                .HasColumnType("decimal(18,2)")
+                .HasDefaultValue(0m);
+            entity.Property(discount => discount.StartsAt).HasColumnType("date");
+            entity.Property(discount => discount.EndsAt).HasColumnType("date");
+            entity.Property(discount => discount.IsActive).IsRequired().HasDefaultValue(true);
+
+            entity.HasIndex(discount => discount.Code)
+                .IsUnique()
+                .HasDatabaseName("IX_Discounts_Code");
         });
     }
 }
