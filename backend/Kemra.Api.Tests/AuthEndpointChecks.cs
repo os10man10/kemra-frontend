@@ -325,6 +325,31 @@ public static class AuthEndpointChecks
         }, null);
     }
 
+    /// <summary>
+    /// Regression for the local http://localhost:5080 setup: SameAsRequest must let the
+    /// antiforgery endpoint issue a token over plain http in Development. The main auth
+    /// checks stay on HTTPS so the Secure attribute is still exercised.
+    /// </summary>
+    public static async Task RunDevelopmentHttpCsrfCheckAsync(
+        Func<string, Func<Task<bool>>, Task> checkAsync,
+        Func<string, Func<WebApplication, HttpClient, Task>, Action<WebApplication>?, string[]?, Task> withAppAsync)
+    {
+        await withAppAsync("Development", async (_, client) =>
+        {
+            await checkAsync("GET antiforgery over plain http in Development returns 200, not 500", async () =>
+            {
+                var response = await client.GetAsync(AuthEndpoints.CsrfRoute);
+                if (response.StatusCode != HttpStatusCode.OK)
+                {
+                    Console.WriteLine($"      status = {(int)response.StatusCode} {response.StatusCode}");
+                }
+
+                return client.BaseAddress?.Scheme == Uri.UriSchemeHttp
+                    && response.StatusCode == HttpStatusCode.OK;
+            });
+        }, null, ["--urls", "http://127.0.0.1:0"]);
+    }
+
     private static HttpClient CreateCookieClient(HttpClient client) =>
         new(new HttpClientHandler
         {

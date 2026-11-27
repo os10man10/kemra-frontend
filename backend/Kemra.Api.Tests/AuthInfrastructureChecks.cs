@@ -69,14 +69,14 @@ public static class AuthInfrastructureChecks
                 return Task.FromResult(signInManager.AuthenticationScheme == IdentityConstants.ApplicationScheme);
             });
 
-            await checkAsync("Development cookie is HttpOnly, SameSite=Lax, SecurePolicy=Always and has an 8-hour sliding lifetime", () =>
+            await checkAsync("Development cookie is HttpOnly, SameSite=Lax, SecurePolicy=SameAsRequest and has an 8-hour sliding lifetime", () =>
             {
                 var options = app.Services.GetRequiredService<IOptionsMonitor<CookieAuthenticationOptions>>()
                     .Get(IdentityConstants.ApplicationScheme);
                 return Task.FromResult(
                     options.Cookie.HttpOnly
                     && options.Cookie.SameSite == SameSiteMode.Lax
-                    && options.Cookie.SecurePolicy == CookieSecurePolicy.Always
+                    && options.Cookie.SecurePolicy == CookieSecurePolicy.SameAsRequest
                     && options.ExpireTimeSpan == KemraApi.AdminSessionLifetime
                     && options.ExpireTimeSpan > TimeSpan.Zero
                     && options.SlidingExpiration
@@ -144,7 +144,7 @@ public static class AuthInfrastructureChecks
                         || route.Contains("2fa", StringComparison.OrdinalIgnoreCase)));
             });
 
-            await checkAsync("Antiforgery uses the X-CSRF-TOKEN header and an HttpOnly cookie", () =>
+            await checkAsync("Antiforgery uses X-CSRF-TOKEN, an HttpOnly cookie and SameAsRequest in Development", () =>
             {
                 var options = app.Services.GetRequiredService<IOptions<AntiforgeryOptions>>().Value;
                 return Task.FromResult(
@@ -152,7 +152,7 @@ public static class AuthInfrastructureChecks
                     && options.Cookie.Name == ".Kemra.Antiforgery"
                     && options.Cookie.HttpOnly
                     && options.Cookie.SameSite == SameSiteMode.Lax
-                    && options.Cookie.SecurePolicy == CookieSecurePolicy.Always);
+                    && options.Cookie.SecurePolicy == CookieSecurePolicy.SameAsRequest);
             });
 
             await checkAsync("Identity lockout is enabled for new users with five attempts and five minutes", () =>
@@ -235,6 +235,15 @@ public static class AuthInfrastructureChecks
                     && options.Cookie.SecurePolicy == CookieSecurePolicy.Always
                     && options.ExpireTimeSpan == KemraApi.AdminSessionLifetime
                     && options.SlidingExpiration);
+            });
+
+            await checkAsync("Production antiforgery cookie keeps SecurePolicy=Always", () =>
+            {
+                var options = app.Services.GetRequiredService<IOptions<AntiforgeryOptions>>().Value;
+                return Task.FromResult(
+                    options.Cookie.Name == ".Kemra.Antiforgery"
+                    && options.Cookie.HttpOnly
+                    && options.Cookie.SecurePolicy == CookieSecurePolicy.Always);
             });
         }, null);
     }

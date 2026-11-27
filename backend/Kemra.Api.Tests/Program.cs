@@ -161,6 +161,11 @@ await AuthInfrastructureChecks.RunAsync(CheckAsync, (environment, runChecks, con
 await AuthEndpointChecks.RunAsync(CheckAsync, (environment, runChecks, configure) =>
     WithAppAsync(environment, runChecks, configure));
 
+// Regression: the real local API runs on http://localhost:5080, so Development must not
+// reject CSRF issuance with 500 just because the cookie policy is strict elsewhere.
+await AuthEndpointChecks.RunDevelopmentHttpCsrfCheckAsync(CheckAsync, (environment, runChecks, configure, extraArgs) =>
+    WithAppAsync(environment, runChecks, configure, extraArgs));
+
 // Test-only isolation: temporary Data Protection keys and Console-only logging for every app.
 await SmokeIsolationChecks.RunAsync(CheckAsync, (environment, runChecks, configure) =>
     WithAppAsync(environment, runChecks, configure));

@@ -24,12 +24,12 @@ curl http://localhost:5080/api/v1/health
 
 ### دخول الأدمن
 
-- `GET /api/v1/admin/auth/csrf`: يصدر request token في الحقل `token` ويخزّن كوكي `.Kemra.Antiforgery` HttpOnly و`Secure` في كل البيئات؛ الرد `no-store`. لا يقرأ العميل الكوكي بل يرسل القيمة في الترويسة `X-CSRF-TOKEN`.
+- `GET /api/v1/admin/auth/csrf`: يصدر request token في الحقل `token` ويخزّن كوكي `.Kemra.Antiforgery` HttpOnly؛ الرد `no-store`. في `Development` تكون السياسة `SameAsRequest` لأن الخادم المحلي على `http://localhost:5080`، وفي غيرها `Always` لأن الإنتاج يجب أن يكون خلف HTTPS. لا يقرأ العميل الكوكي بل يرسل القيمة في الترويسة `X-CSRF-TOKEN`.
 - `POST /api/v1/admin/auth/login`: جسم `{ "email": "...", "password": "..." }`؛ يتطلب CSRF صالحًا. يستخدم `SignInManager.CheckPasswordSignInAsync` مع `lockoutOnFailure: true` ثم يتحقق من دور `Owner`، ولا يصدر كوكي الجلسة إلا بعد نجاح الاثنين. أي فشل (بريد غير معروف، كلمة خطأ، قفل، أو دور غير Owner) يعطي `401` عامًا؛ أخطاء المخزن تعطي `503` عامًا. عند إيميل غير معروف تُشغَّل تجزئة وهمية عبر `PasswordHasher` لإقارب زمن الرد من كلمة مرور خاطئة، دون تغيير الرسالة أو الكشف عن وجود الحساب. مسار الدخول محدد بـ5 محاولات/دقيقة لكل IP ويرد `429` بعدها.
 - `GET /api/v1/admin/auth/session`: محمي بـ`AdminOwnerOnly`؛ يرد `{ "authenticated": true }` فقط، بلا بريد أو دور أو معرّف. المجهول يحصل على `401` وغير Owner على `403`.
 - ما من ردّ دخول أو خروج يعيد CSRF؛ بعد أي تغيير جلسة يجب طلب `GET /api/v1/admin/auth/csrf` من جديد، وهو يصدر رمزًا مناسبًا للهوية الحالية.
 - `POST /api/v1/admin/auth/logout`: محمي بسياسة `AdminOwnerOnly` وCSRF.
-- كوكي الجلسة `Secure` و`HttpOnly` و`SameSite=Lax` في كل البيئات، مع مدة 8 ساعات وتمديد منزلق عند النشاط. على `http://localhost` يتعامل Chrome وFirefox مع الكوكي الآمن، أما Safari فيحتاج HTTPS محليًا؛ تعمل فحوص smoke على `https://127.0.0.1` بشهادة تطوير محلية ورد تحقق شهادة خاص بالاختبار فقط.
+- كوكي الجلسة `HttpOnly` و`SameSite=Lax` مع مدة 8 ساعات وتمديد منزلق عند النشاط. سياسة `Secure` هي `SameAsRequest` في `Development` لأن الخادم المحلي يعمل على `http://localhost:5080`، و`Always` في غير `Development` لأن الإنتاج يجب أن يكون خلف HTTPS؛ لذلك لا يرفض `GET .../csrf` على http محليًا. فحوص smoke الأساسية تعمل على `https://127.0.0.1` بشهادة تطوير محلية ورد تحقق شهادة خاص بالاختبار فقط، مع فحص منفصل على http في Development. تنبيه CodeQL على سطر Development مقصود ويمكن إغلاقه بـ`Dismiss` بالسبب `used in tests/dev only`.
 - CORS يسمح بالـcredentials فقط مع `Cors:AllowedOrigins` (أربعة origins في `Development`)، بلا wildcard. لا توجد مسارات تسجيل أو استعادة كلمة مرور أو 2FA أو إدارة حسابات عبر HTTP.
 - **مؤجل:** إثبات تسجيل دخول ناجح بكلمة مرور حقيقية مقابل مخزن Identity على قاعدة منفصلة؛ فحوص المشروع الحالية تختبر البنية وCSRF وCORS والـrate limit وسياسة الخروج دون قاعدة بيانات.
 
