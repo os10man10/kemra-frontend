@@ -4,6 +4,7 @@ using System.Text.Json;
 using Kemra.Api;
 using Kemra.Api.Data;
 using Kemra.Api.Endpoints;
+using Kemra.Api.Models;
 using Microsoft.AspNetCore.Authentication;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Builder;
@@ -18,8 +19,8 @@ using Microsoft.Extensions.Options;
 namespace Kemra.Api.Tests;
 
 /// <summary>
-/// Checks for the admin catalog read and create slices. Authorization, CSRF, DTO, validation
-/// and query-shape checks never open a connection. The SQL-backed 200/201/409 checks require a
+/// Checks for the admin catalog read, create, update and delete slices. Authorization, CSRF,
+/// DTO, validation and query-shape checks never open a connection. The SQL-backed checks require a
 /// dedicated test connection whose database name matches the documented separate test
 /// database; the shared ConnectionStrings__Kemra setting alone never enables them. No
 /// database is created, deleted or modified here.
@@ -47,6 +48,11 @@ public static class AdminCatalogEndpointChecks
     ];
 
     private static readonly string[] CreateRequestFields =
+    [
+        "IsComingSoon", "IsVisible", "Name", "Position", "Slug"
+    ];
+
+    private static readonly string[] UpdateRequestFields =
     [
         "IsComingSoon", "IsVisible", "Name", "Position", "Slug"
     ];
@@ -164,6 +170,61 @@ public static class AdminCatalogEndpointChecks
                 && errors.Count > 0));
         });
 
+        await checkAsync("admin category update request exposes only whitelisted writable fields", () =>
+        {
+            var actual = typeof(AdminUpdateCategoryRequest).GetProperties()
+                .Select(property => property.Name)
+                .OrderBy(name => name, StringComparer.Ordinal)
+                .ToArray();
+
+            return Task.FromResult(
+                actual.SequenceEqual(UpdateRequestFields)
+                && !actual.Contains("Id")
+                && !actual.Contains("ParentId"));
+        });
+
+        await checkAsync("admin category validation accepts a normalised PUT payload with explicit flags", () =>
+        {
+            var accepted = AdminCatalogEndpoints.TryValidateCategoryUpdate(
+                new AdminUpdateCategoryRequest("  Fragrances  ", "  Fragrances  ", 3, false, true),
+                out var values,
+                out var errors);
+
+            return Task.FromResult(
+                accepted
+                && errors.Count == 0
+                && values == new AdminCategoryCreateValues("fragrances", "Fragrances", 3, false, true));
+        });
+
+        await checkAsync("admin category validation rejects invalid PUT payloads and missing flags", () =>
+        {
+            AdminUpdateCategoryRequest?[] invalid =
+            [
+                null,
+                new(null, "Name", 0, true, false),
+                new("Bad Slug!", "Name", 0, true, false),
+                new("-slug", "Name", 0, true, false),
+                new("slug", " ", 0, true, false),
+                new("slug", new string('x', AdminCatalogEndpoints.CategoryNameMaxLength + 1), 0, true, false),
+                new("slug", "Name", -1, true, false)
+            ];
+
+            var allRejected = invalid.All(request =>
+                !AdminCatalogEndpoints.TryValidateCategoryUpdate(request, out var values, out var errors)
+                && values is null
+                && errors.Count > 0);
+
+            AdminCatalogEndpoints.TryValidateCategoryUpdate(
+                new("slug", "Name", 0, null, false), out _, out var missingVisible);
+            AdminCatalogEndpoints.TryValidateCategoryUpdate(
+                new("slug", "Name", 0, true, null), out _, out var missingComingSoon);
+
+            return Task.FromResult(
+                allRejected
+                && missingVisible.ContainsKey("isVisible")
+                && missingComingSoon.ContainsKey("isComingSoon"));
+        });
+
         await checkAsync("admin category projection is no-tracking, ordered and returns DTOs only", () =>
         {
             var options = new DbContextOptionsBuilder<KemraDbContext>().UseSqlServer().Options;
@@ -201,7 +262,25 @@ public static class AdminCatalogEndpointChecks
                     && methods.Count(method => string.Equals(method, "POST", StringComparison.OrdinalIgnoreCase)) == 1);
             });
 
-            await checkAsync("OpenAPI exposes the admin categories route without changing public catalog paths", async () =>
+            await checkAsync("admin category by-id routes are PUT/DELETE with Owner policy and CSRF marker", () =>
+            {
+                var routeEndpoints = GetRouteEndpoints(app)
+                    .Where(endpoint => endpoint.RoutePattern.RawText == AdminCatalogEndpoints.CategoryByIdRoute)
+                    .ToArray();
+                var methods = routeEndpoints
+                    .SelectMany(endpoint => endpoint.Metadata.GetMetadata<IHttpMethodMetadata>()?.HttpMethods ?? [])
+                    .ToArray();
+
+                return Task.FromResult(
+                    routeEndpoints.Length == 2
+                    && routeEndpoints.All(endpoint =>
+                        endpoint.Metadata.GetMetadata<IAuthorizeData>()?.Policy == AdminPolicies.OwnerOnly
+                        && endpoint.Metadata.GetMetadata<RequireCsrfMetadata>() is not null)
+                    && methods.Count(method => string.Equals(method, "PUT", StringComparison.OrdinalIgnoreCase)) == 1
+                    && methods.Count(method => string.Equals(method, "DELETE", StringComparison.OrdinalIgnoreCase)) == 1);
+            });
+
+            await checkAsync("OpenAPI exposes the admin categories routes without changing public catalog paths", async () =>
             {
                 var response = await client.GetAsync("/openapi/v1.json");
                 if (response.StatusCode != HttpStatusCode.OK) return false;
@@ -211,6 +290,9 @@ public static class AdminCatalogEndpointChecks
                     && paths.TryGetProperty(AdminCatalogEndpoints.CategoriesRoute, out var route)
                     && route.TryGetProperty("get", out _)
                     && route.TryGetProperty("post", out _)
+                    && paths.TryGetProperty(AdminCatalogEndpoints.CategoryByIdRoute, out var byIdRoute)
+                    && byIdRoute.TryGetProperty("put", out _)
+                    && byIdRoute.TryGetProperty("delete", out _)
                     && paths.TryGetProperty("/api/v1/catalog/categories", out _)
                     && paths.TryGetProperty("/api/v1/catalog/products", out _);
             });
@@ -303,6 +385,106 @@ public static class AdminCatalogEndpointChecks
                     && body.Contains("CSRF", StringComparison.OrdinalIgnoreCase)
                     && !ContainsServerDetails(body);
             });
+
+            await checkAsync("anonymous admin category update is rejected with 401 without a database", async () =>
+            {
+                using var request = CreateByIdRequest(HttpMethod.Put, 1, ValidCategoryUpdateRequest());
+                var response = await client.SendAsync(request);
+                Console.WriteLine($"      status = {(int)response.StatusCode} {response.StatusCode}");
+                return response.StatusCode == HttpStatusCode.Unauthorized;
+            });
+
+            await checkAsync("non-Owner admin category update is rejected with 403 without a database", async () =>
+            {
+                using var request = CreateByIdRequest(HttpMethod.Put, 1, ValidCategoryUpdateRequest(), "Viewer");
+                var response = await client.SendAsync(request);
+                Console.WriteLine($"      status = {(int)response.StatusCode} {response.StatusCode}");
+                return response.StatusCode == HttpStatusCode.Forbidden;
+            });
+
+            await checkAsync("invalid admin category update input is rejected with 400 before any lookup", async () =>
+            {
+                using var request = CreateByIdRequest(
+                    HttpMethod.Put,
+                    1,
+                    new AdminUpdateCategoryRequest("Bad Slug!", "Name", -1, null, null),
+                    AdminRoles.Owner,
+                    csrfToken);
+                var response = await csrfClient.SendAsync(request);
+                var body = await response.Content.ReadAsStringAsync();
+
+                return response.StatusCode == HttpStatusCode.BadRequest
+                    && !body.Contains("CSRF", StringComparison.OrdinalIgnoreCase)
+                    && !ContainsServerDetails(body);
+            });
+
+            await checkAsync("admin category update without a CSRF token is rejected with 400 before any lookup", async () =>
+            {
+                using var request = CreateByIdRequest(
+                    HttpMethod.Put, 1, ValidCategoryUpdateRequest(), AdminRoles.Owner);
+                var response = await csrfClient.SendAsync(request);
+                var body = await response.Content.ReadAsStringAsync();
+                Console.WriteLine($"      status = {(int)response.StatusCode} {response.StatusCode}");
+
+                return response.StatusCode == HttpStatusCode.BadRequest
+                    && body.Contains("CSRF", StringComparison.OrdinalIgnoreCase)
+                    && !ContainsServerDetails(body);
+            });
+
+            await checkAsync("admin category update with a wrong CSRF token is rejected with 400 before any lookup", async () =>
+            {
+                using var request = CreateByIdRequest(
+                    HttpMethod.Put, 1, ValidCategoryUpdateRequest(), AdminRoles.Owner, "wrong-token");
+                var response = await csrfClient.SendAsync(request);
+                var body = await response.Content.ReadAsStringAsync();
+                Console.WriteLine($"      status = {(int)response.StatusCode} {response.StatusCode}");
+
+                return response.StatusCode == HttpStatusCode.BadRequest
+                    && body.Contains("CSRF", StringComparison.OrdinalIgnoreCase)
+                    && !ContainsServerDetails(body);
+            });
+
+            await checkAsync("anonymous admin category delete is rejected with 401 without a database", async () =>
+            {
+                using var request = CreateByIdRequest(HttpMethod.Delete, 1, null);
+                var response = await client.SendAsync(request);
+                Console.WriteLine($"      status = {(int)response.StatusCode} {response.StatusCode}");
+                return response.StatusCode == HttpStatusCode.Unauthorized;
+            });
+
+            await checkAsync("non-Owner admin category delete is rejected with 403 without a database", async () =>
+            {
+                using var request = CreateByIdRequest(HttpMethod.Delete, 1, null, "Viewer");
+                var response = await client.SendAsync(request);
+                Console.WriteLine($"      status = {(int)response.StatusCode} {response.StatusCode}");
+                return response.StatusCode == HttpStatusCode.Forbidden;
+            });
+
+            await checkAsync("admin category delete without a CSRF token is rejected with 400 before any lookup", async () =>
+            {
+                using var request = CreateByIdRequest(
+                    HttpMethod.Delete, 1, null, AdminRoles.Owner);
+                var response = await csrfClient.SendAsync(request);
+                var body = await response.Content.ReadAsStringAsync();
+                Console.WriteLine($"      status = {(int)response.StatusCode} {response.StatusCode}");
+
+                return response.StatusCode == HttpStatusCode.BadRequest
+                    && body.Contains("CSRF", StringComparison.OrdinalIgnoreCase)
+                    && !ContainsServerDetails(body);
+            });
+
+            await checkAsync("admin category delete with a wrong CSRF token is rejected with 400 before any lookup", async () =>
+            {
+                using var request = CreateByIdRequest(
+                    HttpMethod.Delete, 1, null, AdminRoles.Owner, "wrong-token");
+                var response = await csrfClient.SendAsync(request);
+                var body = await response.Content.ReadAsStringAsync();
+                Console.WriteLine($"      status = {(int)response.StatusCode} {response.StatusCode}");
+
+                return response.StatusCode == HttpStatusCode.BadRequest
+                    && body.Contains("CSRF", StringComparison.OrdinalIgnoreCase)
+                    && !ContainsServerDetails(body);
+            });
         }, ConfigureTestApp, null);
 
         if (plan.ShouldRun)
@@ -314,91 +496,285 @@ public static class AdminCatalogEndpointChecks
             {
                 using var csrfClient = CreateCookieClient(client);
                 var csrfToken = await GetCsrfTokenAsync(csrfClient, AdminRoles.Owner);
+                int? createdId = null;
+                int? otherId = null;
+                int? childId = null;
 
-                await checkAsync("Owner admin category request returns whitelisted DTOs in stable order", async () =>
+                try
                 {
-                    using var request = new HttpRequestMessage(HttpMethod.Get, AdminCatalogEndpoints.CategoriesRoute);
-                    request.Headers.Add(TestAuthHandler.RoleHeader, AdminRoles.Owner);
-                    var response = await client.SendAsync(request);
-                    if (response.StatusCode != HttpStatusCode.OK) return false;
-
-                    using var document = JsonDocument.Parse(await response.Content.ReadAsStringAsync());
-                    if (document.RootElement.ValueKind != JsonValueKind.Array) return false;
-
-                    var positions = new List<int>();
-                    foreach (var item in document.RootElement.EnumerateArray())
+                    await checkAsync("Owner admin category request returns whitelisted DTOs in stable order", async () =>
                     {
-                        var names = item.EnumerateObject()
+                        using var request = new HttpRequestMessage(HttpMethod.Get, AdminCatalogEndpoints.CategoriesRoute);
+                        request.Headers.Add(TestAuthHandler.RoleHeader, AdminRoles.Owner);
+                        var response = await client.SendAsync(request);
+                        if (response.StatusCode != HttpStatusCode.OK) return false;
+
+                        using var document = JsonDocument.Parse(await response.Content.ReadAsStringAsync());
+                        if (document.RootElement.ValueKind != JsonValueKind.Array) return false;
+
+                        var positions = new List<int>();
+                        foreach (var item in document.RootElement.EnumerateArray())
+                        {
+                            var names = item.EnumerateObject()
+                                .Select(property => property.Name)
+                                .OrderBy(name => name, StringComparer.Ordinal)
+                                .ToArray();
+                            if (!names.SequenceEqual(Sorted(JsonFields))) return false;
+
+                            if (!item.TryGetProperty("id", out var id) || !id.TryGetInt32(out _)) return false;
+                            if (!TryGetNonEmptyString(item, "slug") || !TryGetNonEmptyString(item, "name")) return false;
+                            if (!item.TryGetProperty("position", out var position)
+                                || !position.TryGetInt32(out var value)
+                                || value < 0) return false;
+
+                            foreach (var flag in new[] { "isVisible", "isComingSoon" })
+                            {
+                                if (!item.TryGetProperty(flag, out var toggle)
+                                    || (toggle.ValueKind != JsonValueKind.True && toggle.ValueKind != JsonValueKind.False))
+                                {
+                                    return false;
+                                }
+                            }
+
+                            positions.Add(value);
+                        }
+
+                        return positions.SequenceEqual(positions.OrderBy(value => value));
+                    });
+
+                    var slug = $"smoke-created-{Guid.NewGuid():N}";
+                    var requestBody = new AdminCreateCategoryRequest(slug, "Smoke category", 0, true, false);
+
+                    await checkAsync("Owner admin category create returns 201 with whitelisted fields on SQL", async () =>
+                    {
+                        using var request = CreatePostRequest(requestBody, AdminRoles.Owner, csrfToken);
+                        var response = await csrfClient.SendAsync(request);
+                        Console.WriteLine($"      status = {(int)response.StatusCode} {response.StatusCode}");
+                        if (response.StatusCode != HttpStatusCode.Created) return false;
+
+                        using var document = JsonDocument.Parse(await response.Content.ReadAsStringAsync());
+                        var payload = document.RootElement;
+                        if (payload.ValueKind != JsonValueKind.Object) return false;
+
+                        var names = payload.EnumerateObject()
                             .Select(property => property.Name)
                             .OrderBy(name => name, StringComparer.Ordinal)
                             .ToArray();
-                        if (!names.SequenceEqual(Sorted(JsonFields))) return false;
-
-                        if (!item.TryGetProperty("id", out var id) || !id.TryGetInt32(out _)) return false;
-                        if (!TryGetNonEmptyString(item, "slug") || !TryGetNonEmptyString(item, "name")) return false;
-                        if (!item.TryGetProperty("position", out var position)
-                            || !position.TryGetInt32(out var value)
-                            || value < 0) return false;
-
-                        foreach (var flag in new[] { "isVisible", "isComingSoon" })
+                        if (!names.SequenceEqual(Sorted(JsonFields))
+                            || !payload.TryGetProperty("id", out var id)
+                            || !id.TryGetInt32(out var value)
+                            || value <= 0
+                            || !TryGetNonEmptyString(payload, "slug")
+                            || !string.Equals(payload.GetProperty("slug").GetString(), slug, StringComparison.Ordinal))
                         {
-                            if (!item.TryGetProperty(flag, out var toggle)
-                                || (toggle.ValueKind != JsonValueKind.True && toggle.ValueKind != JsonValueKind.False))
-                            {
-                                return false;
-                            }
+                            return false;
                         }
 
-                        positions.Add(value);
-                    }
+                        createdId = value;
+                        return true;
+                    });
 
-                    return positions.SequenceEqual(positions.OrderBy(value => value));
-                });
+                    await checkAsync("duplicate admin category slug returns a generic 409 on SQL", async () =>
+                    {
+                        using var request = CreatePostRequest(requestBody, AdminRoles.Owner, csrfToken);
+                        var response = await csrfClient.SendAsync(request);
+                        var body = await response.Content.ReadAsStringAsync();
+                        Console.WriteLine($"      status = {(int)response.StatusCode} {response.StatusCode}");
 
-                var slug = $"smoke-created-{Guid.NewGuid():N}";
-                var requestBody = new AdminCreateCategoryRequest(slug, "Smoke category", 0, true, false);
+                        return response.StatusCode == HttpStatusCode.Conflict
+                            && body.Contains("409", StringComparison.Ordinal)
+                            && !ContainsServerDetails(body);
+                    });
 
-                await checkAsync("Owner admin category create returns 201 with whitelisted fields on SQL", async () =>
+                    if (createdId is null) return;
+
+                    var updatedSlug = $"smoke-updated-{Guid.NewGuid():N}";
+                    await checkAsync("Owner admin category PUT returns 200 with whitelisted fields on SQL", async () =>
+                    {
+                        using var request = CreateByIdRequest(
+                            HttpMethod.Put,
+                            createdId.Value,
+                            new AdminUpdateCategoryRequest(updatedSlug, "Updated smoke category", 7, false, true),
+                            AdminRoles.Owner,
+                            csrfToken);
+                        var response = await csrfClient.SendAsync(request);
+                        Console.WriteLine($"      status = {(int)response.StatusCode} {response.StatusCode}");
+                        if (response.StatusCode != HttpStatusCode.OK) return false;
+
+                        using var document = JsonDocument.Parse(await response.Content.ReadAsStringAsync());
+                        var payload = document.RootElement;
+                        if (payload.ValueKind != JsonValueKind.Object) return false;
+
+                        var names = payload.EnumerateObject()
+                            .Select(property => property.Name)
+                            .OrderBy(name => name, StringComparer.Ordinal)
+                            .ToArray();
+                        return names.SequenceEqual(Sorted(JsonFields))
+                            && payload.TryGetProperty("id", out var id)
+                            && id.TryGetInt32(out var value)
+                            && value == createdId.Value
+                            && string.Equals(payload.GetProperty("slug").GetString(), updatedSlug, StringComparison.Ordinal)
+                            && payload.GetProperty("position").GetInt32() == 7
+                            && payload.GetProperty("isVisible").ValueKind == JsonValueKind.False
+                            && payload.GetProperty("isComingSoon").ValueKind == JsonValueKind.True;
+                    });
+
+                    var otherSlug = $"smoke-other-{Guid.NewGuid():N}";
+                    await checkAsync("Owner creates a second category for the PUT conflict check on SQL", async () =>
+                    {
+                        using var request = CreatePostRequest(
+                            new AdminCreateCategoryRequest(otherSlug, "Other smoke category", 1, true, false),
+                            AdminRoles.Owner,
+                            csrfToken);
+                        var response = await csrfClient.SendAsync(request);
+                        if (response.StatusCode != HttpStatusCode.Created) return false;
+
+                        using var document = JsonDocument.Parse(await response.Content.ReadAsStringAsync());
+                        if (!document.RootElement.TryGetProperty("id", out var id)
+                            || !id.TryGetInt32(out var value)
+                            || value <= 0)
+                        {
+                            return false;
+                        }
+
+                        otherId = value;
+                        return true;
+                    });
+
+                    if (otherId is null) return;
+
+                    await checkAsync("duplicate slug on PUT returns a generic 409 on SQL", async () =>
+                    {
+                        using var request = CreateByIdRequest(
+                            HttpMethod.Put,
+                            createdId.Value,
+                            new AdminUpdateCategoryRequest(otherSlug, "Conflict", 2, true, false),
+                            AdminRoles.Owner,
+                            csrfToken);
+                        var response = await csrfClient.SendAsync(request);
+                        var body = await response.Content.ReadAsStringAsync();
+                        Console.WriteLine($"      status = {(int)response.StatusCode} {response.StatusCode}");
+
+                        return response.StatusCode == HttpStatusCode.Conflict
+                            && body.Contains("409", StringComparison.Ordinal)
+                            && !ContainsServerDetails(body);
+                    });
+
+                    await checkAsync("PUT a missing category returns a generic 404 on SQL", async () =>
+                    {
+                        using var request = CreateByIdRequest(
+                            HttpMethod.Put,
+                            int.MaxValue,
+                            ValidCategoryUpdateRequest(),
+                            AdminRoles.Owner,
+                            csrfToken);
+                        var response = await csrfClient.SendAsync(request);
+                        var body = await response.Content.ReadAsStringAsync();
+                        Console.WriteLine($"      status = {(int)response.StatusCode} {response.StatusCode}");
+
+                        return response.StatusCode == HttpStatusCode.NotFound
+                            && body.Contains("404", StringComparison.Ordinal)
+                            && !ContainsServerDetails(body);
+                    });
+
+                    await checkAsync("DELETE a used category returns a generic 409 on SQL", async () =>
+                    {
+                        var childSlug = $"smoke-child-{Guid.NewGuid():N}";
+                        using (var scope = app.Services.CreateScope())
+                        {
+                            var db = scope.ServiceProvider.GetRequiredService<KemraDbContext>();
+                            var child = new Category
+                            {
+                                Slug = childSlug,
+                                Name = "Smoke child",
+                                Position = 0,
+                                IsVisible = true,
+                                IsComingSoon = false,
+                                ParentId = createdId.Value
+                            };
+                            db.Categories.Add(child);
+                            await db.SaveChangesAsync();
+                            childId = child.Id;
+                        }
+
+                        using var request = CreateByIdRequest(
+                            HttpMethod.Delete, createdId.Value, null, AdminRoles.Owner, csrfToken);
+                        var response = await csrfClient.SendAsync(request);
+                        var body = await response.Content.ReadAsStringAsync();
+                        Console.WriteLine($"      status = {(int)response.StatusCode} {response.StatusCode}");
+
+                        return response.StatusCode == HttpStatusCode.Conflict
+                            && body.Contains("409", StringComparison.Ordinal)
+                            && !ContainsServerDetails(body);
+                    });
+
+                    await checkAsync("DELETE an unused category returns 204 on SQL", async () =>
+                    {
+                        if (childId is not null)
+                        {
+                            using var scope = app.Services.CreateScope();
+                            var db = scope.ServiceProvider.GetRequiredService<KemraDbContext>();
+                            var child = await db.Categories.FindAsync(new object[] { childId.Value });
+                            if (child is not null)
+                            {
+                                db.Categories.Remove(child);
+                                await db.SaveChangesAsync();
+                            }
+
+                            childId = null;
+                        }
+
+                        using var request = CreateByIdRequest(
+                            HttpMethod.Delete, createdId.Value, null, AdminRoles.Owner, csrfToken);
+                        var response = await csrfClient.SendAsync(request);
+                        Console.WriteLine($"      status = {(int)response.StatusCode} {response.StatusCode}");
+                        if (response.StatusCode != HttpStatusCode.NoContent) return false;
+
+                        createdId = null;
+                        return true;
+                    });
+
+                    await checkAsync("DELETE a missing category returns a generic 404 on SQL", async () =>
+                    {
+                        using var request = CreateByIdRequest(
+                            HttpMethod.Delete, int.MaxValue, null, AdminRoles.Owner, csrfToken);
+                        var response = await csrfClient.SendAsync(request);
+                        var body = await response.Content.ReadAsStringAsync();
+                        Console.WriteLine($"      status = {(int)response.StatusCode} {response.StatusCode}");
+
+                        return response.StatusCode == HttpStatusCode.NotFound
+                            && body.Contains("404", StringComparison.Ordinal)
+                            && !ContainsServerDetails(body);
+                    });
+                }
+                finally
                 {
-                    using var request = CreatePostRequest(requestBody, AdminRoles.Owner, csrfToken);
-                    var response = await csrfClient.SendAsync(request);
-                    Console.WriteLine($"      status = {(int)response.StatusCode} {response.StatusCode}");
-                    if (response.StatusCode != HttpStatusCode.Created) return false;
-
-                    using var document = JsonDocument.Parse(await response.Content.ReadAsStringAsync());
-                    var payload = document.RootElement;
-                    if (payload.ValueKind != JsonValueKind.Object) return false;
-
-                    var names = payload.EnumerateObject()
-                        .Select(property => property.Name)
-                        .OrderBy(name => name, StringComparer.Ordinal)
+                    var ids = new[] { childId, otherId, createdId }
+                        .Where(id => id.HasValue)
+                        .Select(id => id!.Value)
                         .ToArray();
-                    return names.SequenceEqual(Sorted(JsonFields))
-                        && payload.TryGetProperty("id", out var id)
-                        && id.TryGetInt32(out var createdId)
-                        && createdId > 0
-                        && TryGetNonEmptyString(payload, "slug")
-                        && string.Equals(payload.GetProperty("slug").GetString(), slug, StringComparison.Ordinal);
-                });
-
-                await checkAsync("duplicate admin category slug returns a generic 409 on SQL", async () =>
-                {
-                    using var request = CreatePostRequest(requestBody, AdminRoles.Owner, csrfToken);
-                    var response = await csrfClient.SendAsync(request);
-                    var body = await response.Content.ReadAsStringAsync();
-                    Console.WriteLine($"      status = {(int)response.StatusCode} {response.StatusCode}");
-
-                    return response.StatusCode == HttpStatusCode.Conflict
-                        && body.Contains("409", StringComparison.Ordinal)
-                        && !ContainsServerDetails(body);
-                });
+                    if (ids.Length > 0)
+                    {
+                        using var scope = app.Services.CreateScope();
+                        var db = scope.ServiceProvider.GetRequiredService<KemraDbContext>();
+                        var leftovers = await db.Categories
+                            .Where(category => ids.Contains(category.Id)
+                                || (category.ParentId.HasValue && ids.Contains(category.ParentId.Value)))
+                            .ToListAsync();
+                        if (leftovers.Count > 0)
+                        {
+                            db.Categories.RemoveRange(leftovers);
+                            await db.SaveChangesAsync();
+                        }
+                    }
+                }
             }, ConfigureTestApp, appArgs);
         }
         else
         {
             Console.WriteLine(
-                $"SKIP  Owner admin category SQL 200/201/409 checks: {plan.SkipReason}. " +
-                "Successful save and the real duplicate-slug 409 are not verified.");
+                $"SKIP  Owner admin category SQL 200/201/204/409/404 checks: {plan.SkipReason}. " +
+                "Successful save, update, delete, duplicate-slug 409, in-use 409 and 404 are not verified.");
         }
     }
 
@@ -474,6 +850,35 @@ public static class AdminCatalogEndpointChecks
 
     private static AdminCreateCategoryRequest ValidCategoryCreateRequest() =>
         new("valid-category", "Valid category", 0, null, null);
+
+    private static AdminUpdateCategoryRequest ValidCategoryUpdateRequest() =>
+        new("valid-category", "Valid category", 0, true, false);
+
+    private static HttpRequestMessage CreateByIdRequest(
+        HttpMethod method,
+        int id,
+        object? body,
+        string? role = null,
+        string? csrfToken = null)
+    {
+        var request = new HttpRequestMessage(method, $"{AdminCatalogEndpoints.CategoriesRoute}/{id}");
+        if (body is not null)
+        {
+            request.Content = JsonContent.Create(body);
+        }
+
+        if (!string.IsNullOrWhiteSpace(role))
+        {
+            request.Headers.Add(TestAuthHandler.RoleHeader, role);
+        }
+
+        if (!string.IsNullOrWhiteSpace(csrfToken))
+        {
+            request.Headers.Add(AuthEndpoints.CsrfHeaderName, csrfToken);
+        }
+
+        return request;
+    }
 
     private static HttpRequestMessage CreatePostRequest(
         AdminCreateCategoryRequest body,

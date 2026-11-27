@@ -11,7 +11,9 @@ public static class AdminCatalogEndpoints
 {
     public const string AdminCatalogGroupRoute = "/api/v1/admin/catalog";
     public const string CategoriesRoute = "/api/v1/admin/catalog/categories";
+    public const string CategoryByIdRoute = "/api/v1/admin/catalog/categories/{id}";
     private const string CategoriesRelativeRoute = "/categories";
+    private const string CategoryByIdRelativeRoute = "/categories/{id}";
 
     // Mirrors Category.Slug/Name nvarchar(128) and the unique IX_Categories_Slug index.
     public const int CategorySlugMaxLength = 128;
@@ -71,28 +73,14 @@ public static class AdminCatalogEndpoints
             }
             catch (DbUpdateException exception) when (IsUniqueSlugViolation(exception))
             {
-                return Results.Problem(
-                    statusCode: StatusCodes.Status409Conflict,
-                    title: "Category slug already exists.",
-                    detail: "A category with this slug already exists.");
+                return SlugConflict();
             }
             catch (DbUpdateException)
             {
-                return Results.Problem(
-                    statusCode: StatusCodes.Status503ServiceUnavailable,
-                    title: "Category could not be saved.",
-                    detail: "The category store is unavailable.");
+                return SaveUnavailable();
             }
 
-            var response = new AdminCategoryListItemDto(
-                category.Id,
-                category.Slug,
-                category.Name,
-                category.Position,
-                category.IsVisible,
-                category.IsComingSoon);
-
-            return Results.Created(CategoriesRoute, response);
+            return Results.Created(CategoriesRoute, ToListItem(category));
         })
         .WithName("CreateAdminCatalogCategory")
         .WithTags("AdminCatalog")
@@ -105,12 +93,115 @@ public static class AdminCatalogEndpoints
         .ProducesProblem(StatusCodes.Status409Conflict)
         .ProducesProblem(StatusCodes.Status503ServiceUnavailable);
 
+        // Full replacement. Validation runs before FindAsync so an invalid payload never
+        // reaches SQL; CSRF is enforced by the group filter before this handler runs.
+        catalog.MapPut(CategoryByIdRelativeRoute, async (
+            int id,
+            AdminUpdateCategoryRequest request,
+            KemraDbContext db,
+            CancellationToken cancellationToken) =>
+        {
+            if (!TryValidateCategoryUpdate(request, out var values, out var errors))
+            {
+                return Results.ValidationProblem(errors);
+            }
+
+            var category = await db.Categories.FindAsync(new object[] { id }, cancellationToken);
+            if (category is null)
+            {
+                return CategoryNotFound();
+            }
+
+            category.Slug = values!.Slug;
+            category.Name = values.Name;
+            category.Position = values.Position;
+            category.IsVisible = values.IsVisible;
+            category.IsComingSoon = values.IsComingSoon;
+
+            try
+            {
+                await db.SaveChangesAsync(cancellationToken);
+            }
+            catch (DbUpdateException exception) when (IsUniqueSlugViolation(exception))
+            {
+                return SlugConflict();
+            }
+            catch (DbUpdateException)
+            {
+                return SaveUnavailable();
+            }
+
+            return Results.Ok(ToListItem(category));
+        })
+        .WithName("UpdateAdminCatalogCategory")
+        .WithTags("AdminCatalog")
+        .WithSummary("Replaces one flat admin category, including visibility and position.")
+        .Produces<AdminCategoryListItemDto>(StatusCodes.Status200OK)
+        .ProducesValidationProblem()
+        .ProducesProblem(StatusCodes.Status400BadRequest)
+        .ProducesProblem(StatusCodes.Status401Unauthorized)
+        .ProducesProblem(StatusCodes.Status403Forbidden)
+        .ProducesProblem(StatusCodes.Status404NotFound)
+        .ProducesProblem(StatusCodes.Status409Conflict)
+        .ProducesProblem(StatusCodes.Status503ServiceUnavailable);
+
+        // The data model archives/hides instead of deleting linked records. Deletion is only
+        // allowed when nothing references the category. Any reference becomes a generic 409.
+        catalog.MapDelete(CategoryByIdRelativeRoute, async (
+            int id,
+            KemraDbContext db,
+            CancellationToken cancellationToken) =>
+        {
+            var category = await db.Categories.FindAsync(new object[] { id }, cancellationToken);
+            if (category is null)
+            {
+                return CategoryNotFound();
+            }
+
+            var hasProducts = db.Products.AnyAsync(product => product.CategoryId == id, cancellationToken);
+            var hasBanners = db.Banners.AnyAsync(banner => banner.CategoryId == id, cancellationToken);
+            var hasChildren = db.Categories.AnyAsync(child => child.ParentId == id, cancellationToken);
+            // There is no direct Category-Collection FK; a collection link always goes through
+            // a product, but the check is explicit so the rule survives model changes.
+            var hasCollections = db.ProductCollections.AnyAsync(
+                link => link.Product.CategoryId == id, cancellationToken);
+
+            var usage = await Task.WhenAll(hasProducts, hasBanners, hasChildren, hasCollections);
+            if (usage.Any(inUse => inUse))
+            {
+                return CategoryInUse();
+            }
+
+            db.Categories.Remove(category);
+
+            try
+            {
+                await db.SaveChangesAsync(cancellationToken);
+            }
+            catch (DbUpdateException)
+            {
+                return SaveUnavailable();
+            }
+
+            return Results.NoContent();
+        })
+        .WithName("DeleteAdminCatalogCategory")
+        .WithTags("AdminCatalog")
+        .WithSummary("Deletes one unused admin category; linked categories stay archived instead.")
+        .Produces(StatusCodes.Status204NoContent)
+        .ProducesProblem(StatusCodes.Status400BadRequest)
+        .ProducesProblem(StatusCodes.Status401Unauthorized)
+        .ProducesProblem(StatusCodes.Status403Forbidden)
+        .ProducesProblem(StatusCodes.Status404NotFound)
+        .ProducesProblem(StatusCodes.Status409Conflict)
+        .ProducesProblem(StatusCodes.Status503ServiceUnavailable);
+
         return endpoints;
     }
 
     /// <summary>
-    /// Pure validation and normalisation. Exposed so tests can prove input rules without a
-    /// database connection. The returned value contains no EF entity or server-assigned Id.
+    /// Pure validation and normalisation for POST. Exposed so tests can prove input rules
+    /// without a database connection. The returned value contains no EF entity or server Id.
     /// </summary>
     public static bool TryValidateCategoryCreate(
         AdminCreateCategoryRequest? request,
@@ -118,7 +209,7 @@ public static class AdminCatalogEndpoints
         out Dictionary<string, string[]> errors)
     {
         values = null;
-        errors = new Dictionary<string, string[]>(StringComparer.OrdinalIgnoreCase);
+        errors = NewErrors();
 
         if (request is null)
         {
@@ -126,8 +217,84 @@ public static class AdminCatalogEndpoints
             return false;
         }
 
-        var slug = request.Slug?.Trim().ToLowerInvariant() ?? string.Empty;
-        var name = request.Name?.Trim() ?? string.Empty;
+        if (!TryValidateCategoryFields(
+                request.Slug, request.Name, request.Position,
+                out var slug, out var name, errors))
+        {
+            return false;
+        }
+
+        values = new AdminCategoryCreateValues(
+            slug,
+            name,
+            request.Position,
+            request.IsVisible ?? true,
+            request.IsComingSoon ?? false);
+        return true;
+    }
+
+    /// <summary>
+    /// Pure validation and normalisation for PUT. Both flags must be present explicitly so a
+    /// missing JSON property is reported instead of silently becoming false.
+    /// </summary>
+    public static bool TryValidateCategoryUpdate(
+        AdminUpdateCategoryRequest? request,
+        out AdminCategoryCreateValues? values,
+        out Dictionary<string, string[]> errors)
+    {
+        values = null;
+        errors = NewErrors();
+
+        if (request is null)
+        {
+            errors["request"] = ["A category payload is required."];
+            return false;
+        }
+
+        if (!TryValidateCategoryFields(
+                request.Slug, request.Name, request.Position,
+                out var slug, out var name, errors))
+        {
+            return false;
+        }
+
+        if (request.IsVisible is null)
+        {
+            errors["isVisible"] = ["IsVisible is required."];
+        }
+
+        if (request.IsComingSoon is null)
+        {
+            errors["isComingSoon"] = ["IsComingSoon is required."];
+        }
+
+        if (errors.Count > 0)
+        {
+            return false;
+        }
+
+        values = new AdminCategoryCreateValues(
+            slug,
+            name,
+            request.Position,
+            request.IsVisible!.Value,
+            request.IsComingSoon!.Value);
+        return true;
+    }
+
+    private static Dictionary<string, string[]> NewErrors() =>
+        new(StringComparer.OrdinalIgnoreCase);
+
+    private static bool TryValidateCategoryFields(
+        string? slugInput,
+        string? nameInput,
+        int position,
+        out string slug,
+        out string name,
+        Dictionary<string, string[]> errors)
+    {
+        slug = slugInput?.Trim().ToLowerInvariant() ?? string.Empty;
+        name = nameInput?.Trim() ?? string.Empty;
 
         if (slug.Length == 0)
         {
@@ -151,24 +318,40 @@ public static class AdminCatalogEndpoints
             errors["name"] = [$"Name must be at most {CategoryNameMaxLength} characters."];
         }
 
-        if (request.Position < 0)
+        if (position < 0)
         {
             errors["position"] = ["Position must not be negative."];
         }
 
-        if (errors.Count > 0)
-        {
-            return false;
-        }
-
-        values = new AdminCategoryCreateValues(
-            slug,
-            name,
-            request.Position,
-            request.IsVisible ?? true,
-            request.IsComingSoon ?? false);
-        return true;
+        return errors.Count == 0;
     }
+
+    private static AdminCategoryListItemDto ToListItem(Category category) =>
+        new(category.Id, category.Slug, category.Name, category.Position, category.IsVisible, category.IsComingSoon);
+
+    private static IResult SlugConflict() =>
+        Results.Problem(
+            statusCode: StatusCodes.Status409Conflict,
+            title: "Category slug already exists.",
+            detail: "A category with this slug already exists.");
+
+    private static IResult SaveUnavailable() =>
+        Results.Problem(
+            statusCode: StatusCodes.Status503ServiceUnavailable,
+            title: "Category could not be saved.",
+            detail: "The category store is unavailable.");
+
+    private static IResult CategoryNotFound() =>
+        Results.Problem(
+            statusCode: StatusCodes.Status404NotFound,
+            title: "Category not found.",
+            detail: "The category does not exist.");
+
+    private static IResult CategoryInUse() =>
+        Results.Problem(
+            statusCode: StatusCodes.Status409Conflict,
+            title: "Category is in use.",
+            detail: "The category is referenced by other records and cannot be deleted.");
 
     /// <summary>
     /// Maps the unique IX_Categories_Slug violation to 409. No SQL message is ever returned.

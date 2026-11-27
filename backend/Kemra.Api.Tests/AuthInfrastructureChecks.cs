@@ -143,9 +143,11 @@ public static class AuthInfrastructureChecks
                     AuthEndpoints.LoginRoute,
                     AuthEndpoints.LogoutRoute,
                     AuthEndpoints.SessionRoute,
-                    // GET and POST share the same category route.
+                    // GET and POST share the same category route; PUT and DELETE share the by-id route.
                     AdminCatalogEndpoints.CategoriesRoute,
-                    AdminCatalogEndpoints.CategoriesRoute
+                    AdminCatalogEndpoints.CategoriesRoute,
+                    AdminCatalogEndpoints.CategoryByIdRoute,
+                    AdminCatalogEndpoints.CategoryByIdRoute
                 ];
                 Array.Sort(expected, StringComparer.Ordinal);
 

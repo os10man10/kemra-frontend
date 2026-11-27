@@ -26,6 +26,18 @@ public sealed record AdminCreateCategoryRequest(
     bool? IsVisible,
     bool? IsComingSoon);
 
+/// <summary>
+/// Full-replacement payload for PUT. Only the five writable flat fields are exposed, with no
+/// Id, ParentId or EF entity. Nullable booleans force the client to state both flags; a missing
+/// flag is a validation error rather than an implicit false.
+/// </summary>
+public sealed record AdminUpdateCategoryRequest(
+    string? Slug,
+    string? Name,
+    int Position,
+    bool? IsVisible,
+    bool? IsComingSoon);
+
 /// <summary>Validated, normalised values passed to the EF entity. Never bound from JSON.</summary>
 public sealed record AdminCategoryCreateValues(
     string Slug,
