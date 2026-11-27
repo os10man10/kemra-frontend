@@ -175,6 +175,10 @@ await SmokeIsolationChecks.RunAsync(CheckAsync, (environment, runChecks, configu
 await AdminCatalogEndpointChecks.RunAsync(CheckAsync, (environment, runChecks, configure, extraArgs) =>
     WithAppAsync(environment, runChecks, configure, extraArgs));
 
+// Admin collections slice: the same isolation rules and the same explicit SQL opt-in.
+await AdminCatalogCollectionEndpointChecks.RunAsync(CheckAsync, (environment, runChecks, configure, extraArgs) =>
+    WithAppAsync(environment, runChecks, configure, extraArgs));
+
 // Read-only catalog checks use the same app pipeline with ConnectionStrings__Kemra
 // supplied by the process environment; no rows are created or changed.
 await CatalogEndpointChecks.RunAsync(CheckAsync, (environment, runChecks) =>

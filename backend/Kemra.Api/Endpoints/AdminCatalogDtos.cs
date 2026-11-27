@@ -45,3 +45,45 @@ public sealed record AdminCategoryCreateValues(
     int Position,
     bool IsVisible,
     bool IsComingSoon);
+
+/// <summary>
+/// Admin collection list item. Limited to the fields of the current flat collection model;
+/// no EF entity, product links or server-only state is returned.
+/// </summary>
+public sealed record AdminCollectionListItemDto(
+    int Id,
+    string Slug,
+    string Name,
+    bool NavigationEnabled,
+    bool HomeEnabled,
+    int Position);
+
+/// <summary>
+/// Create payload for an admin collection. Id is assigned by the server. Nullable flags let
+/// the server apply the model defaults (both true) instead of treating an omitted flag as false.
+/// </summary>
+public sealed record AdminCreateCollectionRequest(
+    string? Slug,
+    string? Name,
+    int Position,
+    bool? NavigationEnabled,
+    bool? HomeEnabled);
+
+/// <summary>
+/// Full-replacement payload for PUT. Both flags must be present so a missing JSON property is
+/// a validation error rather than an implicit false. No Id or EF entity is accepted.
+/// </summary>
+public sealed record AdminUpdateCollectionRequest(
+    string? Slug,
+    string? Name,
+    int Position,
+    bool? NavigationEnabled,
+    bool? HomeEnabled);
+
+/// <summary>Validated, normalised collection values. Never bound from JSON.</summary>
+public sealed record AdminCollectionValues(
+    string Slug,
+    string Name,
+    int Position,
+    bool NavigationEnabled,
+    bool HomeEnabled);

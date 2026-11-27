@@ -12,12 +12,20 @@ public static class AdminCatalogEndpoints
     public const string AdminCatalogGroupRoute = "/api/v1/admin/catalog";
     public const string CategoriesRoute = "/api/v1/admin/catalog/categories";
     public const string CategoryByIdRoute = "/api/v1/admin/catalog/categories/{id}";
+    public const string CollectionsRoute = "/api/v1/admin/catalog/collections";
+    public const string CollectionByIdRoute = "/api/v1/admin/catalog/collections/{id}";
     private const string CategoriesRelativeRoute = "/categories";
     private const string CategoryByIdRelativeRoute = "/categories/{id}";
+    private const string CollectionsRelativeRoute = "/collections";
+    private const string CollectionByIdRelativeRoute = "/collections/{id}";
 
     // Mirrors Category.Slug/Name nvarchar(128) and the unique IX_Categories_Slug index.
     public const int CategorySlugMaxLength = 128;
     public const int CategoryNameMaxLength = 128;
+
+    // Mirrors Collection.Slug/Name nvarchar(128) and the unique IX_Collections_Slug index.
+    public const int CollectionSlugMaxLength = 128;
+    public const int CollectionNameMaxLength = 128;
 
     private static readonly Regex SlugPattern = new(
         "^[a-z0-9]+(?:-[a-z0-9]+)*$",
@@ -188,6 +196,170 @@ public static class AdminCatalogEndpoints
         .WithName("DeleteAdminCatalogCategory")
         .WithTags("AdminCatalog")
         .WithSummary("Deletes one unused admin category; linked categories stay archived instead.")
+        .Produces(StatusCodes.Status204NoContent)
+        .ProducesProblem(StatusCodes.Status400BadRequest)
+        .ProducesProblem(StatusCodes.Status401Unauthorized)
+        .ProducesProblem(StatusCodes.Status403Forbidden)
+        .ProducesProblem(StatusCodes.Status404NotFound)
+        .ProducesProblem(StatusCodes.Status409Conflict)
+        .ProducesProblem(StatusCodes.Status503ServiceUnavailable);
+
+        // Collections are independent merchandising groups. The same protected group supplies
+        // AdminOwnerOnly and the CSRF marker for all four routes below.
+        catalog.MapGet(CollectionsRelativeRoute, async (
+            KemraDbContext db,
+            CancellationToken cancellationToken) =>
+        {
+            var items = await ProjectCollections(db.Collections.AsNoTracking())
+                .ToListAsync(cancellationToken);
+
+            return Results.Ok(items);
+        })
+        .WithName("GetAdminCatalogCollections")
+        .WithTags("AdminCatalog")
+        .WithSummary("Lists all admin collections, including hidden ones, in display order.")
+        .Produces<IReadOnlyList<AdminCollectionListItemDto>>(StatusCodes.Status200OK)
+        .ProducesProblem(StatusCodes.Status401Unauthorized)
+        .ProducesProblem(StatusCodes.Status403Forbidden);
+
+        catalog.MapPost(CollectionsRelativeRoute, async (
+            AdminCreateCollectionRequest request,
+            KemraDbContext db,
+            CancellationToken cancellationToken) =>
+        {
+            if (!TryValidateCollectionCreate(request, out var values, out var errors))
+            {
+                return Results.ValidationProblem(errors);
+            }
+
+            var collection = new Collection
+            {
+                Slug = values!.Slug,
+                Name = values.Name,
+                Position = values.Position,
+                NavigationEnabled = values.NavigationEnabled,
+                HomeEnabled = values.HomeEnabled
+            };
+
+            db.Collections.Add(collection);
+
+            try
+            {
+                await db.SaveChangesAsync(cancellationToken);
+            }
+            catch (DbUpdateException exception) when (IsUniqueSlugViolation(exception))
+            {
+                return CollectionSlugConflict();
+            }
+            catch (DbUpdateException)
+            {
+                return CollectionSaveUnavailable();
+            }
+
+            return Results.Created(CollectionsRoute, ToListItem(collection));
+        })
+        .WithName("CreateAdminCatalogCollection")
+        .WithTags("AdminCatalog")
+        .WithSummary("Creates one admin collection from a whitelisted payload.")
+        .Produces<AdminCollectionListItemDto>(StatusCodes.Status201Created)
+        .ProducesValidationProblem()
+        .ProducesProblem(StatusCodes.Status400BadRequest)
+        .ProducesProblem(StatusCodes.Status401Unauthorized)
+        .ProducesProblem(StatusCodes.Status403Forbidden)
+        .ProducesProblem(StatusCodes.Status409Conflict)
+        .ProducesProblem(StatusCodes.Status503ServiceUnavailable);
+
+        // Full replacement. Validation runs before FindAsync so an invalid payload never
+        // reaches SQL; CSRF is enforced by the group filter before this handler runs.
+        catalog.MapPut(CollectionByIdRelativeRoute, async (
+            int id,
+            AdminUpdateCollectionRequest request,
+            KemraDbContext db,
+            CancellationToken cancellationToken) =>
+        {
+            if (!TryValidateCollectionUpdate(request, out var values, out var errors))
+            {
+                return Results.ValidationProblem(errors);
+            }
+
+            var collection = await db.Collections.FindAsync(new object[] { id }, cancellationToken);
+            if (collection is null)
+            {
+                return CollectionNotFound();
+            }
+
+            collection.Slug = values!.Slug;
+            collection.Name = values.Name;
+            collection.Position = values.Position;
+            collection.NavigationEnabled = values.NavigationEnabled;
+            collection.HomeEnabled = values.HomeEnabled;
+
+            try
+            {
+                await db.SaveChangesAsync(cancellationToken);
+            }
+            catch (DbUpdateException exception) when (IsUniqueSlugViolation(exception))
+            {
+                return CollectionSlugConflict();
+            }
+            catch (DbUpdateException)
+            {
+                return CollectionSaveUnavailable();
+            }
+
+            return Results.Ok(ToListItem(collection));
+        })
+        .WithName("UpdateAdminCatalogCollection")
+        .WithTags("AdminCatalog")
+        .WithSummary("Replaces one admin collection, including navigation and home flags.")
+        .Produces<AdminCollectionListItemDto>(StatusCodes.Status200OK)
+        .ProducesValidationProblem()
+        .ProducesProblem(StatusCodes.Status400BadRequest)
+        .ProducesProblem(StatusCodes.Status401Unauthorized)
+        .ProducesProblem(StatusCodes.Status403Forbidden)
+        .ProducesProblem(StatusCodes.Status404NotFound)
+        .ProducesProblem(StatusCodes.Status409Conflict)
+        .ProducesProblem(StatusCodes.Status503ServiceUnavailable);
+
+        // Product links are checked directly and banners point to collections with Restrict.
+        // Any reference becomes a generic 409; an unlinked collection can be deleted.
+        catalog.MapDelete(CollectionByIdRelativeRoute, async (
+            int id,
+            KemraDbContext db,
+            CancellationToken cancellationToken) =>
+        {
+            var collection = await db.Collections.FindAsync(new object[] { id }, cancellationToken);
+            if (collection is null)
+            {
+                return CollectionNotFound();
+            }
+
+            var hasProducts = db.ProductCollections.AnyAsync(
+                link => link.CollectionId == id, cancellationToken);
+            var hasBanners = db.Banners.AnyAsync(banner => banner.CollectionId == id, cancellationToken);
+
+            var usage = await Task.WhenAll(hasProducts, hasBanners);
+            if (usage.Any(inUse => inUse))
+            {
+                return CollectionInUse();
+            }
+
+            db.Collections.Remove(collection);
+
+            try
+            {
+                await db.SaveChangesAsync(cancellationToken);
+            }
+            catch (DbUpdateException)
+            {
+                return CollectionSaveUnavailable();
+            }
+
+            return Results.NoContent();
+        })
+        .WithName("DeleteAdminCatalogCollection")
+        .WithTags("AdminCatalog")
+        .WithSummary("Deletes one unlinked admin collection; linked ones stay available.")
         .Produces(StatusCodes.Status204NoContent)
         .ProducesProblem(StatusCodes.Status400BadRequest)
         .ProducesProblem(StatusCodes.Status401Unauthorized)
@@ -384,4 +556,171 @@ public static class AdminCatalogEndpoints
                 category.Position,
                 category.IsVisible,
                 category.IsComingSoon));
+
+    /// <summary>
+    /// Pure validation and normalisation for collection POST. No database access and no EF entity.
+    /// </summary>
+    public static bool TryValidateCollectionCreate(
+        AdminCreateCollectionRequest? request,
+        out AdminCollectionValues? values,
+        out Dictionary<string, string[]> errors)
+    {
+        values = null;
+        errors = NewErrors();
+
+        if (request is null)
+        {
+            errors["request"] = ["A collection payload is required."];
+            return false;
+        }
+
+        if (!TryValidateCollectionFields(
+                request.Slug, request.Name, request.Position,
+                out var slug, out var name, errors))
+        {
+            return false;
+        }
+
+        values = new AdminCollectionValues(
+            slug,
+            name,
+            request.Position,
+            request.NavigationEnabled ?? true,
+            request.HomeEnabled ?? true);
+        return true;
+    }
+
+    /// <summary>
+    /// Pure validation and normalisation for collection PUT. Both flags must be present so a
+    /// missing JSON property is reported instead of silently becoming false.
+    /// </summary>
+    public static bool TryValidateCollectionUpdate(
+        AdminUpdateCollectionRequest? request,
+        out AdminCollectionValues? values,
+        out Dictionary<string, string[]> errors)
+    {
+        values = null;
+        errors = NewErrors();
+
+        if (request is null)
+        {
+            errors["request"] = ["A collection payload is required."];
+            return false;
+        }
+
+        if (!TryValidateCollectionFields(
+                request.Slug, request.Name, request.Position,
+                out var slug, out var name, errors))
+        {
+            return false;
+        }
+
+        if (request.NavigationEnabled is null)
+        {
+            errors["navigationEnabled"] = ["NavigationEnabled is required."];
+        }
+
+        if (request.HomeEnabled is null)
+        {
+            errors["homeEnabled"] = ["HomeEnabled is required."];
+        }
+
+        if (errors.Count > 0)
+        {
+            return false;
+        }
+
+        values = new AdminCollectionValues(
+            slug,
+            name,
+            request.Position,
+            request.NavigationEnabled!.Value,
+            request.HomeEnabled!.Value);
+        return true;
+    }
+
+    private static bool TryValidateCollectionFields(
+        string? slugInput,
+        string? nameInput,
+        int position,
+        out string slug,
+        out string name,
+        Dictionary<string, string[]> errors)
+    {
+        slug = slugInput?.Trim().ToLowerInvariant() ?? string.Empty;
+        name = nameInput?.Trim() ?? string.Empty;
+
+        if (slug.Length == 0)
+        {
+            errors["slug"] = ["Slug is required."];
+        }
+        else if (slug.Length > CollectionSlugMaxLength)
+        {
+            errors["slug"] = [$"Slug must be at most {CollectionSlugMaxLength} characters."];
+        }
+        else if (!SlugPattern.IsMatch(slug))
+        {
+            errors["slug"] = ["Slug must use lowercase letters, digits and single hyphens between them."];
+        }
+
+        if (name.Length == 0)
+        {
+            errors["name"] = ["Name is required."];
+        }
+        else if (name.Length > CollectionNameMaxLength)
+        {
+            errors["name"] = [$"Name must be at most {CollectionNameMaxLength} characters."];
+        }
+
+        if (position < 0)
+        {
+            errors["position"] = ["Position must not be negative."];
+        }
+
+        return errors.Count == 0;
+    }
+
+    private static AdminCollectionListItemDto ToListItem(Collection collection) =>
+        new(collection.Id, collection.Slug, collection.Name, collection.NavigationEnabled,
+            collection.HomeEnabled, collection.Position);
+
+    private static IResult CollectionSlugConflict() =>
+        Results.Problem(
+            statusCode: StatusCodes.Status409Conflict,
+            title: "Collection slug already exists.",
+            detail: "A collection with this slug already exists.");
+
+    private static IResult CollectionSaveUnavailable() =>
+        Results.Problem(
+            statusCode: StatusCodes.Status503ServiceUnavailable,
+            title: "Collection could not be saved.",
+            detail: "The collection store is unavailable.");
+
+    private static IResult CollectionNotFound() =>
+        Results.Problem(
+            statusCode: StatusCodes.Status404NotFound,
+            title: "Collection not found.",
+            detail: "The collection does not exist.");
+
+    private static IResult CollectionInUse() =>
+        Results.Problem(
+            statusCode: StatusCodes.Status409Conflict,
+            title: "Collection is in use.",
+            detail: "The collection is referenced by other records and cannot be deleted.");
+
+    /// <summary>
+    /// Stable admin projection: all collections, including hidden ones, ordered by position
+    /// and then Id. Exposed so tests can inspect the query shape without opening a connection.
+    /// </summary>
+    public static IQueryable<AdminCollectionListItemDto> ProjectCollections(IQueryable<Collection> collections) =>
+        collections
+            .OrderBy(collection => collection.Position)
+            .ThenBy(collection => collection.Id)
+            .Select(collection => new AdminCollectionListItemDto(
+                collection.Id,
+                collection.Slug,
+                collection.Name,
+                collection.NavigationEnabled,
+                collection.HomeEnabled,
+                collection.Position));
 }

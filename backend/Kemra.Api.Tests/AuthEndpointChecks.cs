@@ -171,7 +171,12 @@ public static class AuthEndpointChecks
                     AdminCatalogEndpoints.CategoriesRoute,
                     AdminCatalogEndpoints.CategoriesRoute,
                     AdminCatalogEndpoints.CategoryByIdRoute,
-                    AdminCatalogEndpoints.CategoryByIdRoute
+                    AdminCatalogEndpoints.CategoryByIdRoute,
+                    // GET and POST share the collections route; PUT and DELETE share the by-id route.
+                    AdminCatalogEndpoints.CollectionsRoute,
+                    AdminCatalogEndpoints.CollectionsRoute,
+                    AdminCatalogEndpoints.CollectionByIdRoute,
+                    AdminCatalogEndpoints.CollectionByIdRoute
                 ];
                 Array.Sort(expected, StringComparer.Ordinal);
 
