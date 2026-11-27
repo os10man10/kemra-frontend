@@ -1,7 +1,6 @@
 using System.Text.RegularExpressions;
 using Kemra.Api.Data;
 using Kemra.Api.Models;
-using Microsoft.AspNetCore.Antiforgery;
 using Microsoft.Data.SqlClient;
 using Microsoft.EntityFrameworkCore;
 
@@ -10,7 +9,9 @@ namespace Kemra.Api.Endpoints;
 /// <summary>Admin catalog endpoints guarded by the Owner-only policy.</summary>
 public static class AdminCatalogEndpoints
 {
+    public const string AdminCatalogGroupRoute = "/api/v1/admin/catalog";
     public const string CategoriesRoute = "/api/v1/admin/catalog/categories";
+    private const string CategoriesRelativeRoute = "/categories";
 
     // Mirrors Category.Slug/Name nvarchar(128) and the unique IX_Categories_Slug index.
     public const int CategorySlugMaxLength = 128;
@@ -22,7 +23,12 @@ public static class AdminCatalogEndpoints
 
     public static IEndpointRouteBuilder MapAdminCatalogEndpoints(this IEndpointRouteBuilder endpoints)
     {
-        endpoints.MapGet(CategoriesRoute, async (
+        // MapAdminGroup applies AdminOwnerOnly plus the marked CSRF filter once. The final
+        // route remains /api/v1/admin/catalog/categories for both GET and POST.
+        var catalog = endpoints.MapAdminGroup(
+            AdminCatalogGroupRoute[AdminEndpointGroups.AdminPrefix.Length..]);
+
+        catalog.MapGet(CategoriesRelativeRoute, async (
             KemraDbContext db,
             CancellationToken cancellationToken) =>
         {
@@ -31,7 +37,6 @@ public static class AdminCatalogEndpoints
 
             return Results.Ok(items);
         })
-        .RequireAuthorization(AdminPolicies.OwnerOnly)
         .WithName("GetAdminCatalogCategories")
         .WithTags("AdminCatalog")
         .WithSummary("Lists all categories for admin, including hidden ones, in display order.")
@@ -39,20 +44,11 @@ public static class AdminCatalogEndpoints
         .ProducesProblem(StatusCodes.Status401Unauthorized)
         .ProducesProblem(StatusCodes.Status403Forbidden);
 
-        endpoints.MapPost(CategoriesRoute, async (
+        catalog.MapPost(CategoriesRelativeRoute, async (
             AdminCreateCategoryRequest request,
-            HttpContext context,
-            IAntiforgery antiforgery,
             KemraDbContext db,
             CancellationToken cancellationToken) =>
         {
-            // CSRF is checked before input validation and before any EF operation. The
-            // header and cookie names come from the shared antiforgery configuration.
-            if (!await IsCsrfValidAsync(context, antiforgery))
-            {
-                return CsrfFailure();
-            }
-
             if (!TryValidateCategoryCreate(request, out var values, out var errors))
             {
                 return Results.ValidationProblem(errors);
@@ -98,7 +94,6 @@ public static class AdminCatalogEndpoints
 
             return Results.Created(CategoriesRoute, response);
         })
-        .RequireAuthorization(AdminPolicies.OwnerOnly)
         .WithName("CreateAdminCatalogCategory")
         .WithTags("AdminCatalog")
         .WithSummary("Creates one flat admin category from a whitelisted payload.")
@@ -112,24 +107,6 @@ public static class AdminCatalogEndpoints
 
         return endpoints;
     }
-
-    private static async Task<bool> IsCsrfValidAsync(HttpContext context, IAntiforgery antiforgery)
-    {
-        try
-        {
-            await antiforgery.ValidateRequestAsync(context);
-            return true;
-        }
-        catch (AntiforgeryValidationException)
-        {
-            return false;
-        }
-    }
-
-    private static IResult CsrfFailure() =>
-        Results.Problem(
-            statusCode: StatusCodes.Status400BadRequest,
-            title: "Invalid or missing CSRF token.");
 
     /// <summary>
     /// Pure validation and normalisation. Exposed so tests can prove input rules without a

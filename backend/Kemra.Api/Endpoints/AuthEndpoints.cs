@@ -1,5 +1,6 @@
 using Kemra.Api.Models;
 using Microsoft.AspNetCore.Antiforgery;
+using Microsoft.AspNetCore.Builder;
 using Microsoft.AspNetCore.Identity;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.AspNetCore.RateLimiting;
@@ -57,18 +58,11 @@ public static class AuthEndpoints
         .Produces<CsrfTokenResponse>(StatusCodes.Status200OK);
 
         endpoints.MapPost(LoginRoute, async (
-            HttpContext context,
             LoginRequest request,
-            IAntiforgery antiforgery,
             SignInManager<ApplicationUser> signInManager,
             UserManager<ApplicationUser> userManager,
             IPasswordHasher<ApplicationUser> passwordHasher) =>
         {
-            if (!await IsCsrfValidAsync(context, antiforgery))
-            {
-                return CsrfFailure();
-            }
-
             if (string.IsNullOrWhiteSpace(request.Email) || string.IsNullOrEmpty(request.Password))
             {
                 return InvalidCredentials();
@@ -94,6 +88,7 @@ public static class AuthEndpoints
                 return AuthenticationUnavailable();
             }
         })
+        .RequireCsrf()
         .RequireRateLimiting(LoginRateLimitPolicy)
         .WithName("AdminLogin")
         .WithTags("AdminAuth")
@@ -104,15 +99,8 @@ public static class AuthEndpoints
         .ProducesProblem(StatusCodes.Status503ServiceUnavailable);
 
         endpoints.MapPost(LogoutRoute, async (
-            HttpContext context,
-            IAntiforgery antiforgery,
             SignInManager<ApplicationUser> signInManager) =>
         {
-            if (!await IsCsrfValidAsync(context, antiforgery))
-            {
-                return CsrfFailure();
-            }
-
             try
             {
                 await signInManager.SignOutAsync();
@@ -124,6 +112,7 @@ public static class AuthEndpoints
             }
         })
         .RequireAuthorization(AdminPolicies.OwnerOnly)
+        .RequireCsrf()
         .WithName("AdminLogout")
         .WithTags("AdminAuth")
         .Produces<LoginResponse>(StatusCodes.Status200OK)
@@ -183,24 +172,6 @@ public static class AuthEndpoints
         return passwordHasher.VerifyHashedPassword(
             DummyTimingUser, DummyTimingHash.Value, password ?? string.Empty);
     }
-
-    private static async Task<bool> IsCsrfValidAsync(HttpContext context, IAntiforgery antiforgery)
-    {
-        try
-        {
-            await antiforgery.ValidateRequestAsync(context);
-            return true;
-        }
-        catch (AntiforgeryValidationException)
-        {
-            return false;
-        }
-    }
-
-    private static IResult CsrfFailure() =>
-        Results.Problem(
-            statusCode: StatusCodes.Status400BadRequest,
-            title: "Invalid or missing CSRF token.");
 
     private static IResult InvalidCredentials() =>
         Results.Problem(

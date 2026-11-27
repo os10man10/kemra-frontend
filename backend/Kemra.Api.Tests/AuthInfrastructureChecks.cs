@@ -10,6 +10,7 @@ using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Authorization.Infrastructure;
 using Microsoft.AspNetCore.Builder;
 using Microsoft.AspNetCore.Http;
+using Microsoft.AspNetCore.Http.Metadata;
 using Microsoft.AspNetCore.Identity;
 using Microsoft.AspNetCore.Identity.EntityFrameworkCore;
 using Microsoft.AspNetCore.Mvc;
@@ -28,6 +29,19 @@ namespace Kemra.Api.Tests;
 public static class AuthInfrastructureChecks
 {
     public const string ProbeRoute = "/__smoke/admin-probe";
+
+    // Only these exact route/method pairs may live under /api/v1/admin/auth/ without being
+    // treated as a forgotten protected endpoint. A new auth route must be added here on purpose.
+    private static readonly (string Route, string Method)[] AllowedAuthEndpoints =
+    [
+        (AuthEndpoints.CsrfRoute, "GET"),
+        (AuthEndpoints.LoginRoute, "POST"),
+        (AuthEndpoints.LogoutRoute, "POST"),
+        (AuthEndpoints.SessionRoute, "GET")
+    ];
+
+    private static readonly HashSet<string> UnsafeMethods =
+        new(StringComparer.OrdinalIgnoreCase) { "POST", "PUT", "PATCH", "DELETE" };
 
     public static async Task RunAsync(
         Func<string, Func<Task<bool>>, Task> checkAsync,
@@ -144,6 +158,12 @@ public static class AuthInfrastructureChecks
                         || route.Contains("2fa", StringComparison.OrdinalIgnoreCase)));
             });
 
+            await checkAsync("Every non-auth admin endpoint requires AdminOwnerOnly and auth is limited to four named routes", () =>
+                Task.FromResult(IsAdminPolicyGuardValid(GetRouteEndpoints(app))));
+
+            await checkAsync("Every unsafe admin endpoint carries the shared CSRF marker", () =>
+                Task.FromResult(HasCsrfMarkerOnUnsafeAdminEndpoints(GetRouteEndpoints(app))));
+
             await checkAsync("Antiforgery uses X-CSRF-TOKEN, an HttpOnly cookie and SameAsRequest in Development", () =>
             {
                 var options = app.Services.GetRequiredService<IOptions<AntiforgeryOptions>>().Value;
@@ -246,6 +266,20 @@ public static class AuthInfrastructureChecks
                     && options.Cookie.SecurePolicy == CookieSecurePolicy.Always);
             });
         }, null);
+
+        // Negative proof: the guards must reject both an unlisted auth route and an unsafe
+        // admin endpoint without the CSRF marker. This app is harness-only and never affects
+        // the API pipeline.
+        await withAppAsync("Development", async (app, _) =>
+        {
+            await checkAsync("Guard rejects an unlisted auth route and an unmarked admin POST", () =>
+            {
+                var endpoints = GetRouteEndpoints(app);
+                return Task.FromResult(
+                    !HasOnlyNamedAuthRoutes(endpoints)
+                    && !HasCsrfMarkerOnUnsafeAdminEndpoints(endpoints));
+            });
+        }, ConfigureUnprotectedAdminApp);
     }
 
     /// <summary>Adds a harness-only test scheme and probe endpoint to the test app instance.</summary>
@@ -265,11 +299,65 @@ public static class AuthInfrastructureChecks
             .RequireAuthorization(policy);
     }
 
+    /// <summary>Harness-only: deliberately unprotected routes used to prove the guards fail.</summary>
+    public static void ConfigureUnprotectedAdminApp(WebApplication app)
+    {
+        app.MapPost("/api/v1/admin/__smoke/unprotected", () => Results.Ok());
+        app.MapGet("/api/v1/admin/auth/__smoke/unlisted", () => Results.Ok());
+    }
+
     private static RouteEndpoint[] GetRouteEndpoints(WebApplication app) =>
         app.Services.GetServices<EndpointDataSource>()
             .SelectMany(source => source.Endpoints)
             .OfType<RouteEndpoint>()
             .ToArray();
+
+    private static bool IsAdminPolicyGuardValid(IEnumerable<RouteEndpoint> endpoints) =>
+        HasOnlyNamedAuthRoutes(endpoints) && AreNonAuthAdminEndpointsProtected(endpoints);
+
+    private static bool HasOnlyNamedAuthRoutes(IEnumerable<RouteEndpoint> endpoints) =>
+        endpoints.Where(IsAuthAdminRoute).All(IsNamedAuthEndpoint);
+
+    private static bool AreNonAuthAdminEndpointsProtected(IEnumerable<RouteEndpoint> endpoints)
+    {
+        var protectedSlices = endpoints
+            .Where(endpoint => IsAdminRoute(endpoint) && !IsAuthAdminRoute(endpoint))
+            .ToArray();
+
+        return protectedSlices.Length > 0
+            && protectedSlices.All(endpoint =>
+                endpoint.Metadata.GetMetadata<IAuthorizeData>()?.Policy == AdminPolicies.OwnerOnly);
+    }
+
+    private static bool HasCsrfMarkerOnUnsafeAdminEndpoints(IEnumerable<RouteEndpoint> endpoints)
+    {
+        var unsafeAdminEndpoints = endpoints
+            .Where(endpoint => IsAdminRoute(endpoint)
+                && HttpMethods(endpoint).Any(method => UnsafeMethods.Contains(method)))
+            .ToArray();
+
+        return unsafeAdminEndpoints.Length > 0
+            && unsafeAdminEndpoints.All(endpoint =>
+                endpoint.Metadata.GetMetadata<RequireCsrfMetadata>() is not null);
+    }
+
+    private static bool IsNamedAuthEndpoint(RouteEndpoint endpoint)
+    {
+        var route = endpoint.RoutePattern.RawText ?? string.Empty;
+        return AllowedAuthEndpoints.Any(allowed =>
+            string.Equals(allowed.Route, route, StringComparison.Ordinal)
+            && HttpMethods(endpoint).Any(method =>
+                string.Equals(method, allowed.Method, StringComparison.OrdinalIgnoreCase)));
+    }
+
+    private static bool IsAdminRoute(RouteEndpoint endpoint) =>
+        (endpoint.RoutePattern.RawText ?? string.Empty).StartsWith("/api/v1/admin/", StringComparison.Ordinal);
+
+    private static bool IsAuthAdminRoute(RouteEndpoint endpoint) =>
+        (endpoint.RoutePattern.RawText ?? string.Empty).StartsWith("/api/v1/admin/auth/", StringComparison.Ordinal);
+
+    private static string[] HttpMethods(RouteEndpoint endpoint) =>
+        endpoint.Metadata.GetMetadata<IHttpMethodMetadata>()?.HttpMethods.ToArray() ?? [];
 
     private static async Task<bool> InvokeCookieEventAsync(
         WebApplication app,
