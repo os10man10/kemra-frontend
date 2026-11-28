@@ -59,7 +59,7 @@
 - المخطط هو `Version1` الافتراضي: سبعة جداول `AspNet*`، ومفاتيح `int Identity`، وفهارس `UserNameIndex` و`EmailIndex` و`RoleNameIndex`، وعلاقات Cascade داخلية بين جداول Identity فقط. لا يوجد `AspNetUserPasskeys` ولا إعداد `Version3`.
 - `InventoryMovements.UserId?` يشير إلى `AspNetUsers.Id` بـ`Restrict`، و`InventoryMovements.OrderId?` يشير إلى `Orders.Id` بـ`Restrict`؛ كلاهما بفهرس غير فريد، ولا توجد مستخدمون أو أدوار أو أي بيانات seed.
 - سُجّلت في الخطوة 1b من المرحلة 3 خدمات Identity (`AddIdentityCore<ApplicationUser>()`، `AddRoles<ApplicationRole>()`، `AddEntityFrameworkStores<KemraDbContext>()`، `AddSignInManager()`)، ومخططات Cookie/default، وسياسة `AdminOwnerOnly` بدور `Owner` فقط، و`UseAuthentication()`/`UseAuthorization()`.
-- لم تُضف بعد endpoints دخول/خروج/تسجيل حقيقية، ولا bootstrap أو تعيين أدوار أو CSRF أو endpoints إدارية إنتاجية، ولا صفوف مستخدمين أو أدوار.
+- أُضيفت endpoints الدخول والخروج والجلسة و`GET .../csrf` في `Endpoints/AuthEndpoints.cs` مع CSRF وسياسة `AdminOwnerOnly`، وأُضيفت endpoints إدارية للتصنيفات والكوليكشنات؛ ولا يوجد تسجيل عام أو bootstrap أو تعيين أدوار تلقائي، ولا صفوف مستخدمين أو أدوار، ولم يُختبر دخول حقيقي بمخزن Identity.
 
 ## شريحة Banners المنفذة
 
