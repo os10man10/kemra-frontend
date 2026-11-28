@@ -179,6 +179,20 @@ await AdminCatalogEndpointChecks.RunAsync(CheckAsync, (environment, runChecks, c
 await AdminCatalogCollectionEndpointChecks.RunAsync(CheckAsync, (environment, runChecks, configure, extraArgs) =>
     WithAppAsync(environment, runChecks, configure, extraArgs));
 
+// Admin product list/create slice: DTO, validation, authorization and CSRF checks need no
+// database. No SQL-backed happy path is enabled because migrations are not applied here.
+await AdminProductEndpointChecks.RunAsync(CheckAsync, (environment, runChecks, configure, extraArgs) =>
+    WithAppAsync(environment, runChecks, configure, extraArgs));
+
+// Admin product P2 details/update/delete: no-DB route, DTO, validation, ETag, CSRF and
+// authorization checks. No SQL concurrency or deletion happy-path is enabled here.
+await AdminProductP2EndpointChecks.RunAsync(CheckAsync, (environment, runChecks, configure, extraArgs) =>
+    WithAppAsync(environment, runChecks, configure, extraArgs));
+
+// Optional SQL Server deletion checks use only a migrated disposable test DB; never production.
+await AdminProductP2SqlEndpointChecks.RunAsync(CheckAsync, (environment, runChecks, configure, extraArgs) =>
+    WithAppAsync(environment, runChecks, configure, extraArgs));
+
 // Read-only catalog checks use the same app pipeline with ConnectionStrings__Kemra
 // supplied by the process environment; no rows are created or changed.
 await CatalogEndpointChecks.RunAsync(CheckAsync, (environment, runChecks) =>

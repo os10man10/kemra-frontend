@@ -87,3 +87,93 @@ public sealed record AdminCollectionValues(
     int Position,
     bool NavigationEnabled,
     bool HomeEnabled);
+
+/// <summary>
+/// Admin product list item. Only flat product columns the admin list needs; no Id-adjacent
+/// EF navigations, RowVersion, import keys, variants, images or option groups are returned.
+/// </summary>
+public sealed record AdminProductListItemDto(
+    int Id,
+    string Title,
+    string? Brand,
+    int CategoryId,
+    int AudienceId,
+    decimal Price,
+    decimal? CompareAtPrice,
+    decimal? CostPerItem,
+    string PublicationStatus,
+    string? SeoHandle);
+
+/// <summary>
+/// Create payload for an admin product. Source and SourceKey are server-owned import identity
+/// and are intentionally not accepted. PublicationStatus defaults to draft when omitted.
+/// </summary>
+public sealed record AdminCreateProductRequest(
+    string? Title,
+    int CategoryId,
+    int? AudienceId,
+    decimal Price,
+    decimal? CompareAtPrice,
+    decimal? CostPerItem,
+    string? Brand,
+    string? Description,
+    string? SeoTitle,
+    string? SeoDescription,
+    string? SeoHandle,
+    string? PublicationStatus,
+    string? Tags);
+
+/// <summary>Validated, normalised product values. Never bound from JSON.</summary>
+public sealed record AdminProductCreateValues(
+    string Title,
+    int CategoryId,
+    int AudienceId,
+    decimal Price,
+    decimal? CompareAtPrice,
+    decimal? CostPerItem,
+    string? Brand,
+    string? Description,
+    string? SeoTitle,
+    string? SeoDescription,
+    string? SeoHandle,
+    string PublicationStatus,
+    string? Tags);
+
+/// <summary>
+/// Full product details for an administrator. Concurrency state travels in ETag headers;
+/// import identity, RowVersion, EF navigations and unrelated entities are not exposed.
+/// </summary>
+public sealed record AdminProductDetailDto(
+    int Id,
+    string Title,
+    int CategoryId,
+    int AudienceId,
+    decimal Price,
+    decimal? CompareAtPrice,
+    decimal? CostPerItem,
+    string? Brand,
+    string? Description,
+    string? SeoTitle,
+    string? SeoDescription,
+    string? SeoHandle,
+    string PublicationStatus,
+    string? Tags);
+
+/// <summary>
+/// Full-replacement PUT payload. No Id, Source, SourceKey or RowVersion can be bound from JSON.
+/// The same normalised product fields used by P1 are accepted; unlisted is not.
+/// </summary>
+public sealed record AdminUpdateProductRequest(
+    string? Title,
+    int CategoryId,
+    int? AudienceId,
+    decimal Price,
+    decimal? CompareAtPrice,
+    decimal? CostPerItem,
+    string? Brand,
+    string? Description,
+    string? SeoTitle,
+    string? SeoDescription,
+    string? SeoHandle,
+    string? PublicationStatus,
+    string? Tags);

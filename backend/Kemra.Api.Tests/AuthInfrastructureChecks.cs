@@ -152,7 +152,14 @@ public static class AuthInfrastructureChecks
                     AdminCatalogEndpoints.CollectionsRoute,
                     AdminCatalogEndpoints.CollectionsRoute,
                     AdminCatalogEndpoints.CollectionByIdRoute,
-                    AdminCatalogEndpoints.CollectionByIdRoute
+                    AdminCatalogEndpoints.CollectionByIdRoute,
+                    // GET and POST share the products route.
+                    AdminCatalogEndpoints.ProductsRoute,
+                    AdminCatalogEndpoints.ProductsRoute,
+                    // P2 by-id route: GET, PUT and DELETE; PATCH is not mapped.
+                    AdminCatalogEndpoints.ProductByIdRoute,
+                    AdminCatalogEndpoints.ProductByIdRoute,
+                    AdminCatalogEndpoints.ProductByIdRoute
                 ];
                 Array.Sort(expected, StringComparer.Ordinal);
 

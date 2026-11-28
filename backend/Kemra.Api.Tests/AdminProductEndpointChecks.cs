@@ -1,0 +1,269 @@
+using System.Net;
+using System.Net.Http.Json;
+using System.Reflection;
+using System.Text.Json;
+using Kemra.Api.Endpoints;
+using Microsoft.AspNetCore.Authorization;
+using Microsoft.AspNetCore.Builder;
+using Microsoft.AspNetCore.Http.Metadata;
+using Microsoft.AspNetCore.Routing;
+using Microsoft.Extensions.DependencyInjection;
+
+namespace Kemra.Api.Tests;
+
+/// <summary>
+/// Checks for the admin product list/create slice. DTO, validation, route metadata,
+/// authorization and CSRF checks never open a connection. No SQL-backed happy-path check is
+/// enabled here: migrations are not applied and no test database is created or modified.
+/// </summary>
+public static class AdminProductEndpointChecks
+{
+    private static readonly string[] ListItemFields =
+    [
+        "AudienceId", "Brand", "CategoryId", "CompareAtPrice", "CostPerItem", "Id", "Price",
+        "PublicationStatus", "SeoHandle", "Title"
+    ];
+
+    private static readonly string[] RequestFields =
+    [
+        "AudienceId", "Brand", "CategoryId", "CompareAtPrice", "CostPerItem", "Description",
+        "Price", "PublicationStatus", "SeoDescription", "SeoHandle", "SeoTitle", "Tags", "Title"
+    ];
+
+    public static async Task RunAsync(
+        Func<string, Func<Task<bool>>, Task> checkAsync,
+        Func<string, Func<WebApplication, HttpClient, Task>, Action<WebApplication>?, string[]?, Task> withAppAsync)
+    {
+        await checkAsync("admin product list DTO exposes only flat whitelisted fields", () =>
+            Task.FromResult(FieldNames<AdminProductListItemDto>().SequenceEqual(ListItemFields, StringComparer.Ordinal)));
+
+        await checkAsync("admin product create request exposes only whitelisted writable fields", () =>
+            Task.FromResult(FieldNames<AdminCreateProductRequest>().SequenceEqual(RequestFields, StringComparer.Ordinal)));
+
+        await checkAsync("admin product projection is ordered by Id and returns DTOs only", () =>
+        {
+            var expression = AdminCatalogEndpoints
+                .ProjectAdminProducts(new List<Kemra.Api.Models.Product>().AsQueryable())
+                .Expression
+                .ToString();
+
+            return Task.FromResult(
+                expression.Contains("OrderBy", StringComparison.Ordinal)
+                && expression.Contains("PublicationStatus", StringComparison.Ordinal)
+                && !expression.Contains("RowVersion", StringComparison.Ordinal)
+                && !expression.Contains("SourceKey", StringComparison.Ordinal)
+                && !expression.Contains("Variants", StringComparison.Ordinal));
+        });
+
+        await checkAsync("admin product validation accepts a normalised create payload with the draft default", () =>
+        {
+            var ok = AdminCatalogEndpoints.TryValidateProductCreate(ValidRequest(), out var values, out var errors);
+            return Task.FromResult(
+                ok && errors.Count == 0 && values is not null
+                && values.PublicationStatus == "draft"
+                && values.AudienceId == Kemra.Api.Models.AudienceIds.NotSpecified
+                && values.Title == "Valid product");
+        });
+
+        await checkAsync("admin product validation accepts published and archived and rejects unlisted", () =>
+        {
+            var published = AdminCatalogEndpoints.TryValidateProductCreate(
+                ValidRequest() with { PublicationStatus = "published" }, out _, out var publishedErrors);
+            var archived = AdminCatalogEndpoints.TryValidateProductCreate(
+                ValidRequest() with { PublicationStatus = "archived" }, out _, out var archivedErrors);
+            var unlisted = AdminCatalogEndpoints.TryValidateProductCreate(
+                ValidRequest() with { PublicationStatus = "unlisted" }, out _, out var unlistedErrors);
+
+            return Task.FromResult(
+                published && publishedErrors.Count == 0
+                && archived && archivedErrors.Count == 0
+                && !unlisted && unlistedErrors.ContainsKey("publicationStatus"));
+        });
+
+        await checkAsync("admin product validation rejects empty title, negative price and long SEO handle", () =>
+        {
+            var emptyTitle = AdminCatalogEndpoints.TryValidateProductCreate(
+                ValidRequest() with { Title = "   " }, out _, out var titleErrors);
+            var negativePrice = AdminCatalogEndpoints.TryValidateProductCreate(
+                ValidRequest() with { Price = -1m }, out _, out var priceErrors);
+            var longHandle = AdminCatalogEndpoints.TryValidateProductCreate(
+                ValidRequest() with { SeoHandle = new string('x', 257) }, out _, out var handleErrors);
+
+            return Task.FromResult(
+                !emptyTitle && titleErrors.ContainsKey("title")
+                && !negativePrice && priceErrors.ContainsKey("price")
+                && !longHandle && handleErrors.ContainsKey("seoHandle"));
+        });
+
+        await checkAsync("admin product validation rejects a missing payload", () =>
+        {
+            var missing = AdminCatalogEndpoints.TryValidateProductCreate(null, out _, out var errors);
+            return Task.FromResult(!missing && errors.ContainsKey("request"));
+        });
+
+        await withAppAsync("Development", async (app, client) =>
+        {
+            await checkAsync("admin product routes are GET/POST with Owner policy and CSRF marker", () =>
+            {
+                var routeEndpoints = GetRouteEndpoints(app)
+                    .Where(endpoint => endpoint.RoutePattern.RawText == AdminCatalogEndpoints.ProductsRoute)
+                    .ToArray();
+                var methods = routeEndpoints
+                    .SelectMany(endpoint => endpoint.Metadata.GetMetadata<IHttpMethodMetadata>()?.HttpMethods ?? [])
+                    .ToArray();
+
+                return Task.FromResult(
+                    routeEndpoints.Length == 2
+                    && routeEndpoints.All(endpoint =>
+                        endpoint.Metadata.GetMetadata<IAuthorizeData>()?.Policy == AdminPolicies.OwnerOnly
+                        && endpoint.Metadata.GetMetadata<RequireCsrfMetadata>() is not null)
+                    && methods.Count(method => string.Equals(method, "GET", StringComparison.OrdinalIgnoreCase)) == 1
+                    && methods.Count(method => string.Equals(method, "POST", StringComparison.OrdinalIgnoreCase)) == 1);
+            });
+
+            await checkAsync("OpenAPI exposes the admin product routes without changing public catalog paths", async () =>
+            {
+                var response = await client.GetAsync("/openapi/v1.json");
+                if (response.StatusCode != HttpStatusCode.OK) return false;
+
+                using var document = JsonDocument.Parse(await response.Content.ReadAsStringAsync());
+                return document.RootElement.TryGetProperty("paths", out var paths)
+                    && paths.TryGetProperty(AdminCatalogEndpoints.ProductsRoute, out var route)
+                    && route.TryGetProperty("get", out _)
+                    && route.TryGetProperty("post", out _)
+                    && paths.TryGetProperty("/api/v1/catalog/products", out _)
+                    && paths.TryGetProperty("/api/v1/catalog/categories", out _);
+            });
+        }, null, null);
+
+        // Authorization and CSRF rejections short-circuit before any query or save, so these
+        // checks need no connection string and never touch a database.
+        await withAppAsync("Development", async (app, client) =>
+        {
+            using var csrfClient = CreateCookieClient(client);
+            var csrfToken = await GetCsrfTokenAsync(csrfClient, AdminRoles.Owner);
+
+            await checkAsync("anonymous admin product list is rejected with 401 without a database", async () =>
+            {
+                var response = await client.GetAsync(AdminCatalogEndpoints.ProductsRoute);
+                Console.WriteLine($"      status = {(int)response.StatusCode} {response.StatusCode}");
+                return response.StatusCode == HttpStatusCode.Unauthorized;
+            });
+
+            await checkAsync("non-Owner admin product list is rejected with 403 without a database", async () =>
+            {
+                using var request = new HttpRequestMessage(HttpMethod.Get, AdminCatalogEndpoints.ProductsRoute);
+                request.Headers.Add(TestAuthHandler.RoleHeader, "Viewer");
+                var response = await client.SendAsync(request);
+                Console.WriteLine($"      status = {(int)response.StatusCode} {response.StatusCode}");
+                return response.StatusCode == HttpStatusCode.Forbidden;
+            });
+
+            await checkAsync("anonymous admin product create is rejected with 401 without a database", async () =>
+            {
+                using var request = CreatePostRequest(ValidRequest());
+                var response = await client.SendAsync(request);
+                Console.WriteLine($"      status = {(int)response.StatusCode} {response.StatusCode}");
+                return response.StatusCode == HttpStatusCode.Unauthorized;
+            });
+
+            await checkAsync("non-Owner admin product create is rejected with 403 without a database", async () =>
+            {
+                using var request = CreatePostRequest(ValidRequest(), "Viewer", csrfToken);
+                var response = await client.SendAsync(request);
+                Console.WriteLine($"      status = {(int)response.StatusCode} {response.StatusCode}");
+                return response.StatusCode == HttpStatusCode.Forbidden;
+            });
+
+            await checkAsync("admin product create without a CSRF token is rejected with 400 before any save", async () =>
+            {
+                using var request = CreatePostRequest(ValidRequest(), AdminRoles.Owner);
+                var response = await client.SendAsync(request);
+                Console.WriteLine($"      status = {(int)response.StatusCode} {response.StatusCode}");
+                return response.StatusCode == HttpStatusCode.BadRequest;
+            });
+
+            await checkAsync("admin product create with a wrong CSRF token is rejected with 400 before any save", async () =>
+            {
+                using var request = CreatePostRequest(ValidRequest(), AdminRoles.Owner, "not-the-token");
+                var response = await client.SendAsync(request);
+                Console.WriteLine($"      status = {(int)response.StatusCode} {response.StatusCode}");
+                return response.StatusCode == HttpStatusCode.BadRequest;
+            });
+
+            await checkAsync("invalid admin product create input is rejected with 400 before any save", async () =>
+            {
+                using var request = CreatePostRequest(
+                    ValidRequest() with { Title = string.Empty, PublicationStatus = "unlisted" },
+                    AdminRoles.Owner,
+                    csrfToken);
+                var response = await client.SendAsync(request);
+                Console.WriteLine($"      status = {(int)response.StatusCode} {response.StatusCode}");
+                return response.StatusCode == HttpStatusCode.BadRequest;
+            });
+        }, AdminCatalogEndpointChecks.ConfigureTestApp, null);
+    }
+
+    private static AdminCreateProductRequest ValidRequest() =>
+        new("Valid product", 1, null, 10m, null, null, "Valid brand", "Valid description",
+            null, null, "valid-product", null, "fragrance");
+
+    private static string[] FieldNames<T>() =>
+        typeof(T).GetProperties(BindingFlags.Public | BindingFlags.Instance)
+            .Select(property => property.Name)
+            .OrderBy(name => name, StringComparer.Ordinal)
+            .ToArray();
+
+    private static HttpRequestMessage CreatePostRequest(
+        AdminCreateProductRequest body,
+        string? role = null,
+        string? csrfToken = null)
+    {
+        var request = new HttpRequestMessage(HttpMethod.Post, AdminCatalogEndpoints.ProductsRoute)
+        {
+            Content = JsonContent.Create(body)
+        };
+
+        if (!string.IsNullOrWhiteSpace(role))
+        {
+            request.Headers.Add(TestAuthHandler.RoleHeader, role);
+        }
+
+        if (!string.IsNullOrWhiteSpace(csrfToken))
+        {
+            request.Headers.Add(AuthEndpoints.CsrfHeaderName, csrfToken);
+        }
+
+        return request;
+    }
+
+    private static HttpClient CreateCookieClient(HttpClient client) =>
+        new(new HttpClientHandler
+        {
+            UseCookies = true,
+            ServerCertificateCustomValidationCallback = (_, _, _, _) => true
+        })
+        {
+            BaseAddress = client.BaseAddress
+        };
+
+    private static async Task<string> GetCsrfTokenAsync(HttpClient client, string? role = null)
+    {
+        using var request = new HttpRequestMessage(HttpMethod.Get, AuthEndpoints.CsrfRoute);
+        if (!string.IsNullOrWhiteSpace(role))
+        {
+            request.Headers.Add(TestAuthHandler.RoleHeader, role);
+        }
+
+        var response = await client.SendAsync(request);
+        response.EnsureSuccessStatusCode();
+        var payload = await response.Content.ReadFromJsonAsync<CsrfTokenResponse>();
+        return payload?.Token ?? string.Empty;
+    }
+
+    private static RouteEndpoint[] GetRouteEndpoints(WebApplication app) =>
+        app.Services.GetServices<EndpointDataSource>()
+            .SelectMany(source => source.Endpoints)
+            .OfType<RouteEndpoint>()
+            .ToArray();
+}

@@ -1,8 +1,10 @@
+using System.Data;
 using System.Text.RegularExpressions;
 using Kemra.Api.Data;
 using Kemra.Api.Models;
 using Microsoft.Data.SqlClient;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.Net.Http.Headers;
 
 namespace Kemra.Api.Endpoints;
 
@@ -14,10 +16,14 @@ public static class AdminCatalogEndpoints
     public const string CategoryByIdRoute = "/api/v1/admin/catalog/categories/{id}";
     public const string CollectionsRoute = "/api/v1/admin/catalog/collections";
     public const string CollectionByIdRoute = "/api/v1/admin/catalog/collections/{id}";
+    public const string ProductsRoute = "/api/v1/admin/catalog/products";
+    public const string ProductByIdRoute = ProductsRoute + "/{id}";
     private const string CategoriesRelativeRoute = "/categories";
     private const string CategoryByIdRelativeRoute = "/categories/{id}";
     private const string CollectionsRelativeRoute = "/collections";
     private const string CollectionByIdRelativeRoute = "/collections/{id}";
+    private const string ProductsRelativeRoute = "/products";
+    private const string ProductByIdRelativeRoute = "/products/{id}";
 
     // Mirrors Category.Slug/Name nvarchar(128) and the unique IX_Categories_Slug index.
     public const int CategorySlugMaxLength = 128;
@@ -26,6 +32,18 @@ public static class AdminCatalogEndpoints
     // Mirrors Collection.Slug/Name nvarchar(128) and the unique IX_Collections_Slug index.
     public const int CollectionSlugMaxLength = 128;
     public const int CollectionNameMaxLength = 128;
+
+    // Mirrors the Product column lengths configured in KemraDbContext.
+    public const int ProductTitleMaxLength = 256;
+    public const int ProductBrandMaxLength = 128;
+    public const int ProductDescriptionMaxLength = 4000;
+    public const int ProductSeoTitleMaxLength = 256;
+    public const int ProductSeoDescriptionMaxLength = 4000;
+    public const int ProductSeoHandleMaxLength = 256;
+    public const int ProductTagsMaxLength = 2000;
+
+    /// <summary>Canonical backend values. unlisted is intentionally not accepted.</summary>
+    public static readonly string[] AllowedPublicationStatuses = ["draft", "published", "archived"];
 
     private static readonly Regex SlugPattern = new(
         "^[a-z0-9]+(?:-[a-z0-9]+)*$",
@@ -366,6 +384,342 @@ public static class AdminCatalogEndpoints
         .ProducesProblem(StatusCodes.Status403Forbidden)
         .ProducesProblem(StatusCodes.Status404NotFound)
         .ProducesProblem(StatusCodes.Status409Conflict)
+        .ProducesProblem(StatusCodes.Status503ServiceUnavailable);
+
+        // Products: the admin list includes every publication status. Only whitelisted flat
+        // columns are accepted; import identity and EF navigations never enter the payload.
+        catalog.MapGet(ProductsRelativeRoute, async (
+            KemraDbContext db,
+            CancellationToken cancellationToken) =>
+        {
+            var items = await ProjectAdminProducts(db.Products.AsNoTracking())
+                .ToListAsync(cancellationToken);
+
+            return Results.Ok(items);
+        })
+        .WithName("GetAdminCatalogProducts")
+        .WithTags("AdminCatalog")
+        .WithSummary("Lists all admin products, including drafts and archived ones, by Id.")
+        .Produces<IReadOnlyList<AdminProductListItemDto>>(StatusCodes.Status200OK)
+        .ProducesProblem(StatusCodes.Status401Unauthorized)
+        .ProducesProblem(StatusCodes.Status403Forbidden);
+
+        catalog.MapPost(ProductsRelativeRoute, async (
+            AdminCreateProductRequest request,
+            KemraDbContext db,
+            CancellationToken cancellationToken) =>
+        {
+            if (!TryValidateProductCreate(request, out var values, out var errors))
+            {
+                return Results.ValidationProblem(errors);
+            }
+
+            var productValues = values!;
+
+            if (!await db.Categories.AnyAsync(category => category.Id == productValues.CategoryId, cancellationToken))
+            {
+                return ProductReferenceInvalid("categoryId", "Category does not exist.");
+            }
+
+            if (!await db.Audiences.AnyAsync(audience => audience.Id == productValues.AudienceId, cancellationToken))
+            {
+                return ProductReferenceInvalid("audienceId", "Audience does not exist.");
+            }
+
+            var product = new Product
+            {
+                Title = productValues.Title,
+                CategoryId = productValues.CategoryId,
+                AudienceId = productValues.AudienceId,
+                Price = productValues.Price,
+                CompareAtPrice = productValues.CompareAtPrice,
+                CostPerItem = productValues.CostPerItem,
+                Brand = productValues.Brand,
+                Description = productValues.Description,
+                SeoTitle = productValues.SeoTitle,
+                SeoDescription = productValues.SeoDescription,
+                SeoHandle = productValues.SeoHandle,
+                PublicationStatus = productValues.PublicationStatus,
+                Tags = productValues.Tags
+            };
+
+            db.Products.Add(product);
+
+            try
+            {
+                await db.SaveChangesAsync(cancellationToken);
+            }
+            catch (DbUpdateException exception) when (IsUniqueIndexViolation(exception))
+            {
+                return ProductSeoHandleConflict();
+            }
+            catch (DbUpdateException)
+            {
+                return ProductSaveUnavailable();
+            }
+
+            return Results.Created(ProductsRoute, ToProductListItem(product));
+        })
+        .WithName("CreateAdminCatalogProduct")
+        .WithTags("AdminCatalog")
+        .WithSummary("Creates one admin product from a whitelisted payload with a canonical publication status.")
+        .Produces<AdminProductListItemDto>(StatusCodes.Status201Created)
+        .ProducesValidationProblem()
+        .ProducesProblem(StatusCodes.Status400BadRequest)
+        .ProducesProblem(StatusCodes.Status401Unauthorized)
+        .ProducesProblem(StatusCodes.Status403Forbidden)
+        .ProducesProblem(StatusCodes.Status409Conflict)
+        .ProducesProblem(StatusCodes.Status503ServiceUnavailable);
+
+        // P2 reads one tracked product for editing. The strong ETag is a quoted base64
+        // SQL Server rowversion; no concurrency token or import identity enters the DTO.
+        catalog.MapGet(ProductByIdRelativeRoute, async (
+            int id,
+            KemraDbContext db,
+            HttpResponse httpResponse,
+            CancellationToken cancellationToken) =>
+        {
+            var product = await db.Products
+                .AsNoTracking()
+                .FirstOrDefaultAsync(item => item.Id == id, cancellationToken);
+
+            if (product is null)
+            {
+                return ProductNotFound();
+            }
+
+            SetProductTag(httpResponse, product.RowVersion);
+            httpResponse.Headers.CacheControl = "no-store";
+            return Results.Ok(ToProductDetail(product));
+        })
+        .WithName("GetAdminCatalogProductById")
+        .WithTags("AdminCatalog")
+        .WithSummary("Gets one admin product by id with a strong ETag.")
+        .Produces<AdminProductDetailDto>(StatusCodes.Status200OK)
+        .ProducesProblem(StatusCodes.Status401Unauthorized)
+        .ProducesProblem(StatusCodes.Status403Forbidden)
+        .ProducesProblem(StatusCodes.Status404NotFound);
+
+        // Full replacement. If-Match is checked before any database access, then against the
+        // tracked current rowversion, and SaveChanges performs EF concurrency validation.
+        catalog.MapPut(ProductByIdRelativeRoute, async (
+            int id,
+            AdminUpdateProductRequest request,
+            HttpRequest httpRequest,
+            HttpResponse httpResponse,
+            KemraDbContext db,
+            CancellationToken cancellationToken) =>
+        {
+            if (!TryValidateProductUpdate(request, out var values, out var errors))
+            {
+                return Results.ValidationProblem(errors);
+            }
+
+            var ifMatch = ValidateIfMatchSyntax(httpRequest);
+            if (ifMatch != IfMatchResult.Match)
+            {
+                return IfMatchFailure(ifMatch);
+            }
+
+            var product = await db.Products.FindAsync(new object[] { id }, cancellationToken);
+            if (product is null)
+            {
+                return ProductNotFound();
+            }
+
+            if (CheckIfMatch(httpRequest, product.RowVersion) != IfMatchResult.Match)
+            {
+                return IfMatchFailure(CheckIfMatch(httpRequest, product.RowVersion));
+            }
+
+            var productValues = values!;
+            if (!await db.Categories.AnyAsync(category => category.Id == productValues.CategoryId, cancellationToken))
+            {
+                return ProductReferenceInvalid("categoryId", "Category does not exist.");
+            }
+
+            if (!await db.Audiences.AnyAsync(audience => audience.Id == productValues.AudienceId, cancellationToken))
+            {
+                return ProductReferenceInvalid("audienceId", "Audience does not exist.");
+            }
+
+            // The current token is retained; SaveChanges emits a concurrency predicate.
+            product.Title = productValues.Title;
+            product.CategoryId = productValues.CategoryId;
+            product.AudienceId = productValues.AudienceId;
+            product.Price = productValues.Price;
+            product.CompareAtPrice = productValues.CompareAtPrice;
+            product.CostPerItem = productValues.CostPerItem;
+            product.Brand = productValues.Brand;
+            product.Description = productValues.Description;
+            product.SeoTitle = productValues.SeoTitle;
+            product.SeoDescription = productValues.SeoDescription;
+            product.SeoHandle = productValues.SeoHandle;
+            product.PublicationStatus = productValues.PublicationStatus;
+            product.Tags = productValues.Tags;
+
+            try
+            {
+                await db.SaveChangesAsync(cancellationToken);
+            }
+            catch (DbUpdateConcurrencyException)
+            {
+                return ProductConcurrencyConflict();
+            }
+            catch (DbUpdateException exception) when (IsUniqueIndexViolation(exception))
+            {
+                return ProductSeoHandleConflict();
+            }
+            catch (DbUpdateException)
+            {
+                return ProductUpdateUnavailable();
+            }
+
+            SetProductTag(httpResponse, product.RowVersion);
+            httpResponse.Headers.CacheControl = "no-store";
+            return Results.Ok(ToProductDetail(product));
+        })
+        .WithName("UpdateAdminCatalogProduct")
+        .WithTags("AdminCatalog")
+        .WithSummary("Replaces one admin product with optimistic concurrency and CSRF protection.")
+        .Produces<AdminProductDetailDto>(StatusCodes.Status200OK)
+        .ProducesValidationProblem()
+        .ProducesProblem(StatusCodes.Status400BadRequest)
+        .ProducesProblem(StatusCodes.Status401Unauthorized)
+        .ProducesProblem(StatusCodes.Status403Forbidden)
+        .ProducesProblem(StatusCodes.Status404NotFound)
+        .ProducesProblem(StatusCodes.Status409Conflict)
+        .ProducesProblem(StatusCodes.Status412PreconditionFailed)
+        .ProducesProblem(StatusCodes.Status428PreconditionRequired)
+        .ProducesProblem(StatusCodes.Status503ServiceUnavailable);
+
+        // Permanent deletion is allowed only when no historical order or inventory row exists.
+        // Product-owned links are cleaned explicitly in one transaction; shared records are untouched.
+        // SERIALIZABLE makes SQL Server take range locks and reject phantom inserts racing the checks.
+        catalog.MapDelete(ProductByIdRelativeRoute, async (
+            int id,
+            HttpRequest httpRequest,
+            KemraDbContext db,
+            CancellationToken cancellationToken) =>
+        {
+            var ifMatch = ValidateIfMatchSyntax(httpRequest);
+            if (ifMatch != IfMatchResult.Match)
+            {
+                return IfMatchFailure(ifMatch);
+            }
+
+            await using var transaction = await db.Database.BeginTransactionAsync(
+                IsolationLevel.Serializable,
+                cancellationToken);
+
+            var product = await db.Products.FindAsync(new object[] { id }, cancellationToken);
+            if (product is null)
+            {
+                return ProductNotFound();
+            }
+
+            if (CheckIfMatch(httpRequest, product.RowVersion) != IfMatchResult.Match)
+            {
+                return IfMatchFailure(CheckIfMatch(httpRequest, product.RowVersion));
+            }
+
+            // Any order item, in any order state and regardless of order age, is historical.
+            // OrderItem.Product is Restrict; OrderItem.Variant is also Restrict and uses
+            // (ProductId, VariantId) against Variant.(ProductId, Id).
+            var hasOrders = await db.OrderItems.AnyAsync(item => item.ProductId == id, cancellationToken);
+            var hasOrderItemVariants = await db.OrderItems.AnyAsync(
+                item => item.Variant != null && item.Variant.ProductId == id,
+                cancellationToken);
+            if (hasOrders || hasOrderItemVariants)
+            {
+                return ProductDeleteConflict();
+            }
+
+            // Every inventory row is retained, including zero-quantity and variant-level stock.
+            // Inventory.Product is Restrict; Inventory.Variant is Restrict on the same product.
+            var hasInventory = await db.Inventories.AnyAsync(stock => stock.ProductId == id, cancellationToken);
+            var hasInventoryVariants = await db.Inventories.AnyAsync(
+                stock => stock.Variant != null && stock.Variant.ProductId == id,
+                cancellationToken);
+            if (hasInventory || hasInventoryVariants)
+            {
+                return ProductDeleteConflict();
+            }
+
+            // InventoryMovement has no direct ProductId; it is blocked through retained Inventory.
+            // Its Inventory FK is Restrict, so no movement history can be removed with a product.
+            var hasMovements = await db.InventoryMovements.AnyAsync(
+                movement => db.Inventories.Any(stock =>
+                    stock.Id == movement.InventoryId && stock.ProductId == id),
+                cancellationToken);
+            if (hasMovements)
+            {
+                return ProductDeleteConflict();
+            }
+
+            // Only rows owned by this product are eligible for cleanup. Shared Collection,
+            // Category, Audience, MediaAsset, Order*, Inventory* and ApplicationUser are never removed.
+            var productCollections = await db.ProductCollections
+                .Where(link => link.ProductId == id)
+                .ToListAsync(cancellationToken);
+            var optionGroups = await db.ProductOptionGroups
+                .Where(group => group.ProductId == id)
+                .ToListAsync(cancellationToken);
+            var optionValues = await db.ProductOptionValues
+                .Where(value => value.ProductId == id)
+                .ToListAsync(cancellationToken);
+            var variants = await db.Variants
+                .Where(variant => variant.ProductId == id)
+                .ToListAsync(cancellationToken);
+            var variantOptionValues = await db.VariantOptionValues
+                .Where(selection => selection.ProductId == id)
+                .ToListAsync(cancellationToken);
+            var images = await db.ProductImages
+                .Where(image => image.ProductId == id)
+                .ToListAsync(cancellationToken);
+
+            // Load every safe-owned row before any mutation. No SaveChanges occurs before this point.
+            db.VariantOptionValues.RemoveRange(variantOptionValues);
+            db.ProductOptionValues.RemoveRange(optionValues);
+            db.Variants.RemoveRange(variants);
+            db.ProductOptionGroups.RemoveRange(optionGroups);
+            db.ProductImages.RemoveRange(images);
+            db.ProductCollections.RemoveRange(productCollections);
+            db.Products.Remove(product);
+
+            try
+            {
+                // One SaveChanges + Commit makes owned cleanup and product removal atomic.
+                // SaveChanges retains the original Product.RowVersion concurrency predicate.
+                await db.SaveChangesAsync(cancellationToken);
+                await transaction.CommitAsync(cancellationToken);
+            }
+            catch (DbUpdateConcurrencyException)
+            {
+                return ProductConcurrencyConflict();
+            }
+            catch (DbUpdateException exception) when (IsForeignKeyViolation(exception))
+            {
+                return ProductDeleteConflict();
+            }
+            catch (DbUpdateException)
+            {
+                return ProductDeleteUnavailable();
+            }
+
+            return Results.NoContent();
+        })
+        .WithName("DeleteAdminCatalogProduct")
+        .WithTags("AdminCatalog")
+        .WithSummary("Deletes a product and safe-owned links atomically; order, inventory and shared records are retained.")
+        .Produces(StatusCodes.Status204NoContent)
+        .ProducesProblem(StatusCodes.Status400BadRequest)
+        .ProducesProblem(StatusCodes.Status401Unauthorized)
+        .ProducesProblem(StatusCodes.Status403Forbidden)
+        .ProducesProblem(StatusCodes.Status404NotFound)
+        .ProducesProblem(StatusCodes.Status409Conflict)
+        .ProducesProblem(StatusCodes.Status412PreconditionFailed)
+        .ProducesProblem(StatusCodes.Status428PreconditionRequired)
         .ProducesProblem(StatusCodes.Status503ServiceUnavailable);
 
         return endpoints;
@@ -723,4 +1077,388 @@ public static class AdminCatalogEndpoints
                 collection.NavigationEnabled,
                 collection.HomeEnabled,
                 collection.Position));
+
+    /// <summary>
+    /// Pure validation and normalisation for product POST. No database access, no EF entity and
+    /// no import identity. PublicationStatus defaults to draft and only the three canonical
+    /// backend values are accepted; unlisted is rejected.
+    /// </summary>
+    public static bool TryValidateProductCreate(
+        AdminCreateProductRequest? request,
+        out AdminProductCreateValues? values,
+        out Dictionary<string, string[]> errors)
+    {
+        values = null;
+        errors = NewErrors();
+
+        if (request is null)
+        {
+            errors["request"] = ["A product payload is required."];
+            return false;
+        }
+
+        var title = request.Title?.Trim() ?? string.Empty;
+        if (title.Length == 0)
+        {
+            errors["title"] = ["Title is required."];
+        }
+        else if (title.Length > ProductTitleMaxLength)
+        {
+            errors["title"] = [$"Title must be at most {ProductTitleMaxLength} characters."];
+        }
+
+        if (request.CategoryId <= 0)
+        {
+            errors["categoryId"] = ["CategoryId is required."];
+        }
+
+        var audienceId = request.AudienceId ?? AudienceIds.NotSpecified;
+        if (audienceId <= 0)
+        {
+            errors["audienceId"] = ["AudienceId must be positive."];
+        }
+
+        if (request.Price < 0)
+        {
+            errors["price"] = ["Price must not be negative."];
+        }
+
+        if (request.CompareAtPrice is < 0)
+        {
+            errors["compareAtPrice"] = ["CompareAtPrice must not be negative."];
+        }
+
+        if (request.CostPerItem is < 0)
+        {
+            errors["costPerItem"] = ["CostPerItem must not be negative."];
+        }
+
+        var brand = TrimToNull(request.Brand);
+        if (brand?.Length > ProductBrandMaxLength)
+        {
+            errors["brand"] = [$"Brand must be at most {ProductBrandMaxLength} characters."];
+        }
+
+        var description = TrimToNull(request.Description);
+        if (description?.Length > ProductDescriptionMaxLength)
+        {
+            errors["description"] = [$"Description must be at most {ProductDescriptionMaxLength} characters."];
+        }
+
+        var seoTitle = TrimToNull(request.SeoTitle);
+        if (seoTitle?.Length > ProductSeoTitleMaxLength)
+        {
+            errors["seoTitle"] = [$"SeoTitle must be at most {ProductSeoTitleMaxLength} characters."];
+        }
+
+        var seoDescription = TrimToNull(request.SeoDescription);
+        if (seoDescription?.Length > ProductSeoDescriptionMaxLength)
+        {
+            errors["seoDescription"] = [$"SeoDescription must be at most {ProductSeoDescriptionMaxLength} characters."];
+        }
+
+        var seoHandle = TrimToNull(request.SeoHandle)?.ToLowerInvariant();
+        if (seoHandle?.Length > ProductSeoHandleMaxLength)
+        {
+            errors["seoHandle"] = [$"SeoHandle must be at most {ProductSeoHandleMaxLength} characters."];
+        }
+        else if (seoHandle is not null && !SlugPattern.IsMatch(seoHandle))
+        {
+            errors["seoHandle"] = ["SeoHandle must use lowercase letters, digits and single hyphens between them."];
+        }
+
+        var publicationStatus = TrimToNull(request.PublicationStatus)?.ToLowerInvariant() ?? "draft";
+        if (!AllowedPublicationStatuses.Contains(publicationStatus, StringComparer.Ordinal))
+        {
+            errors["publicationStatus"] =
+                [$"PublicationStatus must be one of: {string.Join(", ", AllowedPublicationStatuses)}."];
+        }
+
+        var tags = TrimToNull(request.Tags);
+        if (tags?.Length > ProductTagsMaxLength)
+        {
+            errors["tags"] = [$"Tags must be at most {ProductTagsMaxLength} characters."];
+        }
+
+        if (errors.Count > 0)
+        {
+            return false;
+        }
+
+        values = new AdminProductCreateValues(
+            title,
+            request.CategoryId,
+            audienceId,
+            request.Price,
+            request.CompareAtPrice,
+            request.CostPerItem,
+            brand,
+            description,
+            seoTitle,
+            seoDescription,
+            seoHandle,
+            publicationStatus,
+            tags);
+        return true;
+    }
+
+    /// <summary>P2 full replacement uses the same pure P1 normalization and validation rules.</summary>
+    public static bool TryValidateProductUpdate(
+        AdminUpdateProductRequest? request,
+        out AdminProductCreateValues? values,
+        out Dictionary<string, string[]> errors)
+    {
+        values = null;
+        errors = NewErrors();
+
+        if (request is null)
+        {
+            errors["request"] = ["A product payload is required."];
+            return false;
+        }
+
+        return TryValidateProductCreate(
+            new AdminCreateProductRequest(
+                request.Title,
+                request.CategoryId,
+                request.AudienceId,
+                request.Price,
+                request.CompareAtPrice,
+                request.CostPerItem,
+                request.Brand,
+                request.Description,
+                request.SeoTitle,
+                request.SeoDescription,
+                request.SeoHandle,
+                request.PublicationStatus,
+                request.Tags),
+            out values,
+            out errors);
+    }
+
+    private static string? TrimToNull(string? value)
+    {
+        var trimmed = value?.Trim();
+        return string.IsNullOrEmpty(trimmed) ? null : trimmed;
+    }
+
+    private static AdminProductListItemDto ToProductListItem(Product product) =>
+        new(
+            product.Id,
+            product.Title,
+            product.Brand,
+            product.CategoryId,
+            product.AudienceId,
+            product.Price,
+            product.CompareAtPrice,
+            product.CostPerItem,
+            product.PublicationStatus,
+            product.SeoHandle);
+
+    private static AdminProductDetailDto ToProductDetail(Product product) =>
+        new(
+            product.Id,
+            product.Title,
+            product.CategoryId,
+            product.AudienceId,
+            product.Price,
+            product.CompareAtPrice,
+            product.CostPerItem,
+            product.Brand,
+            product.Description,
+            product.SeoTitle,
+            product.SeoDescription,
+            product.SeoHandle,
+            product.PublicationStatus,
+            product.Tags);
+
+    /// <summary>
+    /// Stable admin projection: all products by Id, including drafts and archived ones.
+    /// Exposed so tests can inspect the query shape without opening a connection.
+    /// </summary>
+    public static IQueryable<AdminProductListItemDto> ProjectAdminProducts(IQueryable<Product> products) =>
+        products
+            .OrderBy(product => product.Id)
+            .Select(product => new AdminProductListItemDto(
+                product.Id,
+                product.Title,
+                product.Brand,
+                product.CategoryId,
+                product.AudienceId,
+                product.Price,
+                product.CompareAtPrice,
+                product.CostPerItem,
+                product.PublicationStatus,
+                product.SeoHandle));
+
+    private static IResult ProductReferenceInvalid(string field, string message) =>
+        Results.ValidationProblem(
+            new Dictionary<string, string[]>(StringComparer.OrdinalIgnoreCase)
+            {
+                [field] = [message]
+            });
+
+    private static IResult ProductSeoHandleConflict() =>
+        Results.Problem(
+            statusCode: StatusCodes.Status409Conflict,
+            title: "Product SEO handle already exists.",
+            detail: "Another product already uses this SEO handle.");
+
+    private static IResult ProductSaveUnavailable() =>
+        Results.Problem(
+            statusCode: StatusCodes.Status503ServiceUnavailable,
+            title: "Product could not be saved.",
+            detail: "The product store is unavailable.");
+
+    public enum IfMatchResult
+    {
+        Missing,
+        Invalid,
+        Mismatch,
+        Match
+    }
+
+    /// <summary>Checks If-Match syntax and rejects wildcard before any database access.</summary>
+    public static IfMatchResult ValidateIfMatchSyntax(HttpRequest request)
+    {
+        if (!request.Headers.TryGetValue(HeaderNames.IfMatch, out var headerValues) ||
+            headerValues.Count == 0 ||
+            headerValues.All(value => string.IsNullOrWhiteSpace(value)))
+        {
+            return IfMatchResult.Missing;
+        }
+
+        var raw = headerValues.ToString().Trim();
+        if (raw.Length == 0 || raw.Contains("*", StringComparison.Ordinal))
+        {
+            return IfMatchResult.Invalid;
+        }
+
+        try
+        {
+            var tags = EntityTagHeaderValue.ParseList(new List<string> { raw });
+            if (tags.Count == 0 || tags.Any(tag => string.Equals(tag.Tag.ToString(), "*", StringComparison.Ordinal)))
+            {
+                return IfMatchResult.Invalid;
+            }
+
+            // Wildcard is rejected above. Weak tags cannot satisfy strong If-Match matching.
+            return tags.Any(tag => !tag.IsWeak) ? IfMatchResult.Match : IfMatchResult.Invalid;
+        }
+        catch (FormatException)
+        {
+            return IfMatchResult.Invalid;
+        }
+    }
+
+    /// <summary>Checks syntax and strong match against the currently tracked SQL Server rowversion.</summary>
+    public static IfMatchResult CheckIfMatch(HttpRequest request, byte[]? rowVersion)
+    {
+        var syntax = ValidateIfMatchSyntax(request);
+        if (syntax != IfMatchResult.Match)
+        {
+            return syntax;
+        }
+
+        if (rowVersion is null || rowVersion.Length == 0)
+        {
+            return IfMatchResult.Mismatch;
+        }
+
+        var currentTag = FormatProductTag(rowVersion);
+        var raw = request.Headers.IfMatch.ToString();
+        try
+        {
+            return EntityTagHeaderValue.ParseList(new List<string> { raw }).Any(tag =>
+                !tag.IsWeak && string.Equals(tag.Tag.ToString(), currentTag, StringComparison.Ordinal))
+                ? IfMatchResult.Match
+                : IfMatchResult.Mismatch;
+        }
+        catch (FormatException)
+        {
+            return IfMatchResult.Invalid;
+        }
+    }
+
+    /// <summary>Strong quoted base64 ETag for one SQL Server rowversion.</summary>
+    public static string FormatProductTag(byte[] rowVersion) =>
+        "\"" + Convert.ToBase64String(rowVersion) + "\"";
+
+    private static void SetProductTag(HttpResponse response, byte[]? rowVersion)
+    {
+        if (rowVersion is { Length: > 0 })
+        {
+            response.Headers.ETag = FormatProductTag(rowVersion);
+        }
+    }
+
+    private static IResult IfMatchFailure(IfMatchResult result) =>
+        result switch
+        {
+            IfMatchResult.Missing => Results.Problem(
+                statusCode: StatusCodes.Status428PreconditionRequired,
+                title: "If-Match is required.",
+                detail: "Send the current strong ETag in If-Match."),
+            IfMatchResult.Invalid => Results.Problem(
+                statusCode: StatusCodes.Status400BadRequest,
+                title: "Invalid If-Match.",
+                detail: "If-Match must contain a current strong ETag; wildcard and weak tags are not accepted."),
+            IfMatchResult.Mismatch => ProductConcurrencyConflict(),
+            _ => Results.Problem(statusCode: StatusCodes.Status500InternalServerError)
+        };
+
+    private static IResult ProductNotFound() =>
+        Results.Problem(statusCode: StatusCodes.Status404NotFound, title: "Product not found.");
+
+    private static IResult ProductConcurrencyConflict() =>
+        Results.Problem(
+            statusCode: StatusCodes.Status412PreconditionFailed,
+            title: "Product version conflict.",
+            detail: "The product has changed. Reload its current ETag and retry.");
+
+    private static IResult ProductUpdateUnavailable() =>
+        Results.Problem(
+            statusCode: StatusCodes.Status503ServiceUnavailable,
+            title: "Product could not be updated.",
+            detail: "The product store is unavailable.");
+
+    private static IResult ProductDeleteConflict() =>
+        Results.Problem(
+            statusCode: StatusCodes.Status409Conflict,
+            title: "Product has references.",
+            detail: "Remove no records automatically; the product cannot be deleted while referenced.");
+
+    private static IResult ProductDeleteUnavailable() =>
+        Results.Problem(
+            statusCode: StatusCodes.Status503ServiceUnavailable,
+            title: "Product could not be deleted.",
+            detail: "The product store is unavailable.");
+
+    /// <summary>Maps a SQL Server foreign-key violation without exposing SQL details.</summary>
+    private static bool IsForeignKeyViolation(DbUpdateException exception)
+    {
+        for (Exception? current = exception; current is not null; current = current.InnerException)
+        {
+            if (current is SqlException sql && sql.Number == 547)
+            {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    /// <summary>Maps any unique-index violation to 409 without exposing SQL details.</summary>
+    private static bool IsUniqueIndexViolation(DbUpdateException exception)
+    {
+        for (Exception? current = exception; current is not null; current = current.InnerException)
+        {
+            if (current is SqlException sql && sql.Number is 2601 or 2627)
+            {
+                return true;
+            }
+        }
+
+        return false;
+    }
 }
