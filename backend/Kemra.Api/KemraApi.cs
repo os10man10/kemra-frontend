@@ -31,8 +31,12 @@ public static class KemraApi
         var builder = WebApplication.CreateBuilder(args);
 
         // OpenAPI document for this ASP.NET Core 10 Web API template.
-        builder.Services.AddOpenApi();
+        builder.Services.AddOpenApi(options => options.AddSchemaTransformer<OptionalOpenApiSchemaTransformer>());
         builder.Services.AddProblemDetails();
+
+        // Presence-aware JSON Merge Patch: Optional<T> distinguishes absent vs explicit null vs value.
+        builder.Services.ConfigureHttpJsonOptions(options =>
+            options.SerializerOptions.Converters.Add(new OptionalJsonConverterFactory()));
 
         // The SPA fetches a request token and sends it back in this header. The cookie is
         // HttpOnly because the token is delivered in the response body, not read by scripts.

@@ -15,6 +15,7 @@ var failures = new List<string>();
 
 // Optional individual suite selection. Validate before starting any app or accessing a database.
 const string P2SqlSuite = "admin-product-p2-sql";
+const string P2UnitSuite = "admin-product-p2-unit";
 string? selectedSuite = null;
 for (var index = 0; index < args.Length; index++)
 {
@@ -25,7 +26,7 @@ for (var index = 0; index < args.Length; index++)
             || string.IsNullOrWhiteSpace(args[index + 1])
             || args[index + 1].StartsWith("--", StringComparison.Ordinal))
         {
-            Console.Error.WriteLine("--suite requires a suite name. Supported suite: admin-product-p2-sql.");
+            Console.Error.WriteLine("--suite requires a suite name. Supported suites: admin-product-p2-sql, admin-product-p2-unit.");
             return 1;
         }
 
@@ -49,9 +50,11 @@ for (var index = 0; index < args.Length; index++)
     }
 }
 
-if (selectedSuite is not null && !string.Equals(selectedSuite, P2SqlSuite, StringComparison.Ordinal))
+if (selectedSuite is not null
+    && !string.Equals(selectedSuite, P2SqlSuite, StringComparison.Ordinal)
+    && !string.Equals(selectedSuite, P2UnitSuite, StringComparison.Ordinal))
 {
-    Console.Error.WriteLine("Unknown test suite. Supported suite: admin-product-p2-sql.");
+    Console.Error.WriteLine("Unknown test suite. Supported suites: admin-product-p2-sql, admin-product-p2-unit.");
     return 1;
 }
 
@@ -195,6 +198,14 @@ int Complete()
 
     Console.WriteLine("All smoke tests passed.");
     return 0;
+}
+
+if (string.Equals(selectedSuite, P2UnitSuite, StringComparison.Ordinal))
+{
+    // Non-SQL P2-only mode: no SQL integration suite is invoked; no database connection.
+    await AdminProductP2EndpointChecks.RunAsync(CheckAsync, (environment, runChecks, configure, extraArgs) =>
+        WithAppAsync(environment, runChecks, configure, extraArgs));
+    return Complete();
 }
 
 if (string.Equals(selectedSuite, P2SqlSuite, StringComparison.Ordinal))

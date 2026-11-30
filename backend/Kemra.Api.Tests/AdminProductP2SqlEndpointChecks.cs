@@ -1,6 +1,7 @@
 using System.Net;
 using System.Net.Http.Json;
 using System.Runtime.ExceptionServices;
+using System.Text;
 using System.Text.Json;
 using Kemra.Api;
 using Kemra.Api.Data;
@@ -615,6 +616,515 @@ public static class AdminProductP2SqlEndpointChecks
                 PreserveTestAndCleanupExceptions("PUT existing product", testException, cleanupException);
                 return testPassed;
             });
+
+            // PATCH JSON Merge Patch on SQL Server: omitted preserved, only requested change persisted,
+            // If-Match + CSRF + Owner, new strong ETag + no-store, protected cleanup. Not executed here.
+            await checkAsync("SQL Server PATCH admin product persists only requested change and returns updated ETag and cleans up", async () =>
+            {
+                var marker = Guid.NewGuid().ToString("N");
+                int? productId = null;
+                int? categoryId = null;
+                var testPassed = false;
+                Exception? testException = null;
+                Exception? cleanupException = null;
+
+                try
+                {
+                    int originalAudienceId;
+
+                    using (var scope = app.Services.CreateScope())
+                    {
+                        var db = scope.ServiceProvider.GetRequiredService<KemraDbContext>();
+                        var category = new Category { Slug = "p2-" + marker, Name = "P2", Position = 0 };
+                        db.Categories.Add(category);
+                        await db.SaveChangesAsync();
+                        categoryId = category.Id;
+
+                        var product = new Product
+                        {
+                            CategoryId = category.Id,
+                            AudienceId = AudienceIds.NotSpecified,
+                            Title = "P2 " + marker,
+                            Price = 10.00m,
+                            CompareAtPrice = 11.00m,
+                            CostPerItem = 5.00m,
+                            Brand = "Original brand",
+                            Description = "Original description",
+                            SeoTitle = "Original SEO title",
+                            SeoDescription = "Original SEO description",
+                            SeoHandle = "p2-" + marker,
+                            PublicationStatus = "draft",
+                            Tags = "original"
+                        };
+                        db.Products.Add(product);
+                        await db.SaveChangesAsync();
+
+                        productId = product.Id;
+                        originalAudienceId = product.AudienceId;
+                    }
+
+                    // Obtain current strong ETag through a real GET request.
+                    string currentETag;
+                    using (var getRequest = new HttpRequestMessage(
+                               HttpMethod.Get,
+                               AdminCatalogEndpoints.ProductsRoute + "/" + productId.Value))
+                    {
+                        getRequest.Headers.Add(TestAuthHandler.RoleHeader, AdminRoles.Owner);
+                        using var getResponse = await csrfClient.SendAsync(getRequest);
+                        if (getResponse.StatusCode != HttpStatusCode.OK)
+                        {
+                            throw new InvalidOperationException("Real GET before PATCH did not return HTTP 200.");
+                        }
+
+                        currentETag = getResponse.Headers.ETag?.Tag.ToString()
+                            ?? throw new InvalidOperationException("Real GET before PATCH did not return a strong ETag.");
+                    }
+
+                    using var patchRequest = new HttpRequestMessage(
+                        HttpMethod.Patch,
+                        AdminCatalogEndpoints.ProductsRoute + "/" + productId.Value)
+                    {
+                        Content = JsonContent.Create(new { price = 19.99m }) // only Price patched; all else omitted
+                    };
+                    patchRequest.Headers.Add(TestAuthHandler.RoleHeader, AdminRoles.Owner);
+                    patchRequest.Headers.Add(AuthEndpoints.CsrfHeaderName, csrfToken);
+                    patchRequest.Headers.TryAddWithoutValidation("If-Match", currentETag);
+
+                    using var patchResponse = await csrfClient.SendAsync(patchRequest);
+                    testPassed = patchResponse.StatusCode == HttpStatusCode.OK;
+
+                    if (testPassed)
+                    {
+                        var detail = await patchResponse.Content.ReadFromJsonAsync<AdminProductDetailDto>();
+                        Product updated;
+                        using (var verifyScope = app.Services.CreateScope())
+                        {
+                            var verify = verifyScope.ServiceProvider.GetRequiredService<KemraDbContext>();
+                            updated = await verify.Products
+                                .AsNoTracking()
+                                .SingleAsync(item => item.Id == productId.Value);
+                        }
+
+                        var strongETag = AdminCatalogEndpoints.FormatProductTag(updated.RowVersion!);
+                        testPassed = detail is not null
+                            && ProductDetailMatches(detail, updated)
+                            && updated.Price == 19.99m
+                            && updated.Title == "P2 " + marker // omitted preserved
+                            && updated.Brand == "Original brand"
+                            && updated.Description == "Original description"
+                            && updated.CompareAtPrice == 11.00m
+                            && updated.CostPerItem == 5.00m
+                            && updated.SeoHandle == "p2-" + marker
+                            && updated.PublicationStatus == "draft"
+                            && updated.Tags == "original"
+                            && updated.AudienceId == originalAudienceId
+                            && patchResponse.Headers.ETag is not null
+                            && string.Equals(patchResponse.Headers.ETag.Tag.ToString(), strongETag, StringComparison.Ordinal)
+                            && patchResponse.Headers.CacheControl?.NoStore == true;
+                    }
+                }
+                catch (Exception exception)
+                {
+                    testException = exception;
+                }
+                finally
+                {
+                    try
+                    {
+                        await CleanupTestDataAsync(
+                            app.Services,
+                            marker,
+                            productId,
+                            collectionId: null,
+                            categoryId,
+                            mediaAssetId: null);
+                    }
+                    catch (Exception exception)
+                    {
+                        cleanupException = exception;
+                    }
+                }
+
+                PreserveTestAndCleanupExceptions("PATCH existing product", testException, cleanupException);
+                return testPassed;
+            });
+
+            // PATCH explicit null on clearable fields: Description and Brand become SQL NULL,
+            // omitted fields remain persisted, and the response ETag reflects the new RowVersion.
+            await checkAsync("SQL Server PATCH clears nullable fields with explicit null and returns updated ETag and cleans up", async () =>
+            {
+                var marker = Guid.NewGuid().ToString("N");
+                int? productId = null;
+                int? categoryId = null;
+                var testPassed = false;
+                Exception? testException = null;
+                Exception? cleanupException = null;
+
+                try
+                {
+                    using (var scope = app.Services.CreateScope())
+                    {
+                        var db = scope.ServiceProvider.GetRequiredService<KemraDbContext>();
+                        var category = new Category { Slug = "p2-" + marker, Name = "P2", Position = 0 };
+                        db.Categories.Add(category);
+                        await db.SaveChangesAsync();
+                        categoryId = category.Id;
+
+                        var product = new Product
+                        {
+                            CategoryId = category.Id,
+                            AudienceId = AudienceIds.NotSpecified,
+                            Title = "P2 " + marker,
+                            Price = 10.00m,
+                            CompareAtPrice = 11.00m,
+                            CostPerItem = 5.00m,
+                            Brand = "Original brand",
+                            Description = "Original description",
+                            SeoTitle = "Original SEO title",
+                            SeoDescription = "Original SEO description",
+                            SeoHandle = "p2-" + marker,
+                            PublicationStatus = "draft",
+                            Tags = "original"
+                        };
+                        db.Products.Add(product);
+                        await db.SaveChangesAsync();
+                        productId = product.Id;
+                    }
+
+                    var originalProduct = await ReadDetachedProductAsync(app.Services, productId.Value);
+                    var original = ProductSnapshot.From(originalProduct);
+
+                    string currentETag;
+                    using (var getRequest = new HttpRequestMessage(
+                               HttpMethod.Get,
+                               AdminCatalogEndpoints.ProductsRoute + "/" + productId.Value))
+                    {
+                        getRequest.Headers.Add(TestAuthHandler.RoleHeader, AdminRoles.Owner);
+                        using var getResponse = await csrfClient.SendAsync(getRequest);
+                        if (getResponse.StatusCode != HttpStatusCode.OK)
+                        {
+                            throw new InvalidOperationException("Real GET before explicit-null PATCH did not return HTTP 200.");
+                        }
+
+                        currentETag = getResponse.Headers.ETag?.Tag.ToString()
+                            ?? throw new InvalidOperationException("Real GET before explicit-null PATCH did not return a strong ETag.");
+                    }
+
+                    using var patchRequest = new HttpRequestMessage(
+                        HttpMethod.Patch,
+                        AdminCatalogEndpoints.ProductsRoute + "/" + productId.Value)
+                    {
+                        Content = new StringContent("{\"description\":null,\"brand\":null}", Encoding.UTF8, "application/json")
+                    };
+                    patchRequest.Headers.Add(TestAuthHandler.RoleHeader, AdminRoles.Owner);
+                    patchRequest.Headers.Add(AuthEndpoints.CsrfHeaderName, csrfToken);
+                    patchRequest.Headers.TryAddWithoutValidation("If-Match", currentETag);
+
+                    using var patchResponse = await csrfClient.SendAsync(patchRequest);
+                    testPassed = patchResponse.StatusCode == HttpStatusCode.OK;
+
+                    if (testPassed)
+                    {
+                        var detail = await patchResponse.Content.ReadFromJsonAsync<AdminProductDetailDto>();
+                        var updatedProduct = await ReadDetachedProductAsync(app.Services, productId.Value);
+                        var updated = ProductSnapshot.From(updatedProduct);
+                        var strongETag = AdminCatalogEndpoints.FormatProductTag(updatedProduct.RowVersion!);
+
+                        testPassed = detail is not null
+                            && ProductDetailMatches(detail, updatedProduct)
+                            && updatedProduct.Brand is null
+                            && updatedProduct.Description is null
+                            && detail.Brand is null
+                            && detail.Description is null
+                            && OmittedFieldsEqual(original, updated)
+                            && !original.RowVersion.SequenceEqual(updated.RowVersion)
+                            && patchResponse.Headers.ETag is not null
+                            && string.Equals(patchResponse.Headers.ETag.Tag.ToString(), strongETag, StringComparison.Ordinal)
+                            && patchResponse.Headers.CacheControl?.NoStore == true;
+                    }
+                }
+                catch (Exception exception)
+                {
+                    testException = exception;
+                }
+                finally
+                {
+                    try
+                    {
+                        await CleanupTestDataAsync(
+                            app.Services,
+                            marker,
+                            productId,
+                            collectionId: null,
+                            categoryId,
+                            mediaAssetId: null);
+                    }
+                    catch (Exception exception)
+                    {
+                        cleanupException = exception;
+                    }
+                }
+
+                PreserveTestAndCleanupExceptions("PATCH explicit null clear", testException, cleanupException);
+                return testPassed;
+            });
+
+            // PATCH required-field null: validation must reject before any write or RowVersion change.
+            await checkAsync("SQL Server PATCH rejects explicit null title with HTTP 400 and leaves product unchanged and cleans up", async () =>
+            {
+                var marker = Guid.NewGuid().ToString("N");
+                int? productId = null;
+                int? categoryId = null;
+                var testPassed = false;
+                Exception? testException = null;
+                Exception? cleanupException = null;
+
+                try
+                {
+                    using (var scope = app.Services.CreateScope())
+                    {
+                        var db = scope.ServiceProvider.GetRequiredService<KemraDbContext>();
+                        var category = new Category { Slug = "p2-" + marker, Name = "P2", Position = 0 };
+                        db.Categories.Add(category);
+                        await db.SaveChangesAsync();
+                        categoryId = category.Id;
+
+                        var product = new Product
+                        {
+                            CategoryId = category.Id,
+                            AudienceId = AudienceIds.NotSpecified,
+                            Title = "P2 " + marker,
+                            Price = 10.00m,
+                            CompareAtPrice = 11.00m,
+                            CostPerItem = 5.00m,
+                            Brand = "Original brand",
+                            Description = "Original description",
+                            SeoTitle = "Original SEO title",
+                            SeoDescription = "Original SEO description",
+                            SeoHandle = "p2-" + marker,
+                            PublicationStatus = "draft",
+                            Tags = "original"
+                        };
+                        db.Products.Add(product);
+                        await db.SaveChangesAsync();
+                        productId = product.Id;
+                    }
+
+                    var originalProduct = await ReadDetachedProductAsync(app.Services, productId.Value);
+                    var original = ProductSnapshot.From(originalProduct);
+
+                    string currentETag;
+                    using (var getRequest = new HttpRequestMessage(
+                               HttpMethod.Get,
+                               AdminCatalogEndpoints.ProductsRoute + "/" + productId.Value))
+                    {
+                        getRequest.Headers.Add(TestAuthHandler.RoleHeader, AdminRoles.Owner);
+                        using var getResponse = await csrfClient.SendAsync(getRequest);
+                        if (getResponse.StatusCode != HttpStatusCode.OK)
+                        {
+                            throw new InvalidOperationException("Real GET before required-null PATCH did not return HTTP 200.");
+                        }
+
+                        currentETag = getResponse.Headers.ETag?.Tag.ToString()
+                            ?? throw new InvalidOperationException("Real GET before required-null PATCH did not return a strong ETag.");
+                    }
+
+                    using var patchRequest = new HttpRequestMessage(
+                        HttpMethod.Patch,
+                        AdminCatalogEndpoints.ProductsRoute + "/" + productId.Value)
+                    {
+                        Content = new StringContent("{\"title\":null}", Encoding.UTF8, "application/json")
+                    };
+                    patchRequest.Headers.Add(TestAuthHandler.RoleHeader, AdminRoles.Owner);
+                    patchRequest.Headers.Add(AuthEndpoints.CsrfHeaderName, csrfToken);
+                    patchRequest.Headers.TryAddWithoutValidation("If-Match", currentETag);
+
+                    using var patchResponse = await csrfClient.SendAsync(patchRequest);
+                    testPassed = patchResponse.StatusCode == HttpStatusCode.BadRequest;
+
+                    if (testPassed)
+                    {
+                        var persistedProduct = await ReadDetachedProductAsync(app.Services, productId.Value);
+                        var persisted = ProductSnapshot.From(persistedProduct);
+                        var persistedETag = AdminCatalogEndpoints.FormatProductTag(persistedProduct.RowVersion!);
+
+                        testPassed = ProductSnapshotEquals(original, persisted)
+                            && string.Equals(currentETag, persistedETag, StringComparison.Ordinal);
+                    }
+                }
+                catch (Exception exception)
+                {
+                    testException = exception;
+                }
+                finally
+                {
+                    try
+                    {
+                        await CleanupTestDataAsync(
+                            app.Services,
+                            marker,
+                            productId,
+                            collectionId: null,
+                            categoryId,
+                            mediaAssetId: null);
+                    }
+                    catch (Exception exception)
+                    {
+                        cleanupException = exception;
+                    }
+                }
+
+                PreserveTestAndCleanupExceptions("PATCH required null rejection", testException, cleanupException);
+                return testPassed;
+            });
+
+            // PATCH stale If-Match: an accepted update advances RowVersion, then the old ETag
+            // must be rejected without persisting a second change.
+            await checkAsync("SQL Server PATCH rejects stale If-Match with HTTP 412 and leaves advanced product unchanged and cleans up", async () =>
+            {
+                var marker = Guid.NewGuid().ToString("N");
+                int? productId = null;
+                int? categoryId = null;
+                var testPassed = false;
+                Exception? testException = null;
+                Exception? cleanupException = null;
+
+                try
+                {
+                    using (var scope = app.Services.CreateScope())
+                    {
+                        var db = scope.ServiceProvider.GetRequiredService<KemraDbContext>();
+                        var category = new Category { Slug = "p2-" + marker, Name = "P2", Position = 0 };
+                        db.Categories.Add(category);
+                        await db.SaveChangesAsync();
+                        categoryId = category.Id;
+
+                        var product = new Product
+                        {
+                            CategoryId = category.Id,
+                            AudienceId = AudienceIds.NotSpecified,
+                            Title = "P2 " + marker,
+                            Price = 10.00m,
+                            CompareAtPrice = 11.00m,
+                            CostPerItem = 5.00m,
+                            Brand = "Original brand",
+                            Description = "Original description",
+                            SeoTitle = "Original SEO title",
+                            SeoDescription = "Original SEO description",
+                            SeoHandle = "p2-" + marker,
+                            PublicationStatus = "draft",
+                            Tags = "original"
+                        };
+                        db.Products.Add(product);
+                        await db.SaveChangesAsync();
+                        productId = product.Id;
+                    }
+
+                    var originalProduct = await ReadDetachedProductAsync(app.Services, productId.Value);
+                    var original = ProductSnapshot.From(originalProduct);
+
+                    string currentETag;
+                    using (var getRequest = new HttpRequestMessage(
+                               HttpMethod.Get,
+                               AdminCatalogEndpoints.ProductsRoute + "/" + productId.Value))
+                    {
+                        getRequest.Headers.Add(TestAuthHandler.RoleHeader, AdminRoles.Owner);
+                        using var getResponse = await csrfClient.SendAsync(getRequest);
+                        if (getResponse.StatusCode != HttpStatusCode.OK)
+                        {
+                            throw new InvalidOperationException("Real GET before stale If-Match PATCH did not return HTTP 200.");
+                        }
+
+                        currentETag = getResponse.Headers.ETag?.Tag.ToString()
+                            ?? throw new InvalidOperationException("Real GET before stale If-Match PATCH did not return a strong ETag.");
+                    }
+
+                    ProductSnapshot? afterFirstUpdate = null;
+                    string? afterFirstETag = null;
+
+                    using (var firstRequest = new HttpRequestMessage(
+                               HttpMethod.Patch,
+                               AdminCatalogEndpoints.ProductsRoute + "/" + productId.Value)
+                           {
+                               Content = JsonContent.Create(new { price = 21.00m })
+                           })
+                    {
+                        firstRequest.Headers.Add(TestAuthHandler.RoleHeader, AdminRoles.Owner);
+                        firstRequest.Headers.Add(AuthEndpoints.CsrfHeaderName, csrfToken);
+                        firstRequest.Headers.TryAddWithoutValidation("If-Match", currentETag);
+
+                        using var firstResponse = await csrfClient.SendAsync(firstRequest);
+                        if (firstResponse.StatusCode == HttpStatusCode.OK)
+                        {
+                            var firstProduct = await ReadDetachedProductAsync(app.Services, productId.Value);
+                            afterFirstUpdate = ProductSnapshot.From(firstProduct);
+                            afterFirstETag = AdminCatalogEndpoints.FormatProductTag(firstProduct.RowVersion!);
+
+                            testPassed = afterFirstUpdate.Price == 21.00m
+                                && FieldsOtherThanPriceEqual(original, afterFirstUpdate)
+                                && !original.RowVersion.SequenceEqual(afterFirstUpdate.RowVersion)
+                                && !string.Equals(currentETag, afterFirstETag, StringComparison.Ordinal)
+                                && firstResponse.Headers.ETag is not null
+                                && string.Equals(firstResponse.Headers.ETag.Tag.ToString(), afterFirstETag, StringComparison.Ordinal);
+                        }
+                    }
+
+                    if (testPassed && afterFirstUpdate is not null && afterFirstETag is not null)
+                    {
+                        using var staleRequest = new HttpRequestMessage(
+                            HttpMethod.Patch,
+                            AdminCatalogEndpoints.ProductsRoute + "/" + productId.Value)
+                        {
+                            Content = JsonContent.Create(new { price = 99.00m })
+                        };
+                        staleRequest.Headers.Add(TestAuthHandler.RoleHeader, AdminRoles.Owner);
+                        staleRequest.Headers.Add(AuthEndpoints.CsrfHeaderName, csrfToken);
+                        staleRequest.Headers.TryAddWithoutValidation("If-Match", currentETag);
+
+                        using var staleResponse = await csrfClient.SendAsync(staleRequest);
+                        if (staleResponse.StatusCode == HttpStatusCode.PreconditionFailed)
+                        {
+                            var rejectedProduct = await ReadDetachedProductAsync(app.Services, productId.Value);
+                            var rejected = ProductSnapshot.From(rejectedProduct);
+
+                            testPassed = ProductSnapshotEquals(afterFirstUpdate, rejected)
+                                && rejected.Price == 21.00m
+                                && string.Equals(
+                                    afterFirstETag,
+                                    AdminCatalogEndpoints.FormatProductTag(rejectedProduct.RowVersion!),
+                                    StringComparison.Ordinal);
+                        }
+                        else
+                        {
+                            testPassed = false;
+                        }
+                    }
+                }
+                catch (Exception exception)
+                {
+                    testException = exception;
+                }
+                finally
+                {
+                    try
+                    {
+                        await CleanupTestDataAsync(
+                            app.Services,
+                            marker,
+                            productId,
+                            collectionId: null,
+                            categoryId,
+                            mediaAssetId: null);
+                    }
+                    catch (Exception exception)
+                    {
+                        cleanupException = exception;
+                    }
+                }
+
+                PreserveTestAndCleanupExceptions("PATCH stale If-Match rejection", testException, cleanupException);
+                return testPassed;
+            });
         }, AdminCatalogEndpointChecks.ConfigureTestApp, appArgs);
     }
 
@@ -633,6 +1143,85 @@ public static class AdminProductP2SqlEndpointChecks
         && detail.SeoHandle == product.SeoHandle
         && detail.PublicationStatus == product.PublicationStatus
         && detail.Tags == product.Tags;
+
+    private sealed record ProductSnapshot(
+        int Id,
+        int CategoryId,
+        int AudienceId,
+        string Title,
+        decimal Price,
+        decimal? CompareAtPrice,
+        decimal? CostPerItem,
+        string? Brand,
+        string? Description,
+        string? SeoTitle,
+        string? SeoDescription,
+        string? SeoHandle,
+        string PublicationStatus,
+        string? Tags,
+        byte[] RowVersion)
+    {
+        public static ProductSnapshot From(Product product) => new(
+            product.Id,
+            product.CategoryId,
+            product.AudienceId,
+            product.Title,
+            product.Price,
+            product.CompareAtPrice,
+            product.CostPerItem,
+            product.Brand,
+            product.Description,
+            product.SeoTitle,
+            product.SeoDescription,
+            product.SeoHandle,
+            product.PublicationStatus,
+            product.Tags,
+            product.RowVersion!.ToArray());
+    }
+
+    private static async Task<Product> ReadDetachedProductAsync(IServiceProvider services, int productId)
+    {
+        using var scope = services.CreateScope();
+        var db = scope.ServiceProvider.GetRequiredService<KemraDbContext>();
+        return await db.Products
+            .AsNoTracking()
+            .SingleAsync(item => item.Id == productId);
+    }
+
+    private static bool OmittedFieldsEqual(ProductSnapshot before, ProductSnapshot after) =>
+        before.Id == after.Id
+        && before.CategoryId == after.CategoryId
+        && before.AudienceId == after.AudienceId
+        && before.Title == after.Title
+        && before.Price == after.Price
+        && before.CompareAtPrice == after.CompareAtPrice
+        && before.CostPerItem == after.CostPerItem
+        && before.SeoTitle == after.SeoTitle
+        && before.SeoDescription == after.SeoDescription
+        && before.SeoHandle == after.SeoHandle
+        && before.PublicationStatus == after.PublicationStatus
+        && before.Tags == after.Tags;
+
+    private static bool FieldsOtherThanPriceEqual(ProductSnapshot before, ProductSnapshot after) =>
+        before.Id == after.Id
+        && before.CategoryId == after.CategoryId
+        && before.AudienceId == after.AudienceId
+        && before.Title == after.Title
+        && before.CompareAtPrice == after.CompareAtPrice
+        && before.CostPerItem == after.CostPerItem
+        && before.Brand == after.Brand
+        && before.Description == after.Description
+        && before.SeoTitle == after.SeoTitle
+        && before.SeoDescription == after.SeoDescription
+        && before.SeoHandle == after.SeoHandle
+        && before.PublicationStatus == after.PublicationStatus
+        && before.Tags == after.Tags;
+
+    private static bool ProductSnapshotEquals(ProductSnapshot before, ProductSnapshot after) =>
+        OmittedFieldsEqual(before, after)
+        && before.Brand == after.Brand
+        && before.Description == after.Description
+        && before.RowVersion.SequenceEqual(after.RowVersion);
 
     private static void PreserveTestAndCleanupExceptions(
         string testName,

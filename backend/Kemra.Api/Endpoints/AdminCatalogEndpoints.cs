@@ -593,6 +593,115 @@ public static class AdminCatalogEndpoints
         .ProducesProblem(StatusCodes.Status428PreconditionRequired)
         .ProducesProblem(StatusCodes.Status503ServiceUnavailable);
 
+        // JSON Merge Patch partial update. Presence-aware Optional<T> distinguishes omitted
+        // (preserve) vs explicit null (clear nullable; reject required) vs value (apply).
+        // If-Match is required and checked before any change; one SaveChanges; no explicit transaction.
+        catalog.MapPatch(ProductByIdRelativeRoute, async (
+            int id,
+            AdminPatchProductRequest patch,
+            HttpRequest httpRequest,
+            HttpResponse httpResponse,
+            KemraDbContext db,
+            CancellationToken cancellationToken) =>
+        {
+            var ifMatch = ValidateIfMatchSyntax(httpRequest);
+            if (ifMatch != IfMatchResult.Match)
+            {
+                return IfMatchFailure(ifMatch);
+            }
+
+            var product = await db.Products.FindAsync(new object[] { id }, cancellationToken);
+            if (product is null)
+            {
+                return ProductNotFound();
+            }
+
+            if (CheckIfMatch(httpRequest, product.RowVersion) != IfMatchResult.Match)
+            {
+                return IfMatchFailure(CheckIfMatch(httpRequest, product.RowVersion));
+            }
+
+            if (patch is null)
+            {
+                return Results.ValidationProblem(
+                    new Dictionary<string, string[]>(StringComparer.OrdinalIgnoreCase)
+                    {
+                        ["request"] = ["A product patch payload is required."]
+                    });
+            }
+
+            if (!TryApplyProductPatch(product, patch, out var values, out var errors))
+            {
+                return Results.ValidationProblem(errors);
+            }
+
+            var productValues = values!;
+
+            // Validate Category/Audience references when those fields change, reusing existing rules.
+            if (patch.CategoryId.IsPresent
+                && !await db.Categories.AnyAsync(category => category.Id == productValues.CategoryId, cancellationToken))
+            {
+                return ProductReferenceInvalid("categoryId", "Category does not exist.");
+            }
+
+            if (patch.AudienceId.IsPresent
+                && !await db.Audiences.AnyAsync(audience => audience.Id == productValues.AudienceId, cancellationToken))
+            {
+                return ProductReferenceInvalid("audienceId", "Audience does not exist.");
+            }
+
+            // Apply only supplied patch properties; server-managed Id/RowVersion/Source/SourceKey are never touched.
+            if (patch.Title.IsPresent) product.Title = productValues.Title;
+            if (patch.CategoryId.IsPresent) product.CategoryId = productValues.CategoryId;
+            if (patch.AudienceId.IsPresent) product.AudienceId = productValues.AudienceId;
+            if (patch.Price.IsPresent) product.Price = productValues.Price;
+            if (patch.CompareAtPrice.IsPresent) product.CompareAtPrice = productValues.CompareAtPrice;
+            if (patch.CostPerItem.IsPresent) product.CostPerItem = productValues.CostPerItem;
+            if (patch.Brand.IsPresent) product.Brand = productValues.Brand;
+            if (patch.Description.IsPresent) product.Description = productValues.Description;
+            if (patch.SeoTitle.IsPresent) product.SeoTitle = productValues.SeoTitle;
+            if (patch.SeoDescription.IsPresent) product.SeoDescription = productValues.SeoDescription;
+            if (patch.SeoHandle.IsPresent) product.SeoHandle = productValues.SeoHandle;
+            if (patch.PublicationStatus.IsPresent) product.PublicationStatus = productValues.PublicationStatus;
+            if (patch.Tags.IsPresent) product.Tags = productValues.Tags;
+
+            try
+            {
+                // Single SaveChanges; EF re-applies RowVersion concurrency predicate. No added transaction.
+                await db.SaveChangesAsync(cancellationToken);
+            }
+            catch (DbUpdateConcurrencyException)
+            {
+                return ProductConcurrencyConflict();
+            }
+            catch (DbUpdateException exception) when (IsUniqueIndexViolation(exception))
+            {
+                return ProductSeoHandleConflict();
+            }
+            catch (DbUpdateException)
+            {
+                return ProductUpdateUnavailable();
+            }
+
+            SetProductTag(httpResponse, product.RowVersion);
+            httpResponse.Headers.CacheControl = "no-store";
+            return Results.Ok(ToProductDetail(product));
+        })
+        .WithName("PatchAdminCatalogProduct")
+        .WithTags("AdminCatalog")
+        .WithSummary("Applies a JSON Merge Patch partial update with optimistic concurrency and CSRF protection.")
+        .Accepts<AdminPatchProductRequest>("application/json")
+        .Produces<AdminProductDetailDto>(StatusCodes.Status200OK)
+        .ProducesValidationProblem()
+        .ProducesProblem(StatusCodes.Status400BadRequest)
+        .ProducesProblem(StatusCodes.Status401Unauthorized)
+        .ProducesProblem(StatusCodes.Status403Forbidden)
+        .ProducesProblem(StatusCodes.Status404NotFound)
+        .ProducesProblem(StatusCodes.Status409Conflict)
+        .ProducesProblem(StatusCodes.Status412PreconditionFailed)
+        .ProducesProblem(StatusCodes.Status428PreconditionRequired)
+        .ProducesProblem(StatusCodes.Status503ServiceUnavailable);
+
         // Permanent deletion is allowed only when no historical order or inventory row exists.
         // Product-owned links are cleaned explicitly in one transaction; shared records are untouched.
         // SERIALIZABLE makes SQL Server take range locks and reject phantom inserts racing the checks.
@@ -1234,6 +1343,71 @@ public static class AdminCatalogEndpoints
                 request.Tags),
             out values,
             out errors);
+    }
+
+    /// <summary>
+    /// JSON Merge Patch merge + validation. Builds the final merged product from current DB
+    /// values plus only present patch properties, rejects explicit null on required fields,
+    /// then reuses <see cref="TryValidateProductCreate"/> on the merged state. Server-managed
+    /// Id/RowVersion/Source/SourceKey are never considered. Nullable fields clear on explicit
+    /// null. Pure; no database access.
+    /// </summary>
+    public static bool TryApplyProductPatch(
+        Product current,
+        AdminPatchProductRequest patch,
+        out AdminProductCreateValues? values,
+        out Dictionary<string, string[]> errors)
+    {
+        values = null;
+        errors = NewErrors();
+
+        // Required fields cannot be cleared with explicit JSON null.
+        if (patch.Title.IsPresent && patch.Title.IsNull)
+        {
+            errors["title"] = ["Title cannot be null."];
+        }
+
+        if (patch.Price.IsPresent && patch.Price.IsNull)
+        {
+            errors["price"] = ["Price cannot be null."];
+        }
+
+        if (patch.CategoryId.IsPresent && patch.CategoryId.IsNull)
+        {
+            errors["categoryId"] = ["CategoryId cannot be null."];
+        }
+
+        if (patch.AudienceId.IsPresent && patch.AudienceId.IsNull)
+        {
+            errors["audienceId"] = ["AudienceId cannot be null."];
+        }
+
+        if (patch.PublicationStatus.IsPresent && patch.PublicationStatus.IsNull)
+        {
+            errors["publicationStatus"] = ["PublicationStatus cannot be null."];
+        }
+
+        if (errors.Count > 0)
+        {
+            return false;
+        }
+
+        var merged = new AdminCreateProductRequest(
+            patch.Title.IsPresent ? patch.Title.Value : current.Title,
+            patch.CategoryId.IsPresent ? patch.CategoryId.Value : current.CategoryId,
+            patch.AudienceId.IsPresent ? patch.AudienceId.Value : current.AudienceId,
+            patch.Price.IsPresent ? patch.Price.Value : current.Price,
+            patch.CompareAtPrice.IsPresent ? (patch.CompareAtPrice.IsNull ? null : patch.CompareAtPrice.Value) : current.CompareAtPrice,
+            patch.CostPerItem.IsPresent ? (patch.CostPerItem.IsNull ? null : patch.CostPerItem.Value) : current.CostPerItem,
+            patch.Brand.IsPresent ? (patch.Brand.IsNull ? null : patch.Brand.Value) : current.Brand,
+            patch.Description.IsPresent ? (patch.Description.IsNull ? null : patch.Description.Value) : current.Description,
+            patch.SeoTitle.IsPresent ? (patch.SeoTitle.IsNull ? null : patch.SeoTitle.Value) : current.SeoTitle,
+            patch.SeoDescription.IsPresent ? (patch.SeoDescription.IsNull ? null : patch.SeoDescription.Value) : current.SeoDescription,
+            patch.SeoHandle.IsPresent ? (patch.SeoHandle.IsNull ? null : patch.SeoHandle.Value) : current.SeoHandle,
+            patch.PublicationStatus.IsPresent ? patch.PublicationStatus.Value : current.PublicationStatus,
+            patch.Tags.IsPresent ? (patch.Tags.IsNull ? null : patch.Tags.Value) : current.Tags);
+
+        return TryValidateProductCreate(merged, out values, out errors);
     }
 
     private static string? TrimToNull(string? value)
