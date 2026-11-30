@@ -13,6 +13,48 @@ using Microsoft.Extensions.DependencyInjection;
 // NuGet cache, so this console project exercises the real app pipeline over HTTP.
 var failures = new List<string>();
 
+// Optional individual suite selection. Validate before starting any app or accessing a database.
+const string P2SqlSuite = "admin-product-p2-sql";
+string? selectedSuite = null;
+for (var index = 0; index < args.Length; index++)
+{
+    var argument = args[index];
+    if (string.Equals(argument, "--suite", StringComparison.Ordinal))
+    {
+        if (index + 1 >= args.Length
+            || string.IsNullOrWhiteSpace(args[index + 1])
+            || args[index + 1].StartsWith("--", StringComparison.Ordinal))
+        {
+            Console.Error.WriteLine("--suite requires a suite name. Supported suite: admin-product-p2-sql.");
+            return 1;
+        }
+
+        if (selectedSuite is not null)
+        {
+            Console.Error.WriteLine("--suite may only be specified once.");
+            return 1;
+        }
+
+        selectedSuite = args[++index];
+    }
+    else if (argument.StartsWith("--suite=", StringComparison.Ordinal))
+    {
+        if (selectedSuite is not null)
+        {
+            Console.Error.WriteLine("--suite may only be specified once.");
+            return 1;
+        }
+
+        selectedSuite = argument["--suite=".Length..];
+    }
+}
+
+if (selectedSuite is not null && !string.Equals(selectedSuite, P2SqlSuite, StringComparison.Ordinal))
+{
+    Console.Error.WriteLine("Unknown test suite. Supported suite: admin-product-p2-sql.");
+    return 1;
+}
+
 async Task CheckAsync(string name, Func<Task<bool>> assertion)
 {
     try
@@ -33,15 +75,6 @@ async Task CheckAsync(string name, Func<Task<bool>> assertion)
         Console.WriteLine($"FAIL  {name}: {ex.Message}");
     }
 }
-
-await CatalogModelChecks.RunAsync(CheckAsync);
-await InventoryModelChecks.RunAsync(CheckAsync);
-await OrderModelChecks.RunAsync(CheckAsync);
-await IdentityModelChecks.RunAsync(CheckAsync);
-await BannerModelChecks.RunAsync(CheckAsync);
-await StoreSettingsModelChecks.RunAsync(CheckAsync);
-await DiscountModelChecks.RunAsync(CheckAsync);
-await OwnerProvisioningChecks.RunAsync(CheckAsync);
 
 // Point every test app at the API project's own appsettings files, regardless of the
 // directory from which `dotnet run` was invoked.
@@ -151,6 +184,36 @@ async Task WithAppAsync(
         }
     }
 }
+
+int Complete()
+{
+    if (failures.Count > 0)
+    {
+        Console.Error.WriteLine($"Smoke tests failed: {string.Join(", ", failures)}");
+        return 1;
+    }
+
+    Console.WriteLine("All smoke tests passed.");
+    return 0;
+}
+
+if (string.Equals(selectedSuite, P2SqlSuite, StringComparison.Ordinal))
+{
+    // P2-only mode: reuse CheckAsync + WithAppAsync and do not invoke any other suite.
+    await AdminProductP2SqlEndpointChecks.RunAsync(CheckAsync, (environment, runChecks, configure, extraArgs) =>
+        WithAppAsync(environment, runChecks, configure, extraArgs));
+    return Complete();
+}
+
+// Default full-suite mode retains the original order: pure model checks run first.
+await CatalogModelChecks.RunAsync(CheckAsync);
+await InventoryModelChecks.RunAsync(CheckAsync);
+await OrderModelChecks.RunAsync(CheckAsync);
+await IdentityModelChecks.RunAsync(CheckAsync);
+await BannerModelChecks.RunAsync(CheckAsync);
+await StoreSettingsModelChecks.RunAsync(CheckAsync);
+await DiscountModelChecks.RunAsync(CheckAsync);
+await OwnerProvisioningChecks.RunAsync(CheckAsync);
 
 // Harness-only auth checks add a test scheme and probe endpoint to a test app instance.
 await AuthInfrastructureChecks.RunAsync(CheckAsync, (environment, runChecks, configure) =>
@@ -340,11 +403,4 @@ await CheckAsync("smoke Data Protection temporary directories are removed", () =
             "kemra-smoke-dp-*",
             SearchOption.TopDirectoryOnly).Any()));
 
-if (failures.Count > 0)
-{
-    Console.Error.WriteLine($"Smoke tests failed: {string.Join(", ", failures)}");
-    return 1;
-}
-
-Console.WriteLine("All smoke tests passed.");
-return 0;
+return Complete();
