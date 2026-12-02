@@ -1,9 +1,14 @@
 using System.Data;
+using System.Data.Common;
+using System.Net;
+using System.Security.Cryptography;
+using System.Text;
 using System.Text.RegularExpressions;
 using Kemra.Api.Data;
 using Kemra.Api.Models;
 using Microsoft.Data.SqlClient;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.EntityFrameworkCore.Storage;
 using Microsoft.Net.Http.Headers;
 
 namespace Kemra.Api.Endpoints;
@@ -41,6 +46,14 @@ public static class AdminCatalogEndpoints
     public const int ProductSeoDescriptionMaxLength = 4000;
     public const int ProductSeoHandleMaxLength = 256;
     public const int ProductTagsMaxLength = 2000;
+    public const int ProductImageMaxCount = 6;
+    public const int ProductImageUrlMaxLength = 2048;
+
+    /// <summary>
+    /// External URL associations use the existing MediaAssets metadata table. No bytes are
+    /// uploaded or stored; this provider key only identifies a reusable external reference.
+    /// </summary>
+    public const string ExternalMediaStorageProvider = "external-url";
 
     /// <summary>Canonical backend values. unlisted is intentionally not accepted.</summary>
     public static readonly string[] AllowedPublicationStatuses = ["draft", "published", "archived"];
@@ -48,6 +61,16 @@ public static class AdminCatalogEndpoints
     private static readonly Regex SlugPattern = new(
         "^[a-z0-9]+(?:-[a-z0-9]+)*$",
         RegexOptions.Compiled | RegexOptions.CultureInvariant);
+
+    private static readonly Regex HtmlTagPattern = new(
+        @"<\s*/?\s*([a-zA-Z][a-zA-Z0-9]*)\b[^>]*>",
+        RegexOptions.Compiled | RegexOptions.CultureInvariant);
+
+    private static readonly HashSet<string> AllowedDescriptionTags =
+        new(StringComparer.OrdinalIgnoreCase)
+        {
+            "p", "br", "strong", "b", "em", "i", "u", "ul", "ol", "li", "h2", "h3", "blockquote"
+        };
 
     public static IEndpointRouteBuilder MapAdminCatalogEndpoints(this IEndpointRouteBuilder endpoints)
     {
@@ -71,6 +94,32 @@ public static class AdminCatalogEndpoints
         .Produces<IReadOnlyList<AdminCategoryListItemDto>>(StatusCodes.Status200OK)
         .ProducesProblem(StatusCodes.Status401Unauthorized)
         .ProducesProblem(StatusCodes.Status403Forbidden);
+
+        // One no-tracking lookup projects straight to the existing response DTO. Categories
+        // have no rowversion, so this read needs no ETag and only the no-store cache header.
+        catalog.MapGet(CategoryByIdRelativeRoute, async (
+            int id,
+            KemraDbContext db,
+            CancellationToken cancellationToken) =>
+        {
+            var category = await db.Categories
+                .AsNoTracking()
+                .FirstOrDefaultAsync(item => item.Id == id, cancellationToken);
+
+            if (category is null)
+            {
+                return CategoryNotFound();
+            }
+
+            return Results.Ok(ToListItem(category));
+        })
+        .WithName("GetAdminCatalogCategoryById")
+        .WithTags("AdminCatalog")
+        .WithSummary("Gets one admin category by id without exposing EF entities or navigation properties.")
+        .Produces<AdminCategoryListItemDto>(StatusCodes.Status200OK)
+        .ProducesProblem(StatusCodes.Status401Unauthorized)
+        .ProducesProblem(StatusCodes.Status403Forbidden)
+        .ProducesProblem(StatusCodes.Status404NotFound);
 
         catalog.MapPost(CategoriesRelativeRoute, async (
             AdminCreateCategoryRequest request,
@@ -178,38 +227,109 @@ public static class AdminCatalogEndpoints
             KemraDbContext db,
             CancellationToken cancellationToken) =>
         {
-            var category = await db.Categories.FindAsync(new object[] { id }, cancellationToken);
-            if (category is null)
+            // Preserve Serializable + cancellation; dispose/rollback in finally. Any DB failure
+            // during transaction creation, lookup, reference checks, SaveChanges or commit is
+            // mapped to safe responses; SQL details are never exposed.
+            IDbContextTransaction? transaction = null;
+            var committed = false;
+            try
             {
-                return CategoryNotFound();
+                transaction = await db.Database.BeginTransactionAsync(
+                    IsolationLevel.Serializable,
+                    cancellationToken);
+
+                var category = await db.Categories.FindAsync(new object[] { id }, cancellationToken);
+                if (category is null)
+                {
+                    return CategoryNotFound();
+                }
+
+                var hasProducts = await db.Products.AnyAsync(product => product.CategoryId == id, cancellationToken);
+                var hasBanners = await db.Banners.AnyAsync(banner => banner.CategoryId == id, cancellationToken);
+                var hasChildren = await db.Categories.AnyAsync(child => child.ParentId == id, cancellationToken);
+                // There is no direct Category-Collection FK; a collection link always goes through
+                // a product, but the check is explicit so the rule survives model changes.
+                var hasCollections = await db.ProductCollections.AnyAsync(
+                    link => link.Product.CategoryId == id, cancellationToken);
+
+                if (hasProducts || hasBanners || hasChildren || hasCollections)
+                {
+                    return CategoryInUse();
+                }
+
+                db.Categories.Remove(category);
+
+                await db.SaveChangesAsync(cancellationToken);
+                await transaction.CommitAsync(cancellationToken);
+                committed = true;
+
+                return Results.NoContent();
             }
-
-            var hasProducts = db.Products.AnyAsync(product => product.CategoryId == id, cancellationToken);
-            var hasBanners = db.Banners.AnyAsync(banner => banner.CategoryId == id, cancellationToken);
-            var hasChildren = db.Categories.AnyAsync(child => child.ParentId == id, cancellationToken);
-            // There is no direct Category-Collection FK; a collection link always goes through
-            // a product, but the check is explicit so the rule survives model changes.
-            var hasCollections = db.ProductCollections.AnyAsync(
-                link => link.Product.CategoryId == id, cancellationToken);
-
-            var usage = await Task.WhenAll(hasProducts, hasBanners, hasChildren, hasCollections);
-            if (usage.Any(inUse => inUse))
+            catch (OperationCanceledException)
+            {
+                throw;
+            }
+            catch (DbUpdateConcurrencyException)
+            {
+                return CategoryConcurrencyConflict();
+            }
+            catch (DbUpdateException exception) when (IsForeignKeyViolation(exception))
             {
                 return CategoryInUse();
             }
-
-            db.Categories.Remove(category);
-
-            try
+            catch (DbUpdateException exception) when (IsDeadlock(exception))
             {
-                await db.SaveChangesAsync(cancellationToken);
+                return SaveUnavailable();
             }
             catch (DbUpdateException)
             {
                 return SaveUnavailable();
             }
+            catch (SqlException sqlException) when (sqlException.Number == ForeignKeyViolationErrorNumber)
+            {
+                return CategoryInUse();
+            }
+            catch (SqlException sqlException) when (IsDeadlock(sqlException))
+            {
+                return SaveUnavailable();
+            }
+            catch (SqlException)
+            {
+                return SaveUnavailable();
+            }
+            catch (DbException)
+            {
+                return SaveUnavailable();
+            }
+            finally
+            {
+                // Explicitly roll back when not committed, then dispose. Rollback/disposal errors
+                // never leak SQL; original outcome preserved. Rollback COMPLETION IS NOT GUARANTEED
+                // without SQL Server verification (a failed rollback can leave DB state uncertain).
+                if (transaction is not null)
+                {
+                    if (!committed)
+                    {
+                        try
+                        {
+                            await transaction.RollbackAsync(CancellationToken.None);
+                        }
+                        catch
+                        {
+                            // Best-effort rollback; original outcome preserved; no detail exposed.
+                        }
+                    }
 
-            return Results.NoContent();
+                    try
+                    {
+                        await transaction.DisposeAsync();
+                    }
+                    catch
+                    {
+                        // Best-effort disposal; primary outcome already determined; no detail exposed.
+                    }
+                }
+            }
         })
         .WithName("DeleteAdminCatalogCategory")
         .WithTags("AdminCatalog")
@@ -346,34 +466,105 @@ public static class AdminCatalogEndpoints
             KemraDbContext db,
             CancellationToken cancellationToken) =>
         {
-            var collection = await db.Collections.FindAsync(new object[] { id }, cancellationToken);
-            if (collection is null)
+            // Preserve Serializable + cancellation; dispose/rollback in finally. Any DB failure
+            // during transaction creation, lookup, reference checks, SaveChanges or commit is
+            // mapped to safe responses; SQL details are never exposed.
+            IDbContextTransaction? transaction = null;
+            var committed = false;
+            try
             {
-                return CollectionNotFound();
+                transaction = await db.Database.BeginTransactionAsync(
+                    IsolationLevel.Serializable,
+                    cancellationToken);
+
+                var collection = await db.Collections.FindAsync(new object[] { id }, cancellationToken);
+                if (collection is null)
+                {
+                    return CollectionNotFound();
+                }
+
+                var hasProducts = await db.ProductCollections.AnyAsync(
+                    link => link.CollectionId == id, cancellationToken);
+                var hasBanners = await db.Banners.AnyAsync(banner => banner.CollectionId == id, cancellationToken);
+
+                if (hasProducts || hasBanners)
+                {
+                    return CollectionInUse();
+                }
+
+                db.Collections.Remove(collection);
+
+                await db.SaveChangesAsync(cancellationToken);
+                await transaction.CommitAsync(cancellationToken);
+                committed = true;
+
+                return Results.NoContent();
             }
-
-            var hasProducts = db.ProductCollections.AnyAsync(
-                link => link.CollectionId == id, cancellationToken);
-            var hasBanners = db.Banners.AnyAsync(banner => banner.CollectionId == id, cancellationToken);
-
-            var usage = await Task.WhenAll(hasProducts, hasBanners);
-            if (usage.Any(inUse => inUse))
+            catch (OperationCanceledException)
+            {
+                throw;
+            }
+            catch (DbUpdateConcurrencyException)
+            {
+                return CollectionConcurrencyConflict();
+            }
+            catch (DbUpdateException exception) when (IsForeignKeyViolation(exception))
             {
                 return CollectionInUse();
             }
-
-            db.Collections.Remove(collection);
-
-            try
+            catch (DbUpdateException exception) when (IsDeadlock(exception))
             {
-                await db.SaveChangesAsync(cancellationToken);
+                return CollectionSaveUnavailable();
             }
             catch (DbUpdateException)
             {
                 return CollectionSaveUnavailable();
             }
+            catch (SqlException sqlException) when (sqlException.Number == ForeignKeyViolationErrorNumber)
+            {
+                return CollectionInUse();
+            }
+            catch (SqlException sqlException) when (IsDeadlock(sqlException))
+            {
+                return CollectionSaveUnavailable();
+            }
+            catch (SqlException)
+            {
+                return CollectionSaveUnavailable();
+            }
+            catch (DbException)
+            {
+                return CollectionSaveUnavailable();
+            }
+            finally
+            {
+                // Explicitly roll back when not committed, then dispose. Rollback/disposal errors
+                // never leak SQL; original outcome preserved. Rollback COMPLETION IS NOT GUARANTEED
+                // without SQL Server verification (a failed rollback can leave DB state uncertain).
+                if (transaction is not null)
+                {
+                    if (!committed)
+                    {
+                        try
+                        {
+                            await transaction.RollbackAsync(CancellationToken.None);
+                        }
+                        catch
+                        {
+                            // Best-effort rollback; original outcome preserved; no detail exposed.
+                        }
+                    }
 
-            return Results.NoContent();
+                    try
+                    {
+                        await transaction.DisposeAsync();
+                    }
+                    catch
+                    {
+                        // Best-effort disposal; primary outcome already determined; no detail exposed.
+                    }
+                }
+            }
         })
         .WithName("DeleteAdminCatalogCollection")
         .WithTags("AdminCatalog")
@@ -392,8 +583,28 @@ public static class AdminCatalogEndpoints
             KemraDbContext db,
             CancellationToken cancellationToken) =>
         {
-            var items = await ProjectAdminProducts(db.Products.AsNoTracking())
+            var projected = await ProjectAdminProducts(db.Products.AsNoTracking())
                 .ToListAsync(cancellationToken);
+
+            // Inventory is a separate row (VariantId = null) and has no Product navigation in
+            // the model. Read only product-level rows in one query and attach them to the DTOs.
+            var stockByProduct = await db.Inventories
+                .AsNoTracking()
+                .Where(stock => stock.VariantId == null)
+                .ToDictionaryAsync(
+                    stock => stock.ProductId,
+                    stock => new { stock.OnHand, stock.Reserved },
+                    cancellationToken);
+
+            var items = projected
+                .Select(item => stockByProduct.TryGetValue(item.Id, out var stock)
+                    ? item with
+                    {
+                        InventoryQuantity = stock.OnHand,
+                        ReservedQuantity = stock.Reserved
+                    }
+                    : item)
+                .ToList();
 
             return Results.Ok(items);
         })
@@ -416,21 +627,40 @@ public static class AdminCatalogEndpoints
 
             var productValues = values!;
 
-            if (!await db.Categories.AnyAsync(category => category.Id == productValues.CategoryId, cancellationToken))
+            var category = await db.Categories.FindAsync(new object[] { productValues.CategoryId }, cancellationToken);
+            if (category is null)
             {
                 return ProductReferenceInvalid("categoryId", "Category does not exist.");
             }
 
-            if (!await db.Audiences.AnyAsync(audience => audience.Id == productValues.AudienceId, cancellationToken))
+            var audience = await db.Audiences.FindAsync(new object[] { productValues.AudienceId }, cancellationToken);
+            if (audience is null)
             {
                 return ProductReferenceInvalid("audienceId", "Audience does not exist.");
             }
+
+            if (!TryValidateProductSaleReadiness(
+                    productValues,
+                    productValues.Images ?? [],
+                    productValues.InventoryQuantity,
+                    0,
+                    out var saleErrors))
+            {
+                return Results.ValidationProblem(saleErrors);
+            }
+
+            var mediaAssets = await ResolveProductMediaAssetsAsync(
+                db,
+                productValues.Images,
+                cancellationToken);
 
             var product = new Product
             {
                 Title = productValues.Title,
                 CategoryId = productValues.CategoryId,
+                Category = category,
                 AudienceId = productValues.AudienceId,
+                Audience = audience,
                 Price = productValues.Price,
                 CompareAtPrice = productValues.CompareAtPrice,
                 CostPerItem = productValues.CostPerItem,
@@ -440,8 +670,23 @@ public static class AdminCatalogEndpoints
                 SeoDescription = productValues.SeoDescription,
                 SeoHandle = productValues.SeoHandle,
                 PublicationStatus = productValues.PublicationStatus,
-                Tags = productValues.Tags
+                Tags = productValues.Tags,
+                Images = BuildProductImages(mediaAssets)
             };
+
+            Inventory? inventory = null;
+            if (productValues.InventoryQuantity is { } quantity)
+            {
+                inventory = new Inventory
+                {
+                    Product = product,
+                    VariantId = null,
+                    OnHand = quantity,
+                    Reserved = 0,
+                    UpdatedAt = DateTimeOffset.UtcNow
+                };
+                db.Inventories.Add(inventory);
+            }
 
             db.Products.Add(product);
 
@@ -458,7 +703,7 @@ public static class AdminCatalogEndpoints
                 return ProductSaveUnavailable();
             }
 
-            return Results.Created(ProductsRoute, ToProductListItem(product));
+            return Results.Created(ProductsRoute, ToProductListItem(product, inventory));
         })
         .WithName("CreateAdminCatalogProduct")
         .WithTags("AdminCatalog")
@@ -481,6 +726,11 @@ public static class AdminCatalogEndpoints
         {
             var product = await db.Products
                 .AsNoTracking()
+                .Include(item => item.Category)
+                .Include(item => item.Audience)
+                .Include(item => item.Images)
+                    .ThenInclude(image => image.MediaAsset)
+                .Include(item => item.Variants)
                 .FirstOrDefaultAsync(item => item.Id == id, cancellationToken);
 
             if (product is null)
@@ -488,9 +738,14 @@ public static class AdminCatalogEndpoints
                 return ProductNotFound();
             }
 
+            var inventory = await db.Inventories
+                .AsNoTracking()
+                .FirstOrDefaultAsync(
+                    stock => stock.ProductId == id && stock.VariantId == null,
+                    cancellationToken);
+
             SetProductTag(httpResponse, product.RowVersion);
-            httpResponse.Headers.CacheControl = "no-store";
-            return Results.Ok(ToProductDetail(product));
+            return Results.Ok(ToProductDetail(product, inventory));
         })
         .WithName("GetAdminCatalogProductById")
         .WithTags("AdminCatalog")
@@ -521,7 +776,12 @@ public static class AdminCatalogEndpoints
                 return IfMatchFailure(ifMatch);
             }
 
-            var product = await db.Products.FindAsync(new object[] { id }, cancellationToken);
+            var product = await db.Products
+                .Include(item => item.Category)
+                .Include(item => item.Audience)
+                .Include(item => item.Images)
+                    .ThenInclude(image => image.MediaAsset)
+                .FirstOrDefaultAsync(item => item.Id == id, cancellationToken);
             if (product is null)
             {
                 return ProductNotFound();
@@ -532,21 +792,54 @@ public static class AdminCatalogEndpoints
                 return IfMatchFailure(CheckIfMatch(httpRequest, product.RowVersion));
             }
 
+            // Variant products keep their variant-level stock and option graph. Editing them
+            // through the simple-product form would duplicate or overwrite variant inventory.
+            if (await db.Variants.AnyAsync(variant => variant.ProductId == id, cancellationToken))
+            {
+                return ProductVariantEditConflict();
+            }
+
             var productValues = values!;
-            if (!await db.Categories.AnyAsync(category => category.Id == productValues.CategoryId, cancellationToken))
+            var category = await db.Categories.FindAsync(new object[] { productValues.CategoryId }, cancellationToken);
+            if (category is null)
             {
                 return ProductReferenceInvalid("categoryId", "Category does not exist.");
             }
 
-            if (!await db.Audiences.AnyAsync(audience => audience.Id == productValues.AudienceId, cancellationToken))
+            var audience = await db.Audiences.FindAsync(new object[] { productValues.AudienceId }, cancellationToken);
+            if (audience is null)
             {
                 return ProductReferenceInvalid("audienceId", "Audience does not exist.");
+            }
+
+            var inventory = await db.Inventories.FirstOrDefaultAsync(
+                stock => stock.ProductId == id && stock.VariantId == null,
+                cancellationToken);
+
+            var currentImageUrls = product.Images
+                .OrderBy(image => image.Position)
+                .Select(image => image.MediaAsset.Url)
+                .ToList();
+            var effectiveImageUrls = productValues.Images ?? currentImageUrls;
+            var effectiveInventoryQuantity = productValues.InventoryQuantity ?? inventory?.OnHand;
+            var reservedQuantity = inventory?.Reserved ?? 0;
+
+            if (!TryValidateProductSaleReadiness(
+                    productValues,
+                    effectiveImageUrls,
+                    effectiveInventoryQuantity,
+                    reservedQuantity,
+                    out var saleErrors))
+            {
+                return Results.ValidationProblem(saleErrors);
             }
 
             // The current token is retained; SaveChanges emits a concurrency predicate.
             product.Title = productValues.Title;
             product.CategoryId = productValues.CategoryId;
+            product.Category = category;
             product.AudienceId = productValues.AudienceId;
+            product.Audience = audience;
             product.Price = productValues.Price;
             product.CompareAtPrice = productValues.CompareAtPrice;
             product.CostPerItem = productValues.CostPerItem;
@@ -557,6 +850,36 @@ public static class AdminCatalogEndpoints
             product.SeoHandle = productValues.SeoHandle;
             product.PublicationStatus = productValues.PublicationStatus;
             product.Tags = productValues.Tags;
+
+            if (productValues.Images is not null)
+            {
+                var mediaAssets = await ResolveProductMediaAssetsAsync(
+                    db,
+                    productValues.Images,
+                    cancellationToken);
+                ReplaceProductImages(db, product, mediaAssets);
+            }
+
+            if (productValues.InventoryQuantity is { } quantity)
+            {
+                if (inventory is null)
+                {
+                    inventory = new Inventory
+                    {
+                        ProductId = product.Id,
+                        VariantId = null,
+                        OnHand = quantity,
+                        Reserved = 0,
+                        UpdatedAt = DateTimeOffset.UtcNow
+                    };
+                    db.Inventories.Add(inventory);
+                }
+                else
+                {
+                    inventory.OnHand = quantity;
+                    inventory.UpdatedAt = DateTimeOffset.UtcNow;
+                }
+            }
 
             try
             {
@@ -576,8 +899,7 @@ public static class AdminCatalogEndpoints
             }
 
             SetProductTag(httpResponse, product.RowVersion);
-            httpResponse.Headers.CacheControl = "no-store";
-            return Results.Ok(ToProductDetail(product));
+            return Results.Ok(ToProductDetail(product, inventory));
         })
         .WithName("UpdateAdminCatalogProduct")
         .WithTags("AdminCatalog")
@@ -610,7 +932,13 @@ public static class AdminCatalogEndpoints
                 return IfMatchFailure(ifMatch);
             }
 
-            var product = await db.Products.FindAsync(new object[] { id }, cancellationToken);
+            var product = await db.Products
+                .Include(item => item.Category)
+                .Include(item => item.Audience)
+                .Include(item => item.Images)
+                    .ThenInclude(image => image.MediaAsset)
+                .Include(item => item.Variants)
+                .FirstOrDefaultAsync(item => item.Id == id, cancellationToken);
             if (product is null)
             {
                 return ProductNotFound();
@@ -650,6 +978,27 @@ public static class AdminCatalogEndpoints
                 return ProductReferenceInvalid("audienceId", "Audience does not exist.");
             }
 
+            var inventory = await db.Inventories.FirstOrDefaultAsync(
+                stock => stock.ProductId == id && stock.VariantId == null,
+                cancellationToken);
+
+            var currentImageUrls = product.Images
+                .OrderBy(image => image.Position)
+                .Select(image => image.MediaAsset.Url)
+                .ToList();
+
+            // PATCH does not edit images or inventory. Sale-readiness for a published product is
+            // checked against the current rows, so archiving and draft edits keep working.
+            if (!TryValidateProductSaleReadiness(
+                    productValues,
+                    currentImageUrls,
+                    inventory?.OnHand,
+                    inventory?.Reserved ?? 0,
+                    out var saleErrors))
+            {
+                return Results.ValidationProblem(saleErrors);
+            }
+
             // Apply only supplied patch properties; server-managed Id/RowVersion/Source/SourceKey are never touched.
             if (patch.Title.IsPresent) product.Title = productValues.Title;
             if (patch.CategoryId.IsPresent) product.CategoryId = productValues.CategoryId;
@@ -684,13 +1033,12 @@ public static class AdminCatalogEndpoints
             }
 
             SetProductTag(httpResponse, product.RowVersion);
-            httpResponse.Headers.CacheControl = "no-store";
-            return Results.Ok(ToProductDetail(product));
+            return Results.Ok(ToProductDetail(product, inventory));
         })
         .WithName("PatchAdminCatalogProduct")
         .WithTags("AdminCatalog")
-        .WithSummary("Applies a JSON Merge Patch partial update with optimistic concurrency and CSRF protection.")
-        .Accepts<AdminPatchProductRequest>("application/json")
+        .WithSummary("Applies a JSON Merge Patch partial update with optimistic concurrency and CSRF protection. Accepts application/json (backward compatible) and application/merge-patch+json.")
+        .Accepts<AdminPatchProductRequest>("application/json", "application/merge-patch+json")
         .Produces<AdminProductDetailDto>(StatusCodes.Status200OK)
         .ProducesValidationProblem()
         .ProducesProblem(StatusCodes.Status400BadRequest)
@@ -756,15 +1104,9 @@ public static class AdminCatalogEndpoints
             }
 
             // InventoryMovement has no direct ProductId; it is blocked through retained Inventory.
-            // Its Inventory FK is Restrict, so no movement history can be removed with a product.
-            var hasMovements = await db.InventoryMovements.AnyAsync(
-                movement => db.Inventories.Any(stock =>
-                    stock.Id == movement.InventoryId && stock.ProductId == id),
-                cancellationToken);
-            if (hasMovements)
-            {
-                return ProductDeleteConflict();
-            }
+            // Any movement requires an Inventory row (InventoryMovement.Inventory Restrict), and any
+            // Inventory row for this product (Inventory.Product Restrict) already conflicts above,
+            // so a separate InventoryMovements existence query cannot change the result. It is not run.
 
             // Only rows owned by this product are eligible for cleanup. Shared Collection,
             // Category, Audience, MediaAsset, Order*, Inventory* and ApplicationUser are never removed.
@@ -988,6 +1330,12 @@ public static class AdminCatalogEndpoints
             title: "Category is in use.",
             detail: "The category is referenced by other records and cannot be deleted.");
 
+    private static IResult CategoryConcurrencyConflict() =>
+        Results.Problem(
+            statusCode: StatusCodes.Status409Conflict,
+            title: "Category was changed.",
+            detail: "The category has changed. Reload and retry.");
+
     /// <summary>
     /// Maps the unique IX_Categories_Slug violation to 409. No SQL message is ever returned.
     /// </summary>
@@ -1171,6 +1519,12 @@ public static class AdminCatalogEndpoints
             title: "Collection is in use.",
             detail: "The collection is referenced by other records and cannot be deleted.");
 
+    private static IResult CollectionConcurrencyConflict() =>
+        Results.Problem(
+            statusCode: StatusCodes.Status409Conflict,
+            title: "Collection was changed.",
+            detail: "The collection has changed. Reload and retry.");
+
     /// <summary>
     /// Stable admin projection: all collections, including hidden ones, ordered by position
     /// and then Id. Exposed so tests can inspect the query shape without opening a connection.
@@ -1248,10 +1602,24 @@ public static class AdminCatalogEndpoints
             errors["brand"] = [$"Brand must be at most {ProductBrandMaxLength} characters."];
         }
 
-        var description = TrimToNull(request.Description);
-        if (description?.Length > ProductDescriptionMaxLength)
+        var description = SanitizeProductDescription(request.Description);
+        if (request.Description is not null && description is null)
+        {
+            errors["description"] = ["Description must contain non-empty text."];
+        }
+        else if (description?.Length > ProductDescriptionMaxLength)
         {
             errors["description"] = [$"Description must be at most {ProductDescriptionMaxLength} characters."];
+        }
+
+        if (!TryNormalizeProductImages(request.Images, errors, out var images))
+        {
+            // Individual image errors are already recorded by the helper.
+        }
+
+        if (request.InventoryQuantity is < 0)
+        {
+            errors["inventoryQuantity"] = ["InventoryQuantity must not be negative."];
         }
 
         var seoTitle = TrimToNull(request.SeoTitle);
@@ -1307,7 +1675,9 @@ public static class AdminCatalogEndpoints
             seoDescription,
             seoHandle,
             publicationStatus,
-            tags);
+            tags,
+            images,
+            request.InventoryQuantity);
         return true;
     }
 
@@ -1340,7 +1710,9 @@ public static class AdminCatalogEndpoints
                 request.SeoDescription,
                 request.SeoHandle,
                 request.PublicationStatus,
-                request.Tags),
+                request.Tags,
+                request.Images,
+                request.InventoryQuantity),
             out values,
             out errors);
     }
@@ -1405,9 +1777,311 @@ public static class AdminCatalogEndpoints
             patch.SeoDescription.IsPresent ? (patch.SeoDescription.IsNull ? null : patch.SeoDescription.Value) : current.SeoDescription,
             patch.SeoHandle.IsPresent ? (patch.SeoHandle.IsNull ? null : patch.SeoHandle.Value) : current.SeoHandle,
             patch.PublicationStatus.IsPresent ? patch.PublicationStatus.Value : current.PublicationStatus,
-            patch.Tags.IsPresent ? (patch.Tags.IsNull ? null : patch.Tags.Value) : current.Tags);
+            patch.Tags.IsPresent ? (patch.Tags.IsNull ? null : patch.Tags.Value) : current.Tags,
+            Images: null,
+            InventoryQuantity: null);
 
         return TryValidateProductCreate(merged, out values, out errors);
+    }
+
+    /// <summary>
+    /// Sale-readiness rules are authoritative on the server and apply only when a product is
+    /// published. Drafts may stay incomplete, while archived products are not sale-eligible.
+    /// Images and inventory are supplied by the caller because they live in separate tables.
+    /// </summary>
+    public static bool TryValidateProductSaleReadiness(
+        AdminProductCreateValues values,
+        IReadOnlyList<string> imageUrls,
+        int? inventoryQuantity,
+        int reservedQuantity,
+        out Dictionary<string, string[]> errors)
+    {
+        errors = NewErrors();
+
+        if (!string.Equals(values.PublicationStatus, "published", StringComparison.Ordinal))
+        {
+            return true;
+        }
+
+        if (!HasMeaningfulDescription(values.Description))
+        {
+            errors["description"] = ["A published product needs a non-empty description."];
+        }
+
+        if (values.Price <= 0)
+        {
+            errors["price"] = ["A published product needs a selling price greater than zero."];
+        }
+
+        if (imageUrls.Count == 0)
+        {
+            errors["images"] = ["A published product needs at least one primary image."];
+        }
+
+        if (inventoryQuantity is null)
+        {
+            errors["inventoryQuantity"] = ["A published product needs an explicit inventory quantity."];
+        }
+        else if (inventoryQuantity < 0)
+        {
+            errors["inventoryQuantity"] = ["InventoryQuantity must not be negative."];
+        }
+        else if (reservedQuantity > inventoryQuantity)
+        {
+            errors["inventoryQuantity"] = ["InventoryQuantity cannot be lower than the reserved quantity."];
+        }
+
+        return errors.Count == 0;
+    }
+
+    /// <summary>
+    /// Allows a small safe subset of rich-text markup. All attributes, scripts, styles and
+    /// unsupported tags are removed. Plain text is HTML-encoded so it cannot become markup.
+    /// </summary>
+    public static string? SanitizeProductDescription(string? value)
+    {
+        var trimmed = value?.Trim();
+        if (string.IsNullOrEmpty(trimmed))
+        {
+            return null;
+        }
+
+        var decoded = WebUtility.HtmlDecode(trimmed) ?? string.Empty;
+        var builder = new StringBuilder(decoded.Length);
+        var cursor = 0;
+
+        foreach (Match match in HtmlTagPattern.Matches(decoded))
+        {
+            if (match.Index > cursor)
+            {
+                builder.Append(WebUtility.HtmlEncode(decoded[cursor..match.Index]));
+            }
+
+            var tag = match.Groups[1].Value.ToLowerInvariant();
+            var isClosing = match.Value.TrimStart().StartsWith("</", StringComparison.Ordinal);
+            if (AllowedDescriptionTags.Contains(tag))
+            {
+                var canonical = tag switch
+                {
+                    "b" => "strong",
+                    "i" => "em",
+                    _ => tag
+                };
+
+                if (canonical == "br")
+                {
+                    if (!isClosing)
+                    {
+                        builder.Append("<br />");
+                    }
+                }
+                else
+                {
+                    builder.Append(isClosing ? $"</{canonical}>" : $"<{canonical}>");
+                }
+            }
+
+            cursor = match.Index + match.Length;
+        }
+
+        if (cursor < decoded.Length)
+        {
+            builder.Append(WebUtility.HtmlEncode(decoded[cursor..]));
+        }
+
+        var result = builder.ToString().Trim();
+        return HasMeaningfulDescription(result) ? result : null;
+    }
+
+    public static bool HasMeaningfulDescription(string? value)
+    {
+        if (string.IsNullOrWhiteSpace(value))
+        {
+            return false;
+        }
+
+        var text = HtmlTagPattern.Replace(value, " ");
+        text = WebUtility.HtmlDecode(text) ?? string.Empty;
+        return Regex.IsMatch(text, @"\S", RegexOptions.CultureInvariant);
+    }
+
+    private static bool TryNormalizeProductImages(
+        IReadOnlyList<string>? input,
+        Dictionary<string, string[]> errors,
+        out IReadOnlyList<string>? images)
+    {
+        images = null;
+        if (input is null)
+        {
+            return true;
+        }
+
+        if (input.Count > ProductImageMaxCount)
+        {
+            errors["images"] = [$"A product can have at most {ProductImageMaxCount} images."];
+            return false;
+        }
+
+        var normalized = new List<string>(input.Count);
+        var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        for (var index = 0; index < input.Count; index++)
+        {
+            var url = input[index]?.Trim();
+            if (string.IsNullOrEmpty(url))
+            {
+                errors["images"] = ["Image URLs cannot be empty."];
+                continue;
+            }
+
+            if (url.Length > ProductImageUrlMaxLength)
+            {
+                errors["images"] = [$"Each image URL must be at most {ProductImageUrlMaxLength} characters."];
+                continue;
+            }
+
+            if (!Uri.TryCreate(url, UriKind.Absolute, out var uri)
+                || (uri.Scheme != Uri.UriSchemeHttp && uri.Scheme != Uri.UriSchemeHttps))
+            {
+                errors["images"] = ["Each image must be an absolute http or https URL."];
+                continue;
+            }
+
+            if (!string.IsNullOrEmpty(uri.UserInfo))
+            {
+                errors["images"] = ["Image URLs cannot contain credentials."];
+                continue;
+            }
+
+            if (!seen.Add(url))
+            {
+                errors["images"] = ["The same image URL cannot be added more than once."];
+                continue;
+            }
+
+            normalized.Add(url);
+        }
+
+        images = normalized;
+        return errors.Count == 0;
+    }
+
+    private static async Task<List<MediaAsset>> ResolveProductMediaAssetsAsync(
+        KemraDbContext db,
+        IReadOnlyList<string>? urls,
+        CancellationToken cancellationToken)
+    {
+        var assets = new List<MediaAsset>();
+        if (urls is null || urls.Count == 0)
+        {
+            return assets;
+        }
+
+        var keys = urls.Select(HashExternalMediaKey).Distinct(StringComparer.Ordinal).ToList();
+        var existing = await db.MediaAssets
+            .Where(media => media.StorageProvider == ExternalMediaStorageProvider
+                && keys.Contains(media.StorageKey))
+            .ToListAsync(cancellationToken);
+
+        var byKey = existing.ToDictionary(media => media.StorageKey, StringComparer.Ordinal);
+        foreach (var url in urls)
+        {
+            var key = HashExternalMediaKey(url);
+            if (!byKey.TryGetValue(key, out var asset))
+            {
+                asset = new MediaAsset
+                {
+                    StorageProvider = ExternalMediaStorageProvider,
+                    StorageKey = key,
+                    Url = url,
+                    Kind = "Image",
+                    MimeType = InferImageMimeType(url),
+                    Bytes = 0,
+                    Checksum = key,
+                    CreatedAt = DateTimeOffset.UtcNow
+                };
+                db.MediaAssets.Add(asset);
+                byKey[key] = asset;
+            }
+
+            assets.Add(asset);
+        }
+
+        return assets;
+    }
+
+    private static List<ProductImage> BuildProductImages(IReadOnlyList<MediaAsset> assets) =>
+        assets
+            .Select((asset, index) => new ProductImage
+            {
+                MediaAsset = asset,
+                Position = index
+            })
+            .ToList();
+
+    private static void ReplaceProductImages(
+        KemraDbContext db,
+        Product product,
+        IReadOnlyList<MediaAsset> assets)
+    {
+        var existing = product.Images.OrderBy(image => image.Position).ToList();
+        var existingByAsset = new Dictionary<int, ProductImage>();
+        foreach (var image in existing)
+        {
+            existingByAsset.TryAdd(image.MediaAssetId, image);
+        }
+
+        // New positions start after every existing position so inserts/updates cannot collide
+        // with the unique (ProductId, Position) index while the old rows are being removed.
+        var nextPosition = existing.Count == 0 ? 0 : existing.Max(image => image.Position) + 1;
+        var retained = new List<ProductImage>(assets.Count);
+
+        for (var index = 0; index < assets.Count; index++)
+        {
+            var asset = assets[index];
+            if (asset.Id != 0 && existingByAsset.Remove(asset.Id, out var image))
+            {
+                image.Position = nextPosition + index;
+                retained.Add(image);
+            }
+            else
+            {
+                retained.Add(new ProductImage
+                {
+                    Product = product,
+                    MediaAsset = asset,
+                    Position = nextPosition + index
+                });
+            }
+        }
+
+        if (existingByAsset.Count > 0)
+        {
+            db.ProductImages.RemoveRange(existingByAsset.Values);
+        }
+
+        product.Images = retained;
+    }
+
+    private static string HashExternalMediaKey(string url) =>
+        Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(url))).ToLowerInvariant();
+
+    private static string InferImageMimeType(string url)
+    {
+        if (!Uri.TryCreate(url, UriKind.Absolute, out var uri))
+        {
+            return "image/*";
+        }
+
+        return Path.GetExtension(uri.AbsolutePath).ToLowerInvariant() switch
+        {
+            ".avif" => "image/avif",
+            ".gif" => "image/gif",
+            ".jpeg" or ".jpg" => "image/jpeg",
+            ".png" => "image/png",
+            ".svg" => "image/svg+xml",
+            ".webp" => "image/webp",
+            _ => "image/*"
+        };
     }
 
     private static string? TrimToNull(string? value)
@@ -1416,25 +2090,45 @@ public static class AdminCatalogEndpoints
         return string.IsNullOrEmpty(trimmed) ? null : trimmed;
     }
 
-    private static AdminProductListItemDto ToProductListItem(Product product) =>
+    private static AdminProductListItemDto ToProductListItem(Product product, Inventory? inventory) =>
         new(
             product.Id,
             product.Title,
             product.Brand,
             product.CategoryId,
+            product.Category?.Slug,
+            product.Category?.Name,
             product.AudienceId,
+            product.Audience?.Code,
             product.Price,
             product.CompareAtPrice,
             product.CostPerItem,
             product.PublicationStatus,
-            product.SeoHandle);
+            product.SeoHandle,
+            product.Tags,
+            product.Images
+                .OrderBy(image => image.Position)
+                .Select(image => image.MediaAsset.Url)
+                .FirstOrDefault(),
+            inventory?.OnHand,
+            inventory?.Reserved,
+            product.Variants.Count > 0);
 
-    private static AdminProductDetailDto ToProductDetail(Product product) =>
-        new(
+    private static AdminProductDetailDto ToProductDetail(Product product, Inventory? inventory)
+    {
+        var images = product.Images
+            .OrderBy(image => image.Position)
+            .Select(image => image.MediaAsset.Url)
+            .ToList();
+
+        return new(
             product.Id,
             product.Title,
             product.CategoryId,
+            product.Category?.Slug,
+            product.Category?.Name,
             product.AudienceId,
+            product.Audience?.Code,
             product.Price,
             product.CompareAtPrice,
             product.CostPerItem,
@@ -1444,11 +2138,19 @@ public static class AdminCatalogEndpoints
             product.SeoDescription,
             product.SeoHandle,
             product.PublicationStatus,
-            product.Tags);
+            product.Tags,
+            images,
+            images.FirstOrDefault(),
+            inventory?.OnHand,
+            inventory?.Reserved,
+            product.Variants.Count > 0);
+    }
 
     /// <summary>
     /// Stable admin projection: all products by Id, including drafts and archived ones.
-    /// Exposed so tests can inspect the query shape without opening a connection.
+    /// Product-level inventory is attached by the list handler because Inventory has no
+    /// inverse Product navigation in the current model. Exposed so tests can inspect the
+    /// query shape without opening a connection.
     /// </summary>
     public static IQueryable<AdminProductListItemDto> ProjectAdminProducts(IQueryable<Product> products) =>
         products
@@ -1458,12 +2160,23 @@ public static class AdminCatalogEndpoints
                 product.Title,
                 product.Brand,
                 product.CategoryId,
+                product.Category.Slug,
+                product.Category.Name,
                 product.AudienceId,
+                product.Audience.Code,
                 product.Price,
                 product.CompareAtPrice,
                 product.CostPerItem,
                 product.PublicationStatus,
-                product.SeoHandle));
+                product.SeoHandle,
+                product.Tags,
+                product.Images
+                    .OrderBy(image => image.Position)
+                    .Select(image => image.MediaAsset.Url)
+                    .FirstOrDefault(),
+                null,
+                null,
+                product.Variants.Any()));
 
     private static IResult ProductReferenceInvalid(string field, string message) =>
         Results.ValidationProblem(
@@ -1596,6 +2309,12 @@ public static class AdminCatalogEndpoints
             title: "Product could not be updated.",
             detail: "The product store is unavailable.");
 
+    private static IResult ProductVariantEditConflict() =>
+        Results.Problem(
+            statusCode: StatusCodes.Status409Conflict,
+            title: "Variant products are not supported here.",
+            detail: "This product has variants. Use the variant workflow instead of the simple-product editor.");
+
     private static IResult ProductDeleteConflict() =>
         Results.Problem(
             statusCode: StatusCodes.Status409Conflict,
@@ -1608,12 +2327,36 @@ public static class AdminCatalogEndpoints
             title: "Product could not be deleted.",
             detail: "The product store is unavailable.");
 
+    /// <summary>SQL Server foreign-key constraint violation.</summary>
+    public const int ForeignKeyViolationErrorNumber = 547;
+
+    /// <summary>SQL Server deadlock victim.</summary>
+    public const int DeadlockVictimErrorNumber = 1205;
+
     /// <summary>Maps a SQL Server foreign-key violation without exposing SQL details.</summary>
-    private static bool IsForeignKeyViolation(DbUpdateException exception)
+    public static bool IsForeignKeyViolation(DbUpdateException exception)
     {
         for (Exception? current = exception; current is not null; current = current.InnerException)
         {
-            if (current is SqlException sql && sql.Number == 547)
+            if (current is SqlException sql && sql.Number == ForeignKeyViolationErrorNumber)
+            {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    /// <summary>SQL Server deadlock victim (1205); safe to surface as retryable unavailable, never raw SQL.</summary>
+    public static bool IsDeadlock(SqlException exception) =>
+        exception.Number == DeadlockVictimErrorNumber;
+
+    /// <summary>SQL Server deadlock victim nested inside a <see cref="DbUpdateException"/>.</summary>
+    public static bool IsDeadlock(DbUpdateException exception)
+    {
+        for (Exception? current = exception; current is not null; current = current.InnerException)
+        {
+            if (current is SqlException sql && sql.Number == DeadlockVictimErrorNumber)
             {
                 return true;
             }

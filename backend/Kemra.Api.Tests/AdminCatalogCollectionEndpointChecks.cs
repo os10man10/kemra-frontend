@@ -19,14 +19,19 @@ namespace Kemra.Api.Tests;
 /// <summary>
 /// Checks for the admin collections slice. Authorization, CSRF, DTO, validation and query
 /// checks never open a connection. SQL-backed checks require the dedicated test connection
-/// whose database name matches the documented separate test database; no database is created,
-/// deleted or modified outside that explicit opt-in, and no connection string is printed.
+/// whose server, database and integrated authentication match the Product P2 gate; no database
+/// is created, deleted or modified outside that explicit opt-in, and no connection string is
+/// printed.
 /// </summary>
 public static class AdminCatalogCollectionEndpointChecks
 {
     // Explicit opt-in for this slice only. ConnectionStrings__Kemra alone never enables it.
     private const string TestConnectionSetting = "KEMRA_ADMIN_CATALOG_TEST_CONNECTION";
     private const string DocumentedTestDatabase = "KemraMigrationCheck_20261126";
+
+    // Same strict server identity required by the Product P2 SQL gate. The database name alone
+    // is never enough to enable SQL-backed checks.
+    private const string RequiredDataSource = "DESKTOP-OJ3U2B4";
 
     private static readonly string[] DtoFields =
     [
@@ -45,13 +50,14 @@ public static class AdminCatalogCollectionEndpointChecks
 
     public static async Task RunAsync(
         Func<string, Func<Task<bool>>, Task> checkAsync,
-        Func<string, Func<WebApplication, HttpClient, Task>, Action<WebApplication>?, string[]?, Task> withAppAsync)
+        Func<string, Func<WebApplication, HttpClient, Task>, Action<WebApplication>?, string[]?, Task> withAppAsync,
+        bool runSql = false)
     {
         var generalConnectionPresent = !string.IsNullOrWhiteSpace(
             Environment.GetEnvironmentVariable("ConnectionStrings__Kemra"));
-        var plan = ResolveSqlTestPlan(
-            generalConnectionPresent,
-            Environment.GetEnvironmentVariable(TestConnectionSetting));
+        var plan = runSql
+            ? ResolveSqlTestPlan(generalConnectionPresent, Environment.GetEnvironmentVariable(TestConnectionSetting))
+            : SqlTestPlan.Skip(generalConnectionPresent, "SQL checks require an explicit SQL-only selector.");
 
         await checkAsync(
             "ConnectionStrings__Kemra alone does not enable the collection SQL test", () =>
@@ -72,12 +78,21 @@ public static class AdminCatalogCollectionEndpointChecks
                 && invalid.SkipReason.Contains("not a valid SQL connection setting", StringComparison.Ordinal));
         });
 
+        await checkAsync("collection SQL gate skips a missing dedicated setting without connecting", () =>
+        {
+            var missing = ResolveSqlTestPlan(generalConnectionPresent: false, dedicatedConnection: null);
+            return Task.FromResult(
+                !missing.ShouldRun
+                && missing.SkipReason.Contains(TestConnectionSetting, StringComparison.Ordinal));
+        });
+
         await checkAsync("collection SQL gate skips a non-documented database without connecting", () =>
         {
             var builder = new SqlConnectionStringBuilder
             {
-                DataSource = "(local)",
-                InitialCatalog = "NotTheDocumentedTestDatabase"
+                DataSource = RequiredDataSource,
+                InitialCatalog = "NotTheDocumentedTestDatabase",
+                IntegratedSecurity = true
             };
             var other = ResolveSqlTestPlan(true, builder.ConnectionString);
             return Task.FromResult(
@@ -85,16 +100,116 @@ public static class AdminCatalogCollectionEndpointChecks
                 && other.SkipReason.Contains("documented separate test database", StringComparison.Ordinal));
         });
 
-        await checkAsync("collection SQL gate accepts the documented database name without connecting", () =>
+        await checkAsync("collection SQL gate rejects (local) as the SQL Server instance without connecting", () =>
         {
             var builder = new SqlConnectionStringBuilder
             {
                 DataSource = "(local)",
-                InitialCatalog = DocumentedTestDatabase
+                InitialCatalog = DocumentedTestDatabase,
+                IntegratedSecurity = true
             };
-            var accepted = ResolveSqlTestPlan(true, builder.ConnectionString);
-            return Task.FromResult(accepted.ShouldRun && accepted.ConnectionString is not null);
+            var plan = ResolveSqlTestPlan(true, builder.ConnectionString);
+            return Task.FromResult(
+                !plan.ShouldRun
+                && plan.SkipReason.Contains($"DataSource must be {RequiredDataSource}", StringComparison.Ordinal));
         });
+
+        await checkAsync("collection SQL gate rejects an unexpected SQL Server instance without connecting", () =>
+        {
+            var builder = new SqlConnectionStringBuilder
+            {
+                DataSource = "UNEXPECTED-SQL-SERVER",
+                InitialCatalog = DocumentedTestDatabase,
+                IntegratedSecurity = true
+            };
+            var plan = ResolveSqlTestPlan(true, builder.ConnectionString);
+            return Task.FromResult(
+                !plan.ShouldRun
+                && plan.SkipReason.Contains($"DataSource must be {RequiredDataSource}", StringComparison.Ordinal));
+        });
+
+        await checkAsync("collection SQL gate rejects IntegratedSecurity=false without connecting", () =>
+        {
+            var builder = new SqlConnectionStringBuilder
+            {
+                DataSource = RequiredDataSource,
+                InitialCatalog = DocumentedTestDatabase,
+                IntegratedSecurity = false,
+                Encrypt = SqlConnectionEncryptOption.Mandatory,
+                TrustServerCertificate = false
+            };
+            var plan = ResolveSqlTestPlan(true, builder.ConnectionString);
+            return Task.FromResult(
+                !plan.ShouldRun
+                && plan.SkipReason.Contains("IntegratedSecurity must be true", StringComparison.Ordinal));
+        });
+
+        await checkAsync("collection SQL gate rejects SQL authentication credentials without connecting", () =>
+        {
+            var builder = new SqlConnectionStringBuilder
+            {
+                DataSource = RequiredDataSource,
+                InitialCatalog = DocumentedTestDatabase,
+                IntegratedSecurity = false,
+                UserID = "sa",
+                Password = "secret",
+                Encrypt = SqlConnectionEncryptOption.Mandatory,
+                TrustServerCertificate = false
+            };
+            var plan = ResolveSqlTestPlan(true, builder.ConnectionString);
+            return Task.FromResult(
+                !plan.ShouldRun
+                && (plan.SkipReason.Contains("IntegratedSecurity must be true", StringComparison.Ordinal)
+                    || plan.SkipReason.Contains("SQL authentication credentials must not be supplied", StringComparison.Ordinal)));
+        });
+
+        await checkAsync("collection SQL gate rejects Encrypt=False without connecting", () =>
+        {
+            var builder = new SqlConnectionStringBuilder
+            {
+                DataSource = RequiredDataSource,
+                InitialCatalog = DocumentedTestDatabase,
+                IntegratedSecurity = true,
+                Encrypt = SqlConnectionEncryptOption.Optional,
+                TrustServerCertificate = false
+            };
+            var plan = ResolveSqlTestPlan(true, builder.ConnectionString);
+            return Task.FromResult(
+                !plan.ShouldRun
+                && plan.SkipReason.Contains("Encrypt must be true", StringComparison.Ordinal));
+        });
+
+        await checkAsync("collection SQL gate rejects TrustServerCertificate=True without connecting", () =>
+        {
+            var builder = new SqlConnectionStringBuilder
+            {
+                DataSource = RequiredDataSource,
+                InitialCatalog = DocumentedTestDatabase,
+                IntegratedSecurity = true,
+                Encrypt = SqlConnectionEncryptOption.Mandatory,
+                TrustServerCertificate = true
+            };
+            var plan = ResolveSqlTestPlan(true, builder.ConnectionString);
+            return Task.FromResult(
+                !plan.ShouldRun
+                && plan.SkipReason.Contains("TrustServerCertificate must be false", StringComparison.Ordinal));
+        });
+
+        await checkAsync(
+            "collection SQL gate accepts the documented server, database and integrated security without connecting",
+            () =>
+            {
+                var builder = new SqlConnectionStringBuilder
+                {
+                    DataSource = RequiredDataSource,
+                    InitialCatalog = DocumentedTestDatabase,
+                    IntegratedSecurity = true,
+                    Encrypt = SqlConnectionEncryptOption.Mandatory,
+                    TrustServerCertificate = false
+                };
+                var accepted = ResolveSqlTestPlan(true, builder.ConnectionString);
+                return Task.FromResult(accepted.ShouldRun && accepted.ConnectionString is not null);
+            });
 
         await checkAsync("admin collection DTO exposes only the six model fields", () =>
         {
@@ -198,7 +313,7 @@ public static class AdminCatalogCollectionEndpointChecks
 
         await checkAsync("admin collection projection is ordered by position then Id and returns DTOs only", () =>
         {
-            var options = new DbContextOptionsBuilder<KemraDbContext>().UseSqlServer().Options;
+            var options = new DbContextOptionsBuilder<KemraDbContext>().UseSqlServer("Server=127.0.0.1;Database=NoDatabase;Integrated Security=true;Encrypt=true;TrustServerCertificate=false;").Options;
             using var db = new KemraDbContext(options);
             var query = AdminCatalogEndpoints.ProjectCollections(db.Collections.AsNoTracking());
             var expression = query.Expression.ToString();
@@ -453,6 +568,33 @@ public static class AdminCatalogCollectionEndpointChecks
             });
         }, AdminCatalogEndpointChecks.ConfigureTestApp, null);
 
+        if (runSql)
+        {
+            await RunSqlIntegrationChecksAsync(checkAsync, withAppAsync, plan);
+        }
+    }
+
+    /// <summary>
+    /// Runs only the SQL-backed Collection integration checks. Used by the dedicated
+    /// admin-collection-sql suite selector; the default full suite continues to run RunAsync.
+    /// </summary>
+    public static async Task RunSqlAsync(
+        Func<string, Func<Task<bool>>, Task> checkAsync,
+        Func<string, Func<WebApplication, HttpClient, Task>, Action<WebApplication>?, string[]?, Task> withAppAsync)
+    {
+        var generalConnectionPresent = !string.IsNullOrWhiteSpace(
+            Environment.GetEnvironmentVariable("ConnectionStrings__Kemra"));
+        var plan = ResolveSqlTestPlan(
+            generalConnectionPresent,
+            Environment.GetEnvironmentVariable(TestConnectionSetting));
+        await RunSqlIntegrationChecksAsync(checkAsync, withAppAsync, plan);
+    }
+
+    private static async Task RunSqlIntegrationChecksAsync(
+        Func<string, Func<Task<bool>>, Task> checkAsync,
+        Func<string, Func<WebApplication, HttpClient, Task>, Action<WebApplication>?, string[]?, Task> withAppAsync,
+        SqlTestPlan plan)
+    {
         if (plan.ShouldRun)
         {
             string[] appArgs = [$"--ConnectionStrings:Kemra={plan.ConnectionString}"];
@@ -732,37 +874,56 @@ public static class AdminCatalogCollectionEndpointChecks
                 }
                 finally
                 {
-                    if (bannerId is not null || mediaAssetId is not null
-                        || createdId is not null || otherId is not null)
+                    Exception? cleanupException = null;
+                    try
                     {
-                        using var scope = app.Services.CreateScope();
-                        var db = scope.ServiceProvider.GetRequiredService<KemraDbContext>();
-
-                        if (bannerId is not null)
+                        if (bannerId is not null || mediaAssetId is not null
+                            || createdId is not null || otherId is not null)
                         {
-                            var banner = await db.Banners.FindAsync(new object[] { bannerId.Value });
-                            if (banner is not null) db.Banners.Remove(banner);
-                        }
+                            using var scope = app.Services.CreateScope();
+                            var db = scope.ServiceProvider.GetRequiredService<KemraDbContext>();
 
-                        var ids = new[] { createdId, otherId }
-                            .Where(id => id.HasValue)
-                            .Select(id => id!.Value)
-                            .ToArray();
-                        if (ids.Length > 0)
-                        {
-                            var leftovers = await db.Collections
-                                .Where(collection => ids.Contains(collection.Id))
-                                .ToListAsync();
-                            if (leftovers.Count > 0) db.Collections.RemoveRange(leftovers);
-                        }
+                            if (bannerId is not null)
+                            {
+                                var banner = await db.Banners.FindAsync(new object[] { bannerId.Value });
+                                if (banner is not null) db.Banners.Remove(banner);
+                            }
 
-                        if (mediaAssetId is not null)
-                        {
-                            var media = await db.MediaAssets.FindAsync(new object[] { mediaAssetId.Value });
-                            if (media is not null) db.MediaAssets.Remove(media);
-                        }
+                            var ids = new[] { createdId, otherId }
+                                .Where(id => id.HasValue)
+                                .Select(id => id!.Value)
+                                .ToArray();
+                            if (ids.Length > 0)
+                            {
+                                var leftovers = await db.Collections
+                                    .Where(collection => ids.Contains(collection.Id))
+                                    .ToListAsync();
+                                if (leftovers.Count > 0) db.Collections.RemoveRange(leftovers);
+                            }
 
-                        await db.SaveChangesAsync();
+                            if (mediaAssetId is not null)
+                            {
+                                var media = await db.MediaAssets.FindAsync(new object[] { mediaAssetId.Value });
+                                if (media is not null) db.MediaAssets.Remove(media);
+                            }
+
+                            await db.SaveChangesAsync();
+                        }
+                    }
+                    catch (Exception exception)
+                    {
+                        cleanupException = exception;
+                    }
+
+                    if (cleanupException is not null)
+                    {
+                        // Product P2 convention: keep the cleanup failure visible without
+                        // replacing the check failures that already ran above.
+                        await checkAsync("test-owned collection cleanup does not fail after SQL checks", () =>
+                            Task.FromException<bool>(new InvalidOperationException(
+                                "Test-owned cleanup failed after collection SQL checks." +
+                                Environment.NewLine + "Cleanup exception: " + cleanupException,
+                                cleanupException)));
                     }
                 }
             }, AdminCatalogEndpointChecks.ConfigureTestApp, appArgs);
@@ -775,35 +936,20 @@ public static class AdminCatalogCollectionEndpointChecks
         }
     }
 
+    /// <summary>
+    /// Decides whether the SQL-backed collection checks may run. Presence of the general
+    /// connection string is recorded but never used to enable them. The dedicated setting must
+    /// name the documented test database on the required server with integrated security; these
+    /// values are parsed without opening a connection.
+    /// </summary>
     private static SqlTestPlan ResolveSqlTestPlan(
         bool generalConnectionPresent,
         string? dedicatedConnection)
     {
-        if (string.IsNullOrWhiteSpace(dedicatedConnection))
-        {
-            return SqlTestPlan.Skip(generalConnectionPresent, $"{TestConnectionSetting} is not configured");
-        }
-
-        string databaseName;
-        try
-        {
-            databaseName = new SqlConnectionStringBuilder(dedicatedConnection).InitialCatalog;
-        }
-        catch (ArgumentException)
-        {
-            return SqlTestPlan.Skip(
-                generalConnectionPresent,
-                $"{TestConnectionSetting} is not a valid SQL connection setting");
-        }
-
-        if (!string.Equals(databaseName, DocumentedTestDatabase, StringComparison.OrdinalIgnoreCase))
-        {
-            return SqlTestPlan.Skip(
-                generalConnectionPresent,
-                "the configured database is not the documented separate test database");
-        }
-
-        return SqlTestPlan.Run(generalConnectionPresent, dedicatedConnection);
+        var result = SqlTestConnectionGate.Evaluate(dedicatedConnection);
+        return result.IsAccepted
+            ? SqlTestPlan.Run(generalConnectionPresent, result.ConnectionString!)
+            : SqlTestPlan.Skip(generalConnectionPresent, result.Reason);
     }
 
     private sealed record SqlTestPlan(

@@ -1,151 +1,272 @@
-import { storeCategories } from "../data/storeCategories";
-import { applyAdminCatalogChanges } from "../pages/Admin/adminCatalog";
+// Public storefront catalog service.
+//
+// Source of truth: the REAL Kemra.Api public catalog endpoints. NO dummyjson, NO silent
+// mock/static fallback, NO fabricated products. A failed request surfaces a clean error
+// (not an empty-as-success array, not stale data). Admin Dashboard localStorage preview is
+// NOT consulted here; admin modules import applyAdminCatalogChanges separately (WP1).
+//
+// Kemra endpoints (inspected CatalogEndpoints / CatalogDtos; camelCase JSON):
+//   GET {base}/api/v1/catalog/categories                 -> CategoryListItemDto[]
+//   GET {base}/api/v1/catalog/products                   -> ProductListResponseDto
+//   GET {base}/api/v1/catalog/products/{id}              -> ProductDetailDto | 404
+//
+// Only supported query params are sent: search, categorySlug, collectionSlug, audienceCode, page, pageSize.
 
-const API_BASE_URL = (import.meta.env.VITE_API_BASE_URL || "https://dummyjson.com").replace(/\/+$/, "");
-const CATEGORY_CACHE_TTL_MS = 30_000;
-const apiCategoryCache = new Map();
-const apiCategoryRequests = new Map();
+import { KEMRA_CATALOG_PREFIX, resolveProductsApiBaseUrl, ProductsApiConfigError } from "./productsApiBaseUrl.js";
 
-async function requestProducts(path, signal) {
-  const response = await fetch(`${API_BASE_URL}${path}`, { signal });
-  if (!response.ok) throw new Error("Product request failed");
-  return response.json();
+const __env = import.meta.env ?? {};
+const API_BASE_URL = resolveProductsApiBaseUrl(__env.VITE_API_BASE_URL, { prod: __env.PROD === true });
+const CATALOG_BASE = `${API_BASE_URL}${KEMRA_CATALOG_PREFIX}`;
+
+// Backend publication contract. Public catalog already returns only published + visible + sellable;
+// NO active/unlisted assumptions (those are admin-only legacy; see WP1). Preserve as-is.
+export const PUBLIC_PUBLICATION_STATUS = "published";
+
+export class CatalogRequestError extends Error {
+  constructor(message, { status = null, cause = null } = {}) {
+    super(message);
+    this.name = "CatalogRequestError";
+    this.status = status;
+    if (cause) this.cause = cause;
+  }
+}
+export class ProductNotFoundError extends CatalogRequestError {
+  constructor(id) {
+    super("This product is not part of the Kemra collection.", { status: 404 });
+    this.name = "ProductNotFoundError";
+    this.productId = id;
+  }
 }
 
-function waitForRequest(sharedRequest, signal) {
-  if (!signal) return sharedRequest;
-  if (signal.aborted) {
-    return Promise.reject(new DOMException("The request was aborted", "AbortError"));
+// ---------- URL ----------
+function buildUrl(path, params = {}) {
+  // relative or absolute; CATALOG_BASE already has no trailing slash; no duplicated /api/v1.
+  const final = `${CATALOG_BASE}${path}`;
+  const qs = new URLSearchParams();
+  for (const [key, value] of Object.entries(params)) {
+    if (value === undefined || value === null || value === "") continue;
+    qs.set(key, String(value));
   }
+  const query = qs.toString();
+  return query ? `${final}?${query}` : final;
+}
 
-  return new Promise((resolve, reject) => {
-    let settled = false;
+async function requestCatalog(path, { signal, params } = {}) {
+  let response;
+  try {
+    response = await fetch(buildUrl(path, params), {
+      signal,
+      headers: { Accept: "application/json" },
+      credentials: "same-origin",
+    });
+  } catch (error) {
+    if (error?.name === "AbortError") throw error;
+    throw new CatalogRequestError("The KEMRA catalog service is unavailable. Please try again.", { cause: error });
+  }
+  if (!response.ok) {
+    const err = new CatalogRequestError("The KEMRA catalog request failed. Please try again.", { status: response.status });
+    err.status = response.status;
+    throw err;
+  }
+  try {
+    return await response.json();
+  } catch (error) {
+    throw new CatalogRequestError("The KEMRA catalog returned an unreadable response.", { cause: error });
+  }
+}
 
-    const cleanup = () => signal.removeEventListener("abort", handleAbort);
-    const handleAbort = () => {
-      if (settled) return;
-      settled = true;
-      cleanup();
-      reject(new DOMException("The request was aborted", "AbortError"));
-    };
+// ---------- adapters (backend DTO -> stable storefront shape; no invented fields/IDs) ----------
+function strOrNull(v) { return typeof v === "string" && v.length > 0 ? v : null; }
+function numOrNull(v) { const n = Number(v); return Number.isFinite(n) ? n : null; }
 
-    signal.addEventListener("abort", handleAbort, { once: true });
-    sharedRequest.then(
-      (value) => {
-        if (settled) return;
-        settled = true;
-        cleanup();
-        resolve(value);
-      },
-      (error) => {
-        if (settled) return;
-        settled = true;
-        cleanup();
-        reject(error);
+function optionMapFromKemra(options) {
+  // ProductVariantOptionDto[] -> { groupKey: value }
+  const map = {};
+  if (Array.isArray(options)) {
+    for (const o of options) {
+      const key = o?.GroupKey ?? o?.groupKey;
+      const value = o?.Value ?? o?.value;
+      if (key != null && value != null) map[String(key)] = String(value);
+    }
+  } else if (options && typeof options === "object") {
+    for (const [k, v] of Object.entries(options)) map[k] = v == null ? "" : String(v);
+  }
+  return map;
+}
+
+function variantGroupsFromKemra(product) {
+  const groups = new Map();
+  const variants = Array.isArray(product?.Variants ?? product?.variants) ? (product.Variants ?? product.variants) : [];
+  for (const variant of variants) {
+    const opts = variant?.Options ?? variant?.options ?? [];
+    if (!Array.isArray(opts)) continue;
+    for (const o of opts) {
+      const key = o?.GroupKey ?? o?.groupKey;
+      if (key == null) continue;
+      const groupKey = String(key);
+      if (!groups.has(groupKey)) {
+        groups.set(groupKey, { key: groupKey, label: o?.GroupLabel ?? o?.groupLabel ?? groupKey, options: new Map() });
       }
-    );
-  });
-}
-
-async function getProductsForApiCategory(category, signal) {
-  if (signal?.aborted) throw new DOMException("The request was aborted", "AbortError");
-
-  const cached = apiCategoryCache.get(category);
-  if (cached && Date.now() - cached.savedAt < CATEGORY_CACHE_TTL_MS) {
-    return cached.products;
+      const value = o?.Value ?? o?.value;
+      if (value == null) continue;
+      const valKey = String(value);
+      if (!groups.get(groupKey).options.has(valKey)) {
+        groups.get(groupKey).options.set(valKey, { value: valKey, label: o?.Label ?? o?.label ?? valKey, swatch: o?.Swatch ?? o?.swatch ?? null });
+      }
+    }
   }
+  return [...groups.values()].map((g) => ({ key: g.key, label: g.label, options: [...g.options.values()] }));
+}
 
-  let sharedRequest = apiCategoryRequests.get(category);
-  if (!sharedRequest) {
-    sharedRequest = requestProducts(`/products/category/${encodeURIComponent(category)}?limit=0`)
-      .then((data) => {
-        const products = data.products || [];
-        apiCategoryCache.set(category, { products, savedAt: Date.now() });
-        return products;
-      })
-      .finally(() => apiCategoryRequests.delete(category));
-    apiCategoryRequests.set(category, sharedRequest);
+function imagesFromKemra(p) {
+  const imgs = p?.Images ?? p?.images ?? [];
+  const urls = [];
+  if (Array.isArray(imgs)) {
+    for (const im of imgs) {
+      const u = im?.Url ?? im?.url ?? (typeof im === "string" ? im : null);
+      if (u) urls.push(u);
+    }
   }
-
-  return waitForRequest(sharedRequest, signal);
+  return urls;
 }
 
-export async function getProducts({ limit = 0, signal, includeUnpublished = false } = {}) {
-  const groupedProducts = await Promise.all(
-    storeCategories.map(({ slug }) => getProductsByCategory(slug, { limit: 0, signal, includeUnpublished }))
-  );
-  const products = groupedProducts.flat();
-  return limit > 0 ? products.slice(0, limit) : products;
-}
-
-export async function getProductsByCategory(category, { audience, limit, signal, includeUnpublished = false } = {}) {
-  const storeCategory = storeCategories.find((item) => item.slug === category);
-  if (!storeCategory) throw new Error("This collection is not available in the Kemra store.");
-  if (signal?.aborted) throw new DOMException("The request was aborted", "AbortError");
-
-  const audienceKey = audience?.trim().toLowerCase() || "";
-  const audienceMap = storeCategory.audienceProductCategories || {};
-  const hasAudienceMapping = audienceKey !== ""
-    && Object.prototype.hasOwnProperty.call(audienceMap, audienceKey);
-  const apiCategories = hasAudienceMapping
-    ? audienceMap[audienceKey]
-    : storeCategory.productCategories;
-  const productGroups = await Promise.all(
-    apiCategories.map((apiCategory) => getProductsForApiCategory(apiCategory, signal))
-  );
-  const apiProducts = productGroups.flatMap((group, index) => {
-    const apiCategory = apiCategories[index];
-    const inferredAudience = Object.entries(audienceMap)
-      .find(([, mappedCategories]) => mappedCategories.includes(apiCategory))?.[0];
-
-    return group.map((product) => ({
-      ...product,
-      storeCollection: category,
-      ...(inferredAudience ? { audience: inferredAudience } : {}),
-    }));
-  });
-  const catalogProducts = applyAdminCatalogChanges(apiProducts, category, { includeUnpublished });
-  const products = hasAudienceMapping
-    ? catalogProducts.filter((product) => {
-        const productAudience = product.audience || product.gender || product.targetAudience;
-        if (!productAudience) return false;
-        const normalizedAudiences = Array.isArray(productAudience)
-          ? productAudience.map((value) => String(value).toLowerCase())
-          : String(productAudience).toLowerCase().split(/[\s,;/|]+/);
-        return normalizedAudiences.includes(audienceKey);
-      })
-    : catalogProducts;
-
-  return limit > 0 ? products.slice(0, limit) : products;
-}
-
-export async function searchProducts(query, { limit, signal } = {}) {
-  const normalizedQuery = query.trim().toLocaleLowerCase();
-  const catalog = await getProducts({ signal });
-  const products = catalog.filter((product) => {
-    const searchableText = [product.title, product.description, product.brand, product.category, product.audience, ...(product.tags || [])]
-      .filter(Boolean)
-      .join(" ")
-      .toLocaleLowerCase();
-    return searchableText.includes(normalizedQuery);
-  });
+function adaptVariant(v) {
   return {
-    products: limit === undefined || limit === 0 ? products : products.slice(0, limit),
-    total: products.length,
+    id: v?.Id ?? v?.id,                    // preserve variant ID exactly
+    sku: strOrNull(v?.Sku ?? v?.sku),
+    barcode: strOrNull(v?.Barcode ?? v?.barcode),
+    price: numOrNull(v?.Price ?? v?.price) ?? 0,
+    compareAtPrice: numOrNull(v?.CompareAtPrice ?? v?.compareAtPrice),
+    options: optionMapFromKemra(v?.Options ?? v?.options), // key-value for existing productVariants.js
+    // Kemra public API does NOT return stock/inventory; do NOT invent it. null = unknown.
+    stock: numOrNull(v?.Stock ?? v?.stock),
+    isActive: v?.IsActive ?? v?.isActive ?? true,
   };
 }
 
-export function getProduct(id, { signal } = {}) {
-  return getProducts({ signal, includeUnpublished: true }).then((products) => {
-    const product = products.find((item) => String(item.id) === String(id));
-    if (!product || ["draft", "archived"].includes(product.publicationStatus)) {
-      throw new Error("This product is not part of the Kemra collection.");
-    }
-    return product;
+export function adaptProductListItem(p) {
+  const price = p?.Price ?? p?.price ?? {};
+  const min = numOrNull(price?.Min ?? price?.min ?? p?.price) ?? 0;
+  const max = numOrNull(price?.Max ?? price?.max ?? p?.price) ?? min;
+  const imageUrl = strOrNull(p?.ImageUrl ?? p?.imageUrl ?? (Array.isArray(p?.images) ? p.images[0]?.url ?? p.images[0] : null) ?? p?.thumbnail);
+  const categorySlug = p?.CategorySlug ?? p?.categorySlug ?? p?.category ?? null;
+  const audienceCode = p?.AudienceCode ?? p?.audienceCode ?? p?.audience ?? null;
+  return {
+    id: p?.Id ?? p?.id,                    // preserve product ID exactly
+    slug: strOrNull(p?.Slug ?? p?.slug),
+    title: p?.Title ?? p?.title ?? "",
+    name: p?.Title ?? p?.title ?? "",
+    brand: strOrNull(p?.Brand ?? p?.brand),
+    description: p?.Description ?? p?.description ?? null,
+    categorySlug, categoryName: p?.CategoryName ?? p?.categoryName ?? null,
+    category: categorySlug, storeCollection: categorySlug,
+    audience: audienceCode, audienceCode,
+    publicationStatus: p?.PublicationStatus ?? p?.publicationStatus ?? PUBLIC_PUBLICATION_STATUS,
+    price: min, priceMax: max, compareAtPrice: numOrNull(p?.CompareAtPrice ?? p?.compareAtPrice),
+    thumbnail: imageUrl, imageUrl,
+    images: imageUrl ? [imageUrl] : [],
+    stock: numOrNull(p?.Stock ?? p?.stock),  // backend does not expose stock; null = unknown
+    isComingSoon: p?.IsComingSoon ?? p?.isComingSoon ?? false,
+  };
+}
+
+export function adaptProductDetail(p) {
+  const images = imagesFromKemra(p);
+  const variantsRaw = Array.isArray(p?.Variants ?? p?.variants) ? (p.Variants ?? p.variants) : [];
+  const variants = variantsRaw.map(adaptVariant);
+  const price = p?.Price ?? p?.price ?? {};
+  const min = numOrNull(price?.Min ?? price?.min ?? p?.price) ?? (variants.length ? Math.min(...variants.map((v) => v.price)) : 0);
+  const max = numOrNull(price?.Max ?? price?.max ?? p?.price) ?? (variants.length ? Math.max(...variants.map((v) => v.price)) : min);
+  const categorySlug = p?.Category?.Slug ?? p?.category?.slug ?? p?.categorySlug ?? p?.category ?? null;
+  const categoryName = p?.Category?.Name ?? p?.category?.name ?? p?.categoryName ?? null;
+  const audienceCode = p?.Audience?.Code ?? p?.audience?.code ?? p?.audienceCode ?? p?.audience ?? null;
+  return {
+    id: p?.Id ?? p?.id,
+    slug: strOrNull(p?.Slug ?? p?.slug),
+    title: p?.Title ?? p?.title ?? "",
+    name: p?.Title ?? p?.title ?? "",
+    brand: strOrNull(p?.Brand ?? p?.brand),
+    description: p?.Description ?? p?.description ?? null,
+    categorySlug, categoryName, category: categorySlug, storeCollection: categorySlug,
+    audience: audienceCode, audienceCode,
+    audienceLabel: p?.Audience?.Label ?? p?.audience?.label ?? null,
+    publicationStatus: p?.PublicationStatus ?? p?.publicationStatus ?? PUBLIC_PUBLICATION_STATUS,
+    price: min, priceMax: max, compareAtPrice: numOrNull(p?.CompareAtPrice ?? p?.compareAtPrice),
+    thumbnail: images[0] ?? null, imageUrl: images[0] ?? null,
+    images,                                 // string[] of real image URLs; [] if none (no fabricated image)
+    variants,                               // real ProductVariantDto; no invented variants; no stock invented
+    variantOptions: variantGroupsFromKemra(p), // derived from real returned variant options
+    stock: numOrNull(p?.Stock ?? p?.stock),  // backend does not expose stock; null = unknown
+  };
+}
+
+export function adaptCategory(c) {
+  return {
+    id: c?.Id ?? c?.id,
+    slug: c?.Slug ?? c?.slug ?? "",
+    name: c?.Name ?? c?.name ?? "",
+    position: numOrNull(c?.Position ?? c?.position) ?? 0,
+    isComingSoon: c?.IsComingSoon ?? c?.isComingSoon ?? false,
+    // Kemra returns only visible categories (IsVisible not returned); not fabricated.
+  };
+}
+
+// ---------- API ----------
+export async function getProducts({ limit = 0, page = 1, pageSize, signal } = {}) {
+  const size = limit > 0 ? limit : (pageSize ?? (limit === 0 ? undefined : undefined));
+  const data = await requestCatalog("/products", {
+    signal,
+    params: { page, pageSize: size, ...(limit > 0 ? { pageSize: limit } : {}) },
   });
+  const items = Array.isArray(data?.Items ?? data?.items) ? (data.Items ?? data.items) : (Array.isArray(data) ? data : []);
+  const products = items.map(adaptProductListItem);
+  // Kemra returns only published+visible; includeUnpublished is retained for caller compatibility, NOT used to fabricate.
+  return limit > 0 ? products.slice(0, limit) : products;
+}
+
+export async function getProductsByCategory(category, { audience, limit, page, pageSize, collectionSlug, signal } = {}) {
+  const data = await requestCatalog("/products", {
+    signal,
+    params: {
+      categorySlug: category,
+      collectionSlug,
+      audienceCode: audience || undefined, // actual backend param; NOT invented
+      page, pageSize: pageSize ?? (limit && limit > 0 ? limit : undefined),
+      ...(limit > 0 ? { pageSize: limit } : {}),
+    },
+  });
+  const items = Array.isArray(data?.Items ?? data?.items) ? (data.Items ?? data.items) : (Array.isArray(data) ? data : []);
+  let products = items.map(adaptProductListItem);
+  return limit > 0 ? products.slice(0, limit) : products;
+}
+
+export async function searchProducts(query, { limit, page, pageSize, categorySlug, collectionSlug, audienceCode, signal } = {}) {
+  const data = await requestCatalog("/products", {
+    signal,
+    params: { search: query.trim(), categorySlug, collectionSlug, audienceCode, page, pageSize },
+  });
+  const items = Array.isArray(data?.Items ?? data?.items) ? (data.Items ?? data.items) : (Array.isArray(data) ? data : []);
+  let products = items.map(adaptProductListItem);
+  const total = numOrNull(data?.Total ?? data?.total) ?? products.length;
+  if (limit > 0) products = products.slice(0, limit);
+  return { products, total, page: data?.Page ?? data?.page ?? null, pageSize: data?.PageSize ?? data?.pageSize ?? null, totalPages: data?.TotalPages ?? data?.totalPages ?? null };
+}
+
+export async function getProduct(id, { signal } = {}) {
+  try {
+    const data = await requestCatalog(`/products/${encodeURIComponent(String(id))}`, { signal });
+    return adaptProductDetail(data);
+  } catch (error) {
+    if (error?.name === "AbortError") throw error;
+    if (error instanceof CatalogRequestError && error.status === 404) throw new ProductNotFoundError(id);
+    throw error;
+  }
 }
 
 export async function getProductCategories({ signal } = {}) {
-  if (signal?.aborted) throw new DOMException("The request was aborted", "AbortError");
-  return storeCategories;
+  const data = await requestCatalog("/categories", { signal });
+  const items = Array.isArray(data) ? data : (Array.isArray(data?.items) ? data.items : []);
+  return items.map(adaptCategory).filter((c) => c.slug);
 }
+
+export { ProductsApiConfigError };

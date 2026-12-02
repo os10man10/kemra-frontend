@@ -68,7 +68,7 @@ export function CartProvider({ children }) {
             if (managedVariants && !variant) return [];
             const inventory = managedVariants
               ? getProductVariantInventory(product, item.variants || {})
-              : { stock: Number.isFinite(Number(product.stock)) ? Math.max(0, Number(product.stock)) : null, price: Number(product.price) };
+              : { stock: (product.stock != null && Number.isFinite(Number(product.stock))) ? Math.max(0, Number(product.stock)) : null, price: Number(product.price) };
             const inventoryKey = managedVariants
               ? `${product.id}:${Object.entries(item.variants || {}).sort(([left], [right]) => left.localeCompare(right)).map(([key, value]) => `${key}:${value}`).join("|")}`
               : String(item.productId);
@@ -107,7 +107,7 @@ export function CartProvider({ children }) {
     const matchingVariant = managedVariants ? getProductVariant(product, variants) : null;
     const inventory = managedVariants
       ? getProductVariantInventory(product, variants)
-      : { stock: Number.isFinite(Number(product.stock)) ? Math.max(0, Number(product.stock)) : null, price: Number(product.price) };
+      : { stock: (product.stock != null && Number.isFinite(Number(product.stock))) ? Math.max(0, Number(product.stock)) : null, price: Number(product.price) };
     const stock = managedVariants && !matchingVariant ? 0 : inventory.stock;
     const price = inventory.price;
     const variantKey = Object.keys(variants)

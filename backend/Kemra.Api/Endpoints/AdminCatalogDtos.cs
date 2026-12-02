@@ -89,24 +89,35 @@ public sealed record AdminCollectionValues(
     bool HomeEnabled);
 
 /// <summary>
-/// Admin product list item. Only flat product columns the admin list needs; no Id-adjacent
-/// EF navigations, RowVersion, import keys, variants, images or option groups are returned.
+/// Admin product list item. Flat product columns plus the simple-product read fields the
+/// admin list needs: category/audience labels, primary image and product-level inventory.
+/// RowVersion, import keys, EF navigations and option groups are never returned.
 /// </summary>
 public sealed record AdminProductListItemDto(
     int Id,
     string Title,
     string? Brand,
     int CategoryId,
+    string? CategorySlug,
+    string? CategoryName,
     int AudienceId,
+    string? AudienceCode,
     decimal Price,
     decimal? CompareAtPrice,
     decimal? CostPerItem,
     string PublicationStatus,
-    string? SeoHandle);
+    string? SeoHandle,
+    string? Tags,
+    string? PrimaryImageUrl,
+    int? InventoryQuantity,
+    int? ReservedQuantity,
+    bool HasVariants);
 
 /// <summary>
 /// Create payload for an admin product. Source and SourceKey are server-owned import identity
 /// and are intentionally not accepted. PublicationStatus defaults to draft when omitted.
+/// Images are ordered external http(s) URLs; the first one is the primary image.
+/// InventoryQuantity is the product-level OnHand value for a simple product.
 /// </summary>
 public sealed record AdminCreateProductRequest(
     string? Title,
@@ -121,7 +132,9 @@ public sealed record AdminCreateProductRequest(
     string? SeoDescription,
     string? SeoHandle,
     string? PublicationStatus,
-    string? Tags);
+    string? Tags,
+    IReadOnlyList<string>? Images = null,
+    int? InventoryQuantity = null);
 
 /// <summary>Validated, normalised product values. Never bound from JSON.</summary>
 public sealed record AdminProductCreateValues(
@@ -137,7 +150,9 @@ public sealed record AdminProductCreateValues(
     string? SeoDescription,
     string? SeoHandle,
     string PublicationStatus,
-    string? Tags);
+    string? Tags,
+    IReadOnlyList<string>? Images,
+    int? InventoryQuantity);
 
 /// <summary>
 /// Full product details for an administrator. Concurrency state travels in ETag headers;
@@ -147,7 +162,10 @@ public sealed record AdminProductDetailDto(
     int Id,
     string Title,
     int CategoryId,
+    string? CategorySlug,
+    string? CategoryName,
     int AudienceId,
+    string? AudienceCode,
     decimal Price,
     decimal? CompareAtPrice,
     decimal? CostPerItem,
@@ -157,11 +175,18 @@ public sealed record AdminProductDetailDto(
     string? SeoDescription,
     string? SeoHandle,
     string PublicationStatus,
-    string? Tags);
+    string? Tags,
+    IReadOnlyList<string> Images,
+    string? PrimaryImageUrl,
+    int? InventoryQuantity,
+    int? ReservedQuantity,
+    bool HasVariants);
 
 /// <summary>
 /// Full-replacement PUT payload. No Id, Source, SourceKey or RowVersion can be bound from JSON.
 /// The same normalised product fields used by P1 are accepted; unlisted is not.
+/// Images null preserves the existing gallery; an empty array clears it. InventoryQuantity null
+/// preserves existing stock; a value creates or replaces the product-level OnHand quantity.
 /// </summary>
 public sealed record AdminUpdateProductRequest(
     string? Title,
@@ -176,4 +201,6 @@ public sealed record AdminUpdateProductRequest(
     string? SeoDescription,
     string? SeoHandle,
     string? PublicationStatus,
-    string? Tags);
+    string? Tags,
+    IReadOnlyList<string>? Images = null,
+    int? InventoryQuantity = null);

@@ -22,15 +22,17 @@ public static class AdminProductP2EndpointChecks
 {
     private static readonly string[] DetailFields =
     [
-        "AudienceId", "Brand", "CategoryId", "CompareAtPrice", "CostPerItem", "Description",
-        "Id", "Price", "PublicationStatus", "SeoDescription", "SeoHandle", "SeoTitle", "Tags",
-        "Title"
+        "AudienceCode", "AudienceId", "Brand", "CategoryId", "CategoryName", "CategorySlug",
+        "CompareAtPrice", "CostPerItem", "Description", "HasVariants", "Id", "Images",
+        "InventoryQuantity", "Price", "PrimaryImageUrl", "PublicationStatus", "ReservedQuantity",
+        "SeoDescription", "SeoHandle", "SeoTitle", "Tags", "Title"
     ];
 
     private static readonly string[] UpdateRequestFields =
     [
         "AudienceId", "Brand", "CategoryId", "CompareAtPrice", "CostPerItem", "Description",
-        "Price", "PublicationStatus", "SeoDescription", "SeoHandle", "SeoTitle", "Tags", "Title"
+        "Images", "InventoryQuantity", "Price", "PublicationStatus", "SeoDescription",
+        "SeoHandle", "SeoTitle", "Tags", "Title"
     ];
 
     public static async Task RunAsync(
@@ -678,7 +680,9 @@ public static class AdminProductP2EndpointChecks
             null,
             "updated-product",
             null,
-            "fragrance");
+            "fragrance",
+            ["https://cdn.example.test/updated.jpg"],
+            7);
 
     private static HttpRequest Context(string? ifMatch = null)
     {

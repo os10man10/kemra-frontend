@@ -27,7 +27,7 @@ public static class BannerModelChecks
     public static async Task RunAsync(Func<string, Func<Task<bool>>, Task> checkAsync)
     {
         var options = new DbContextOptionsBuilder<KemraDbContext>()
-            .UseSqlServer()
+            .UseSqlServer("Server=127.0.0.1;Database=NoDatabase;Integrated Security=true;Encrypt=true;TrustServerCertificate=false;")
             .Options;
 
         using var context = new KemraDbContext(options);

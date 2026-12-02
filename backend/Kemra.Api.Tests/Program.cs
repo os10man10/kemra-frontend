@@ -15,7 +15,22 @@ var failures = new List<string>();
 
 // Optional individual suite selection. Validate before starting any app or accessing a database.
 const string P2SqlSuite = "admin-product-p2-sql";
+const string P2DeleteSqlSuite = "admin-product-delete-sql";
+const string P1UnitSuite = "admin-product-p1-unit";
 const string P2UnitSuite = "admin-product-p2-unit";
+const string CategorySqlSuite = "admin-category-sql";
+const string CollectionSqlSuite = "admin-collection-sql";
+const string SqlGatePolicySuite = "admin-sql-gate-policy";
+const string Phase14cSqlSuite = "admin-catalog-phase-1-4c-sql";
+const string TransportSecuritySuite = "transport-security";
+const string AdminCatalogHttpContractSuite = "admin-catalog-http-contract";
+const string CatalogSqlSuite = "admin-catalog-public-sql";
+const string AdminOwnerSessionSuite = "admin-owner-session";
+const string AdminReadinessSuite = "admin-readiness";
+const string AdminCatalogIntegritySuite = "admin-catalog-integrity";
+const string SmokeIsolationSuite = "admin-smoke-isolation";
+const string TestSelectorDispatchSuite = "test-selector-dispatch";
+const string KemraHttpE2ESuite = "admin-kemra-http-e2e";
 string? selectedSuite = null;
 for (var index = 0; index < args.Length; index++)
 {
@@ -26,7 +41,7 @@ for (var index = 0; index < args.Length; index++)
             || string.IsNullOrWhiteSpace(args[index + 1])
             || args[index + 1].StartsWith("--", StringComparison.Ordinal))
         {
-            Console.Error.WriteLine("--suite requires a suite name. Supported suites: admin-product-p2-sql, admin-product-p2-unit.");
+            Console.Error.WriteLine("--suite requires a suite name. Supported suites: admin-product-p2-sql, admin-product-delete-sql, admin-product-p1-unit, admin-product-p2-unit, admin-category-sql, admin-collection-sql, admin-sql-gate-policy, admin-catalog-phase-1-4c-sql, transport-security, admin-catalog-http-contract, admin-catalog-public-sql, admin-owner-session, admin-readiness, admin-catalog-integrity, admin-smoke-isolation.");
             return 1;
         }
 
@@ -52,9 +67,24 @@ for (var index = 0; index < args.Length; index++)
 
 if (selectedSuite is not null
     && !string.Equals(selectedSuite, P2SqlSuite, StringComparison.Ordinal)
-    && !string.Equals(selectedSuite, P2UnitSuite, StringComparison.Ordinal))
+    && !string.Equals(selectedSuite, P2DeleteSqlSuite, StringComparison.Ordinal)
+    && !string.Equals(selectedSuite, P1UnitSuite, StringComparison.Ordinal)
+    && !string.Equals(selectedSuite, P2UnitSuite, StringComparison.Ordinal)
+    && !string.Equals(selectedSuite, CategorySqlSuite, StringComparison.Ordinal)
+    && !string.Equals(selectedSuite, CollectionSqlSuite, StringComparison.Ordinal)
+    && !string.Equals(selectedSuite, SqlGatePolicySuite, StringComparison.Ordinal)
+    && !string.Equals(selectedSuite, Phase14cSqlSuite, StringComparison.Ordinal)
+    && !string.Equals(selectedSuite, TransportSecuritySuite, StringComparison.Ordinal)
+    && !string.Equals(selectedSuite, AdminCatalogHttpContractSuite, StringComparison.Ordinal)
+    && !string.Equals(selectedSuite, CatalogSqlSuite, StringComparison.Ordinal)
+    && !string.Equals(selectedSuite, AdminOwnerSessionSuite, StringComparison.Ordinal)
+    && !string.Equals(selectedSuite, AdminReadinessSuite, StringComparison.Ordinal)
+    && !string.Equals(selectedSuite, AdminCatalogIntegritySuite, StringComparison.Ordinal)
+    && !string.Equals(selectedSuite, SmokeIsolationSuite, StringComparison.Ordinal)
+    && !string.Equals(selectedSuite, TestSelectorDispatchSuite, StringComparison.Ordinal)
+    && !string.Equals(selectedSuite, KemraHttpE2ESuite, StringComparison.Ordinal))
 {
-    Console.Error.WriteLine("Unknown test suite. Supported suites: admin-product-p2-sql, admin-product-p2-unit.");
+    Console.Error.WriteLine("Unknown test suite. Supported suites: admin-product-p2-sql, admin-product-delete-sql, admin-product-p1-unit, admin-product-p2-unit, admin-category-sql, admin-collection-sql, admin-sql-gate-policy, admin-catalog-phase-1-4c-sql, transport-security, admin-catalog-http-contract, admin-catalog-public-sql, admin-owner-session, admin-readiness, admin-catalog-integrity, admin-smoke-isolation.");
     return 1;
 }
 
@@ -110,6 +140,30 @@ async Task WithAppAsync(
         // Windows Event Log access. SmokeIsolationChecks also clears the provider list.
         "--Logging:EventLog:LogLevel:Default=None"
     };
+
+    // Capture ORIGINAL process-level values FIRST, before any clearing.
+    var previousConnectionStrings = Environment.GetEnvironmentVariable("ConnectionStrings__Kemra");
+    var previousDedicatedSql = Environment.GetEnvironmentVariable(SqlTestConnectionGate.TestConnectionSetting);
+    var previousHostingStartup = Environment.GetEnvironmentVariable(SmokeDataProtectionStartup.HostingStartupSetting);
+    var previousKeyDirectory = Environment.GetEnvironmentVariable(SmokeDataProtectionStartup.KeyDirectorySetting);
+    var previousCurrentKeyDirectory = SmokeDataProtectionStartup.CurrentKeyDirectory;
+
+    // Hard isolation from inherited database settings for every non-SQL test app. Clear before
+    // constructing the application. Explicit SQL callers append only gate-accepted arguments
+    // afterwards; no machine/user env is modified. Original values are restored in finally.
+    Environment.SetEnvironmentVariable("ConnectionStrings__Kemra", null);
+    Environment.SetEnvironmentVariable(SqlTestConnectionGate.TestConnectionSetting, null);
+
+    // Safe test configuration: explicit but never opened; no inherited real DB can be reached;
+    // no fallback connection string in production code. `Database=NoDatabase` is test-only.
+    args.Add("--ConnectionStrings:Kemra=Server=127.0.0.1;Database=NoDatabase;Integrated Security=true;Encrypt=true;TrustServerCertificate=false;");
+
+    if (string.Equals(environment, "Production", StringComparison.OrdinalIgnoreCase))
+    {
+        // Test-only no-op placeholder; no query is performed and no real DB is named.
+        args.Add("--AllowedHosts=localhost;127.0.0.1;example.test");
+    }
+
     args.AddRange(extraArgs ?? []);
 
     // Per-app temporary key directory. The hosting startup below reads these values while
@@ -119,8 +173,6 @@ async Task WithAppAsync(
         $"kemra-smoke-dp-{Guid.NewGuid():N}");
     Directory.CreateDirectory(keyDirectory);
 
-    var previousHostingStartup = Environment.GetEnvironmentVariable(SmokeDataProtectionStartup.HostingStartupSetting);
-    var previousKeyDirectory = Environment.GetEnvironmentVariable(SmokeDataProtectionStartup.KeyDirectorySetting);
     Environment.SetEnvironmentVariable(
         SmokeDataProtectionStartup.HostingStartupSetting,
         SmokeDataProtectionStartup.TestAssemblyName);
@@ -162,13 +214,16 @@ async Task WithAppAsync(
             await app.DisposeAsync();
         }
 
+        // Restore EXACT originals, including null when originally absent, even on throw.
         Environment.SetEnvironmentVariable(
             SmokeDataProtectionStartup.HostingStartupSetting,
             previousHostingStartup);
         Environment.SetEnvironmentVariable(
             SmokeDataProtectionStartup.KeyDirectorySetting,
             previousKeyDirectory);
-        SmokeDataProtectionStartup.CurrentKeyDirectory = null;
+        Environment.SetEnvironmentVariable("ConnectionStrings__Kemra", previousConnectionStrings);
+        Environment.SetEnvironmentVariable(SqlTestConnectionGate.TestConnectionSetting, previousDedicatedSql);
+        SmokeDataProtectionStartup.CurrentKeyDirectory = previousCurrentKeyDirectory;
 
         if (Directory.Exists(keyDirectory))
         {
@@ -187,6 +242,104 @@ async Task WithAppAsync(
         }
     }
 }
+static int GetFreeTcpPort()
+{
+    var listener = new System.Net.Sockets.TcpListener(IPAddress.Loopback, 0);
+    listener.Start();
+    var port = ((IPEndPoint)listener.LocalEndpoint).Port;
+    listener.Stop();
+    return port;
+}
+
+async Task WithHttpAndHttpsAppAsync(
+    string environment,
+    Func<HttpClient, HttpClient, Task> runChecks,
+    string[]? extraArgs = null)
+{
+    var httpsPort = GetFreeTcpPort();
+    var args = new List<string>
+    {
+        "--environment", environment,
+        "--urls", $"http://127.0.0.1:0;https://127.0.0.1:{httpsPort}",
+        "--HttpsRedirection:HttpsPort", httpsPort.ToString(),
+        "--contentRoot", apiContentRoot,
+        "--Logging:EventLog:LogLevel:Default=None"
+    };
+
+    // Safe explicit test connection; never opened; no inherited real DB; no fallback.
+    args.Add("--ConnectionStrings:Kemra=Server=127.0.0.1;Database=NoDatabase;Integrated Security=true;Encrypt=true;TrustServerCertificate=false;");
+
+    if (string.Equals(environment, "Production", StringComparison.OrdinalIgnoreCase))
+    {
+        args.Add("--AllowedHosts=localhost;127.0.0.1;example.test");
+    }
+
+    args.AddRange(extraArgs ?? []);
+
+    var keyDirectory = Path.Combine(Path.GetTempPath(), $"kemra-smoke-dp-{Guid.NewGuid():N}");
+    Directory.CreateDirectory(keyDirectory);
+
+    var previousHostingStartup = Environment.GetEnvironmentVariable(SmokeDataProtectionStartup.HostingStartupSetting);
+    var previousKeyDirectory = Environment.GetEnvironmentVariable(SmokeDataProtectionStartup.KeyDirectorySetting);
+    var previousConnectionStrings = Environment.GetEnvironmentVariable("ConnectionStrings__Kemra");
+    var previousDedicatedSql = Environment.GetEnvironmentVariable(SqlTestConnectionGate.TestConnectionSetting);
+    Environment.SetEnvironmentVariable(SmokeDataProtectionStartup.HostingStartupSetting, SmokeDataProtectionStartup.TestAssemblyName);
+    Environment.SetEnvironmentVariable(SmokeDataProtectionStartup.KeyDirectorySetting, keyDirectory);
+    Environment.SetEnvironmentVariable("ConnectionStrings__Kemra", null);
+    Environment.SetEnvironmentVariable(SqlTestConnectionGate.TestConnectionSetting, null);
+    SmokeDataProtectionStartup.CurrentKeyDirectory = keyDirectory;
+
+    WebApplication? app = null;
+    try
+    {
+        app = KemraApi.CreateApp(args.ToArray());
+        await app.StartAsync();
+
+        var addresses = app.Services.GetRequiredService<IServer>()
+            .Features.Get<IServerAddressesFeature>()?.Addresses.ToArray() ?? [];
+        var httpAddress = addresses.FirstOrDefault(a => a.StartsWith("http://", StringComparison.OrdinalIgnoreCase));
+        var httpsAddress = addresses.FirstOrDefault(a => a.StartsWith("https://", StringComparison.OrdinalIgnoreCase));
+        if (string.IsNullOrWhiteSpace(httpAddress) || string.IsNullOrWhiteSpace(httpsAddress))
+        {
+            throw new InvalidOperationException("Kestrel did not report both HTTP and HTTPS addresses.");
+        }
+
+        using var httpsClient = new HttpClient(new HttpClientHandler
+        {
+            ServerCertificateCustomValidationCallback = (_, _, _, _) => true
+        })
+        { BaseAddress = new Uri(httpsAddress) };
+
+        using var httpClient = new HttpClient(new HttpClientHandler
+        {
+            AllowAutoRedirect = false
+        })
+        { BaseAddress = new Uri(httpAddress) };
+
+        await runChecks(httpClient, httpsClient);
+    }
+    finally
+    {
+        if (app is not null)
+        {
+            await app.StopAsync();
+            await app.DisposeAsync();
+        }
+
+        Environment.SetEnvironmentVariable(SmokeDataProtectionStartup.HostingStartupSetting, previousHostingStartup);
+        Environment.SetEnvironmentVariable(SmokeDataProtectionStartup.KeyDirectorySetting, previousKeyDirectory);
+        Environment.SetEnvironmentVariable("ConnectionStrings__Kemra", previousConnectionStrings);
+        Environment.SetEnvironmentVariable(SqlTestConnectionGate.TestConnectionSetting, previousDedicatedSql);
+        SmokeDataProtectionStartup.CurrentKeyDirectory = null;
+
+        if (Directory.Exists(keyDirectory))
+        {
+            try { Directory.Delete(keyDirectory, recursive: true); }
+            catch (IOException) { }
+            catch (UnauthorizedAccessException) { }
+        }
+    }
+}
 
 int Complete()
 {
@@ -200,10 +353,33 @@ int Complete()
     return 0;
 }
 
+if (string.Equals(selectedSuite, SqlGatePolicySuite, StringComparison.Ordinal))
+{
+    // Isolated non-SQL gate checks: no app startup, no database connection, no SQL suite.
+    await SqlTestConnectionGateChecks.RunAsync(CheckAsync);
+    return Complete();
+}
+
+if (string.Equals(selectedSuite, P1UnitSuite, StringComparison.Ordinal))
+{
+    // Non-SQL P1-only mode: no database connection.
+    await AdminProductEndpointChecks.RunAsync(CheckAsync, (environment, runChecks, configure, extraArgs) =>
+        WithAppAsync(environment, runChecks, configure, extraArgs));
+    return Complete();
+}
+
 if (string.Equals(selectedSuite, P2UnitSuite, StringComparison.Ordinal))
 {
     // Non-SQL P2-only mode: no SQL integration suite is invoked; no database connection.
     await AdminProductP2EndpointChecks.RunAsync(CheckAsync, (environment, runChecks, configure, extraArgs) =>
+        WithAppAsync(environment, runChecks, configure, extraArgs));
+    return Complete();
+}
+
+if (string.Equals(selectedSuite, P2DeleteSqlSuite, StringComparison.Ordinal))
+{
+    // Product DELETE SQL-only mode: no other SQL suites, no unrelated P2 SQL tests.
+    await AdminProductP2SqlEndpointChecks.RunDeleteSqlAsync(CheckAsync, (environment, runChecks, configure, extraArgs) =>
         WithAppAsync(environment, runChecks, configure, extraArgs));
     return Complete();
 }
@@ -213,6 +389,92 @@ if (string.Equals(selectedSuite, P2SqlSuite, StringComparison.Ordinal))
     // P2-only mode: reuse CheckAsync + WithAppAsync and do not invoke any other suite.
     await AdminProductP2SqlEndpointChecks.RunAsync(CheckAsync, (environment, runChecks, configure, extraArgs) =>
         WithAppAsync(environment, runChecks, configure, extraArgs));
+    return Complete();
+}
+
+if (string.Equals(selectedSuite, CategorySqlSuite, StringComparison.Ordinal))
+{
+    // Category SQL-only mode: run only Category SQL integration checks.
+    await AdminCatalogEndpointChecks.RunSqlAsync(CheckAsync, (environment, runChecks, configure, extraArgs) =>
+        WithAppAsync(environment, runChecks, configure, extraArgs));
+    return Complete();
+}
+
+if (string.Equals(selectedSuite, CollectionSqlSuite, StringComparison.Ordinal))
+{
+    // Collection SQL-only mode: run only Collection SQL integration checks.
+    await AdminCatalogCollectionEndpointChecks.RunSqlAsync(CheckAsync, (environment, runChecks, configure, extraArgs) =>
+        WithAppAsync(environment, runChecks, configure, extraArgs));
+    return Complete();
+}
+
+if (string.Equals(selectedSuite, Phase14cSqlSuite, StringComparison.Ordinal))
+{
+    // Phase 1.4C SQL-only mode: only Category GET by ID + Product POST/List SQL checks.
+    await AdminCatalogPhase14cSqlEndpointChecks.RunAsync(CheckAsync, (environment, runChecks, configure, extraArgs) =>
+        WithAppAsync(environment, runChecks, configure, extraArgs));
+    return Complete();
+}
+
+if (string.Equals(selectedSuite, TransportSecuritySuite, StringComparison.Ordinal))
+{
+    await TransportSecurityChecks.RunAsync(
+        CheckAsync,
+        (environment, runChecks, configure, extraArgs) => WithAppAsync(environment, runChecks, configure, extraArgs),
+        (environment, runChecks, extraArgs) => WithHttpAndHttpsAppAsync(environment, runChecks, extraArgs));
+    return Complete();
+}
+
+if (string.Equals(selectedSuite, AdminCatalogHttpContractSuite, StringComparison.Ordinal))
+{
+    await AdminCatalogHttpContractChecks.RunAsync(CheckAsync, (environment, runChecks, configure, extraArgs) =>
+        WithAppAsync(environment, runChecks, configure, extraArgs));
+    return Complete();
+}
+
+if (string.Equals(selectedSuite, AdminOwnerSessionSuite, StringComparison.Ordinal))
+{
+    await AdminOwnerSessionValidatorChecks.RunAsync(CheckAsync);
+    return Complete();
+}
+
+if (string.Equals(selectedSuite, AdminReadinessSuite, StringComparison.Ordinal))
+{
+    await AdminReadinessChecks.RunAsync(CheckAsync);
+    return Complete();
+}
+
+if (string.Equals(selectedSuite, AdminCatalogIntegritySuite, StringComparison.Ordinal))
+{
+    await AdminCatalogIntegrityChecks.RunAsync(CheckAsync);
+    return Complete();
+}
+
+if (string.Equals(selectedSuite, KemraHttpE2ESuite, StringComparison.Ordinal))
+{
+    await KemraHttpE2EChecks.RunAsync(CheckAsync);
+    return Complete();
+}
+
+if (string.Equals(selectedSuite, TestSelectorDispatchSuite, StringComparison.Ordinal))
+{
+    await TestSelectorDispatchChecks.RunAsync(CheckAsync);
+    return Complete();
+}
+
+if (string.Equals(selectedSuite, SmokeIsolationSuite, StringComparison.Ordinal))
+{
+    await SmokeIsolationChecks.RunAsync(CheckAsync, (environment, runChecks, configure) =>
+        WithAppAsync(environment, runChecks, configure));
+    return Complete();
+}
+
+if (string.Equals(selectedSuite, CatalogSqlSuite, StringComparison.Ordinal))
+{
+    // Explicit read-only SQL selector; never part of default non-SQL execution. Isolated:
+    // runs only CatalogEndpointChecks' intended non-SQL prerequisites + explicitly gated SQL.
+    await CatalogEndpointChecks.RunAsync(CheckAsync, (environment, runChecks, extraArgs) =>
+        WithAppAsync(environment, runChecks, null, extraArgs));
     return Complete();
 }
 
@@ -244,6 +506,12 @@ await AuthEndpointChecks.RunDevelopmentHttpCsrfCheckAsync(CheckAsync, (environme
 await SmokeIsolationChecks.RunAsync(CheckAsync, (environment, runChecks, configure) =>
     WithAppAsync(environment, runChecks, configure));
 
+// Focused non-SQL transport security checks (HSTS/forwarded headers behavior).
+await TransportSecurityChecks.RunAsync(
+    CheckAsync,
+    (environment, runChecks, configure, extraArgs) => WithAppAsync(environment, runChecks, configure, extraArgs),
+    (environment, runChecks, extraArgs) => WithHttpAndHttpsAppAsync(environment, runChecks, extraArgs));
+
 // Admin catalog read slice: authorization and DTO/query checks need no database. The
 // SQL-backed 200 check needs a dedicated test connection naming the documented test DB.
 await AdminCatalogEndpointChecks.RunAsync(CheckAsync, (environment, runChecks, configure, extraArgs) =>
@@ -263,14 +531,7 @@ await AdminProductEndpointChecks.RunAsync(CheckAsync, (environment, runChecks, c
 await AdminProductP2EndpointChecks.RunAsync(CheckAsync, (environment, runChecks, configure, extraArgs) =>
     WithAppAsync(environment, runChecks, configure, extraArgs));
 
-// Optional SQL Server deletion checks use only a migrated disposable test DB; never production.
-await AdminProductP2SqlEndpointChecks.RunAsync(CheckAsync, (environment, runChecks, configure, extraArgs) =>
-    WithAppAsync(environment, runChecks, configure, extraArgs));
-
-// Read-only catalog checks use the same app pipeline with ConnectionStrings__Kemra
-// supplied by the process environment; no rows are created or changed.
-await CatalogEndpointChecks.RunAsync(CheckAsync, (environment, runChecks) =>
-    WithAppAsync(environment, runChecks));
+// SQL Server checks are explicit selectors only; default full-suite mode never activates SQL.
 
 static string[] GetAllowedOrigins(WebApplication app) =>
     app.Configuration.GetSection("Cors:AllowedOrigins")

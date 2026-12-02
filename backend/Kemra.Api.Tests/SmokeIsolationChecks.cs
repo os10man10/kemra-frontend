@@ -20,8 +20,31 @@ public static class SmokeIsolationChecks
         Func<string, Func<Task<bool>>, Task> checkAsync,
         Func<string, Func<WebApplication, HttpClient, Task>, Action<WebApplication>?, Task> withAppAsync)
     {
+        var previousConnectionStrings = Environment.GetEnvironmentVariable("ConnectionStrings__Kemra");
+        var previousDedicatedSql = Environment.GetEnvironmentVariable(SqlTestConnectionGate.TestConnectionSetting);
+        try
+        {
+            // Unsafe inherited test values must not reach a non-SQL app or SQL gate.
+            Environment.SetEnvironmentVariable("ConnectionStrings__Kemra", "not-a-real-inherited-connection");
+            Environment.SetEnvironmentVariable(SqlTestConnectionGate.TestConnectionSetting, "not-a-real-inherited-sql-setting");
+            await WithUnsafeInheritedEnvironmentAsync();
+        }
+        finally
+        {
+            Environment.SetEnvironmentVariable("ConnectionStrings__Kemra", previousConnectionStrings);
+            Environment.SetEnvironmentVariable(SqlTestConnectionGate.TestConnectionSetting, previousDedicatedSql);
+        }
+
+        async Task WithUnsafeInheritedEnvironmentAsync()
+        {
         await withAppAsync("Development", async (app, client) =>
         {
+            await checkAsync("non-SQL harness clears inherited database connections and dedicated SQL opt-in", () =>
+                Task.FromResult(
+                    string.IsNullOrWhiteSpace(Environment.GetEnvironmentVariable("ConnectionStrings__Kemra"))
+                    && string.IsNullOrWhiteSpace(Environment.GetEnvironmentVariable(SqlTestConnectionGate.TestConnectionSetting))
+                    && !string.Equals(app.Configuration["ConnectionStrings:Kemra"], "not-a-real-inherited-connection", StringComparison.Ordinal)));
+
             await checkAsync("smoke Data Protection uses a temporary file repository", () =>
             {
                 var repository = app.Services.GetRequiredService<IOptions<KeyManagementOptions>>()
@@ -73,5 +96,6 @@ public static class SmokeIsolationChecks
                     && Directory.EnumerateFiles(directory, "*.xml", SearchOption.TopDirectoryOnly).Any());
             });
         }, null);
+        }
     }
 }

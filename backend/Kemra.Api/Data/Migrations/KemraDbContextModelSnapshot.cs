@@ -287,6 +287,8 @@ namespace Kemra.Api.Data.Migrations
                     b.ToTable("Categories", null, t =>
                         {
                             t.HasCheckConstraint("CK_Categories_Position", "[Position] >= 0");
+
+                            t.HasCheckConstraint("CK_Categories_ParentId_NotSelf", "[ParentId] IS NULL OR [ParentId] <> [Id]");
                         });
                 });
 
@@ -940,6 +942,8 @@ namespace Kemra.Api.Data.Migrations
                             t.HasCheckConstraint("CK_Products_CostPerItem", "[CostPerItem] IS NULL OR [CostPerItem] >= 0");
 
                             t.HasCheckConstraint("CK_Products_Price", "[Price] >= 0");
+
+                            t.HasCheckConstraint("CK_Products_PublicationStatus", "[PublicationStatus] IN ('draft', 'published', 'archived')");
                         });
                 });
 

@@ -1,9 +1,12 @@
+using System.Net;
 using System.Threading.RateLimiting;
 using Kemra.Api.Data;
 using Kemra.Api.Endpoints;
 using Kemra.Api.Models;
 using Microsoft.AspNetCore.Antiforgery;
 using Microsoft.AspNetCore.Authentication.Cookies;
+using Microsoft.AspNetCore.DataProtection;
+using Microsoft.AspNetCore.HttpOverrides;
 using Microsoft.AspNetCore.Identity;
 using Microsoft.AspNetCore.Identity.EntityFrameworkCore;
 using Microsoft.AspNetCore.Mvc;
@@ -26,9 +29,16 @@ public static class KemraApi
     /// <summary>Admin session lifetime. Sliding renewal is enabled so an active owner is not logged out mid-task.</summary>
     public static readonly TimeSpan AdminSessionLifetime = TimeSpan.FromHours(8);
 
-    public static WebApplication CreateApp(string[] args)
+    public static WebApplication CreateApp(string[] args, Action<IServiceCollection>? configureServices = null)
     {
         var builder = WebApplication.CreateBuilder(args);
+
+        if (builder.Environment.IsProduction())
+        {
+            ValidateProductionAllowedHosts(builder.Configuration["AllowedHosts"]);
+        }
+
+        ConfigureDataProtection(builder.Services, builder.Configuration);
 
         // OpenAPI document for this ASP.NET Core 10 Web API template.
         builder.Services.AddOpenApi(options => options.AddSchemaTransformer<OptionalOpenApiSchemaTransformer>());
@@ -52,20 +62,24 @@ public static class KemraApi
         });
 
         // The SQL Server provider is configured here, but no connection string is stored in
-        // the repository. Supply ConnectionStrings:Kemra later through environment variables
-        // or user secrets before any endpoint actually queries the database.
+        // the repository. ConnectionStrings:Kemra must be explicitly configured through
+        // environment variables, user secrets, or safe test configuration; no no-argument
+        // UseSqlServer() fallback is permitted. No connection is opened here.
+        var kemraConnectionString = builder.Configuration.GetConnectionString("Kemra");
+        if (string.IsNullOrWhiteSpace(kemraConnectionString))
+        {
+            // Fail fast; never emit the connection string.
+            throw new InvalidOperationException(
+                builder.Environment.IsProduction()
+                    ? "Production requires ConnectionStrings:Kemra."
+                    : "ConnectionStrings:Kemra must be explicitly configured; no fallback connection string is used.");
+        }
+
         builder.Services.AddDbContext<KemraDbContext>(options =>
         {
-            var connectionString = builder.Configuration.GetConnectionString("Kemra");
-            if (string.IsNullOrWhiteSpace(connectionString))
-            {
-                options.UseSqlServer();
-            }
-            else
-            {
-                options.UseSqlServer(connectionString);
-            }
+            options.UseSqlServer(kemraConnectionString);
         });
+        builder.Services.AddScoped<IDatabaseReadinessProbe, KemraDatabaseReadinessProbe>();
 
         var allowedOrigins = builder.Configuration
             .GetSection("Cors:AllowedOrigins")
@@ -112,6 +126,8 @@ public static class KemraApi
                     : CookieSecurePolicy.Always;
                 options.ExpireTimeSpan = AdminSessionLifetime;
                 options.SlidingExpiration = true;
+                // Revalidate the user + Owner role + security stamp on every request; do not trust cookie role claims.
+                options.Events.OnValidatePrincipal = AdminOwnerSessionValidator.ValidateAsync;
                 options.Events.OnRedirectToLogin = context =>
                     WriteApiProblemAsync(context.HttpContext, StatusCodes.Status401Unauthorized, "Unauthorized");
                 options.Events.OnRedirectToAccessDenied = context =>
@@ -141,7 +157,29 @@ public static class KemraApi
                     }));
         });
 
+        ConfigureForwardedHeaders(builder.Services, builder.Configuration);
+
+        // Test-only/safe hook to register or replace services BEFORE building the app; production
+        // callers omit it. No production security check is weakened by this optional callback.
+        configureServices?.Invoke(builder.Services);
+
         var app = builder.Build();
+
+        // Exception handling wraps all downstream middleware and endpoints so any error produces
+        // unified ProblemDetails. It must be first; individual inner ordering is preserved below.
+        app.UseExceptionHandler();
+
+        // Forwarded headers must run before middleware that depends on request scheme or client IP.
+        // Only explicitly configured trusted proxies/networks are honored beyond loopback defaults.
+        app.UseForwardedHeaders();
+
+        if (!app.Environment.IsDevelopment())
+        {
+            // Production transport policy: HTTPS only. HSTS uses ASP.NET Core defaults (30 days,
+            // no includeSubDomains, no preload) until all affected domains are verified HTTPS-ready.
+            app.UseHsts();
+            app.UseHttpsRedirection();
+        }
 
         // The OpenAPI document is a local development aid, not a public production endpoint.
         if (app.Environment.IsDevelopment())
@@ -149,12 +187,41 @@ public static class KemraApi
             app.MapOpenApi();
         }
 
+        // Admin authentication responses (success + errors, CSRF, login/logout/session) must never be cached.
+        app.UseWhen(
+            context => context.Request.Path.StartsWithSegments(
+                AdminEndpointGroups.AdminPrefix + "/auth",
+                StringComparison.OrdinalIgnoreCase),
+            adminAuth => adminAuth.Use(async (context, next) =>
+            {
+                context.Response.OnStarting(() =>
+                {
+                    context.Response.Headers.CacheControl = "no-store";
+                    return Task.CompletedTask;
+                });
+                await next();
+            }));
+
+        // Admin Catalog responses (success, validation, conflict, precondition, auth, 204) must never be cached.
+        app.UseWhen(
+            context => context.Request.Path.StartsWithSegments(
+                AdminCatalogEndpoints.AdminCatalogGroupRoute,
+                StringComparison.OrdinalIgnoreCase),
+            adminCatalog => adminCatalog.Use(async (context, next) =>
+            {
+                context.Response.OnStarting(() =>
+                {
+                    context.Response.Headers.CacheControl = "no-store";
+                    return Task.CompletedTask;
+                });
+                await next();
+            }));
+
         if (allowedOrigins.Length > 0)
         {
             app.UseCors(CorsPolicyName);
         }
 
-        app.UseExceptionHandler();
         app.UseRateLimiter();
         app.UseAuthentication();
         app.UseAuthorization();
@@ -181,6 +248,85 @@ public static class KemraApi
         {
             HttpContext = context,
             ProblemDetails = problemDetails
+        });
+    }
+
+    /// <summary>Production requires explicit host filtering; no wildcard host is accepted.</summary>
+    private static void ValidateProductionAllowedHosts(string? allowedHosts)
+    {
+        var hosts = allowedHosts?.Split(';', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries) ?? [];
+        if (hosts.Length == 0
+            || hosts.Any(host =>
+                host == "*"
+                || host == "?"
+                || host.StartsWith("*.", StringComparison.Ordinal)
+                || host.Contains('*')
+                || host.Contains('?')))
+        {
+            throw new InvalidOperationException(
+                "Production AllowedHosts must contain explicit hosts; wildcards are not accepted.");
+        }
+    }
+
+    /// <summary>Configurable Data Protection; no key material is stored in source or emitted.</summary>
+    private static void ConfigureDataProtection(IServiceCollection services, IConfiguration configuration)
+    {
+        var dataProtection = services.AddDataProtection();
+        var keyStoragePath = configuration["DataProtection:KeyStoragePath"];
+        if (!string.IsNullOrWhiteSpace(keyStoragePath))
+        {
+            dataProtection.PersistKeysToFileSystem(Directory.CreateDirectory(keyStoragePath));
+        }
+
+        var applicationName = configuration["DataProtection:ApplicationName"];
+        if (!string.IsNullOrWhiteSpace(applicationName))
+        {
+            dataProtection.SetApplicationName(applicationName);
+        }
+    }
+
+    /// <summary>
+    /// Configures forwarded-header processing for deployments behind trusted reverse proxies/load balancers.
+    /// Defaults preserve loopback-only trust. Explicit KnownProxies/KnownNetworks replace defaults to avoid
+    /// widening trust accidentally.
+    /// </summary>
+    private static void ConfigureForwardedHeaders(IServiceCollection services, IConfiguration configuration)
+    {
+        services.Configure<ForwardedHeadersOptions>(options =>
+        {
+            options.ForwardedHeaders = ForwardedHeaders.XForwardedFor | ForwardedHeaders.XForwardedProto;
+            options.ForwardLimit = 1;
+
+            var knownProxies = configuration.GetSection("ForwardedHeaders:KnownProxies").Get<string[]>() ?? [];
+            var knownNetworks = configuration.GetSection("ForwardedHeaders:KnownNetworks").Get<string[]>() ?? [];
+            if (knownProxies.Length == 0 && knownNetworks.Length == 0)
+            {
+                return;
+            }
+
+            options.KnownProxies.Clear();
+            options.KnownIPNetworks.Clear();
+
+            foreach (var proxy in knownProxies)
+            {
+                if (string.IsNullOrWhiteSpace(proxy) || !IPAddress.TryParse(proxy.Trim(), out var ip))
+                {
+                    throw new InvalidOperationException("ForwardedHeaders:KnownProxies contains an invalid IP address.");
+                }
+
+                options.KnownProxies.Add(ip);
+            }
+
+            foreach (var network in knownNetworks)
+            {
+                if (string.IsNullOrWhiteSpace(network)
+                    || !System.Net.IPNetwork.TryParse(network.Trim(), out var ipNetwork))
+                {
+                    throw new InvalidOperationException("ForwardedHeaders:KnownNetworks contains an invalid network.");
+                }
+
+                options.KnownIPNetworks.Add(ipNetwork);
+            }
         });
     }
 }

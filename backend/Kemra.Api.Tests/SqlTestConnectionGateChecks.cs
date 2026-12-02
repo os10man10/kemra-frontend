@@ -1,0 +1,148 @@
+using Microsoft.Data.SqlClient;
+
+namespace Kemra.Api.Tests;
+
+/// <summary>
+/// Isolated non-SQL checks for the shared SQL integration-test connection gate.
+/// No database connection is opened.
+/// </summary>
+internal static class SqlTestConnectionGateChecks
+{
+    public static async Task RunAsync(Func<string, Func<Task<bool>>, Task> checkAsync)
+    {
+        static SqlConnectionStringBuilder SafeBuilder() => new()
+        {
+            DataSource = SqlTestConnectionGate.RequiredDataSource,
+            InitialCatalog = SqlTestConnectionGate.DocumentedTestDatabase,
+            IntegratedSecurity = true,
+            Encrypt = SqlConnectionEncryptOption.Mandatory,
+            TrustServerCertificate = false
+        };
+
+        await checkAsync("SQL gate accepts the exact safe policy", () =>
+        {
+            var result = SqlTestConnectionGate.Evaluate(SafeBuilder().ConnectionString);
+            return Task.FromResult(result.IsAccepted && !string.IsNullOrWhiteSpace(result.ConnectionString));
+        });
+
+        await checkAsync("Explicit Encrypt=True;TrustServerCertificate=False is accepted", () =>
+        {
+            var result = SqlTestConnectionGate.Evaluate(
+                "Data Source=DESKTOP-OJ3U2B4;Initial Catalog=KemraMigrationCheck_20261126;Integrated Security=True;Encrypt=True;TrustServerCertificate=False");
+            return Task.FromResult(result.IsAccepted);
+        });
+
+        await checkAsync("Missing Encrypt is rejected", () =>
+        {
+            var builder = SafeBuilder();
+            builder.Remove("Encrypt");
+            var result = SqlTestConnectionGate.Evaluate(builder.ConnectionString);
+            return Task.FromResult(!result.IsAccepted && result.Reason.Contains("Encrypt must be explicitly set to true", StringComparison.Ordinal));
+        });
+
+        await checkAsync("Missing TrustServerCertificate is rejected", () =>
+        {
+            var builder = SafeBuilder();
+            builder.Remove("TrustServerCertificate");
+            var result = SqlTestConnectionGate.Evaluate(builder.ConnectionString);
+            return Task.FromResult(!result.IsAccepted && result.Reason.Contains("TrustServerCertificate must be explicitly set to false", StringComparison.Ordinal));
+        });
+
+        await checkAsync("Both missing TLS settings are rejected", () =>
+        {
+            var builder = SafeBuilder();
+            builder.Remove("Encrypt");
+            builder.Remove("TrustServerCertificate");
+            var result = SqlTestConnectionGate.Evaluate(builder.ConnectionString);
+            return Task.FromResult(!result.IsAccepted);
+        });
+
+        await checkAsync("SQL gate rejects missing connection string", () =>
+        {
+            var result = SqlTestConnectionGate.Evaluate(null);
+            return Task.FromResult(!result.IsAccepted && result.Reason.Contains("is not configured", StringComparison.Ordinal));
+        });
+
+        await checkAsync("SQL gate rejects malformed connection string", () =>
+        {
+            var result = SqlTestConnectionGate.Evaluate("not-a-connection-string");
+            return Task.FromResult(!result.IsAccepted && result.Reason.Contains("not a valid SQL connection setting", StringComparison.Ordinal));
+        });
+
+        await checkAsync("SQL gate rejects wrong server", () =>
+        {
+            var builder = SafeBuilder();
+            builder.DataSource = "OTHER-SERVER";
+            var result = SqlTestConnectionGate.Evaluate(builder.ConnectionString);
+            return Task.FromResult(!result.IsAccepted && result.Reason.Contains("DataSource must be", StringComparison.Ordinal));
+        });
+
+        await checkAsync("SQL gate rejects wrong database", () =>
+        {
+            var builder = SafeBuilder();
+            builder.InitialCatalog = "KemraDev";
+            var result = SqlTestConnectionGate.Evaluate(builder.ConnectionString);
+            return Task.FromResult(!result.IsAccepted && result.Reason.Contains("not the documented separate test database", StringComparison.Ordinal));
+        });
+
+        await checkAsync("SQL gate rejects SQL authentication instead of Windows Integrated Authentication", () =>
+        {
+            var builder = SafeBuilder();
+            builder.IntegratedSecurity = false;
+            builder.UserID = "sa";
+            builder.Password = "secret";
+            var result = SqlTestConnectionGate.Evaluate(builder.ConnectionString);
+            return Task.FromResult(!result.IsAccepted
+                && (result.Reason.Contains("IntegratedSecurity must be true", StringComparison.Ordinal)
+                    || result.Reason.Contains("SQL authentication credentials must not be supplied", StringComparison.Ordinal)));
+        });
+
+        await checkAsync("SQL gate rejects supplied SQL username/password", () =>
+        {
+            var builder = SafeBuilder();
+            builder.UserID = "sa";
+            builder.Password = "secret";
+            var result = SqlTestConnectionGate.Evaluate(builder.ConnectionString);
+            return Task.FromResult(!result.IsAccepted && result.Reason.Contains("SQL authentication credentials must not be supplied", StringComparison.Ordinal));
+        });
+
+        await checkAsync("SQL gate rejects Encrypt=False", () =>
+        {
+            var builder = SafeBuilder();
+            builder.Encrypt = SqlConnectionEncryptOption.Optional;
+            var result = SqlTestConnectionGate.Evaluate(builder.ConnectionString);
+            return Task.FromResult(!result.IsAccepted && result.Reason.Contains("Encrypt must be true", StringComparison.Ordinal));
+        });
+
+        await checkAsync("SQL gate rejects TrustServerCertificate=True", () =>
+        {
+            var builder = SafeBuilder();
+            builder.TrustServerCertificate = true;
+            var result = SqlTestConnectionGate.Evaluate(builder.ConnectionString);
+            return Task.FromResult(!result.IsAccepted && result.Reason.Contains("TrustServerCertificate must be false", StringComparison.Ordinal));
+        });
+
+        await checkAsync("SQL gate rejects invalid transport-security setting Encrypt=Optional", () =>
+        {
+            // Optional maps to disabled encryption in Microsoft.Data.SqlClient.
+            var builder = SafeBuilder();
+            builder.Encrypt = SqlConnectionEncryptOption.Optional;
+            var result = SqlTestConnectionGate.Evaluate(builder.ConnectionString);
+            return Task.FromResult(!result.IsAccepted && result.Reason.Contains("Encrypt must be true", StringComparison.Ordinal));
+        });
+
+        await checkAsync("SQL gate rejects duplicated or conflicting Encrypt setting", () =>
+        {
+            var result = SqlTestConnectionGate.Evaluate(
+                "Data Source=DESKTOP-OJ3U2B4;Initial Catalog=KemraMigrationCheck_20261126;Integrated Security=True;Encrypt=True;Encrypt=False;TrustServerCertificate=False");
+            return Task.FromResult(!result.IsAccepted && result.Reason.Contains("duplicated or conflicting", StringComparison.Ordinal));
+        });
+
+        await checkAsync("SQL gate rejects duplicated or conflicting TrustServerCertificate setting", () =>
+        {
+            var result = SqlTestConnectionGate.Evaluate(
+                "Data Source=DESKTOP-OJ3U2B4;Initial Catalog=KemraMigrationCheck_20261126;Integrated Security=True;Encrypt=True;TrustServerCertificate=False;TrustServerCertificate=True");
+            return Task.FromResult(!result.IsAccepted && result.Reason.Contains("duplicated or conflicting", StringComparison.Ordinal));
+        });
+    }
+}

@@ -1,3 +1,4 @@
+using System.Data;
 using System.Net.Mail;
 using System.Text;
 using Kemra.Api.Data;
@@ -41,6 +42,9 @@ public static class AdminOwnerProvisioning
     private const string CredentialsOnCommandLineError =
         "The --provision-owner command must be the only argument. Credentials are read interactively and are never accepted on the command line.";
 
+    /// <summary>Serializes provisioning attempts in this process; database uniqueness/serializable transaction remains required.</summary>
+    private static readonly SemaphoreSlim ProvisioningGate = new(1, 1);
+
     /// <summary>
     /// Recognizes only the bare switch. A missing switch leaves the API untouched; an
     /// attempted switch with extra arguments is rejected instead of silently starting the API.
@@ -68,6 +72,7 @@ public static class AdminOwnerProvisioning
     {
         console ??= new SystemProvisioningConsole();
 
+        await ProvisioningGate.WaitAsync();
         try
         {
             return await RunCoreAsync(command, console);
@@ -77,6 +82,10 @@ public static class AdminOwnerProvisioning
             // Never surface SQL, connection or transaction details from this local command.
             console.WriteLine("Owner provisioning failed. Verify the database state before retrying.");
             return 1;
+        }
+        finally
+        {
+            ProvisioningGate.Release();
         }
     }
 
@@ -298,7 +307,8 @@ public static class AdminOwnerProvisioning
         // transaction therefore covers the duplicate checks, role creation, user creation and
         // the role link, so a failure cannot leave behind a user without the Owner role.
         // Any exception leaves this method through the await using, which rolls back.
-        await using var transaction = await db.Database.BeginTransactionAsync();
+        // Serializable plus the in-process gate reduces first-Owner races; DB constraints remain the final boundary.
+        await using var transaction = await db.Database.BeginTransactionAsync(IsolationLevel.Serializable);
 
         var existingOwners = await users.GetUsersInRoleAsync(AdminRoles.Owner);
         if (existingOwners.Count > 0)

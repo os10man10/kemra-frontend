@@ -20,14 +20,16 @@ public static class AdminProductEndpointChecks
 {
     private static readonly string[] ListItemFields =
     [
-        "AudienceId", "Brand", "CategoryId", "CompareAtPrice", "CostPerItem", "Id", "Price",
-        "PublicationStatus", "SeoHandle", "Title"
+        "AudienceCode", "AudienceId", "Brand", "CategoryId", "CategoryName", "CategorySlug",
+        "CompareAtPrice", "CostPerItem", "HasVariants", "Id", "InventoryQuantity", "Price",
+        "PrimaryImageUrl", "PublicationStatus", "ReservedQuantity", "SeoHandle", "Tags", "Title"
     ];
 
     private static readonly string[] RequestFields =
     [
         "AudienceId", "Brand", "CategoryId", "CompareAtPrice", "CostPerItem", "Description",
-        "Price", "PublicationStatus", "SeoDescription", "SeoHandle", "SeoTitle", "Tags", "Title"
+        "Images", "InventoryQuantity", "Price", "PublicationStatus", "SeoDescription",
+        "SeoHandle", "SeoTitle", "Tags", "Title"
     ];
 
     public static async Task RunAsync(
@@ -51,8 +53,7 @@ public static class AdminProductEndpointChecks
                 expression.Contains("OrderBy", StringComparison.Ordinal)
                 && expression.Contains("PublicationStatus", StringComparison.Ordinal)
                 && !expression.Contains("RowVersion", StringComparison.Ordinal)
-                && !expression.Contains("SourceKey", StringComparison.Ordinal)
-                && !expression.Contains("Variants", StringComparison.Ordinal));
+                && !expression.Contains("SourceKey", StringComparison.Ordinal));
         });
 
         await checkAsync("admin product validation accepts a normalised create payload with the draft default", () =>
@@ -78,6 +79,65 @@ public static class AdminProductEndpointChecks
                 published && publishedErrors.Count == 0
                 && archived && archivedErrors.Count == 0
                 && !unlisted && unlistedErrors.ContainsKey("publicationStatus"));
+        });
+
+        await checkAsync("published sale readiness rejects missing image, missing inventory and non-positive price", () =>
+        {
+            AdminCatalogEndpoints.TryValidateProductCreate(
+                ValidRequest() with { PublicationStatus = "published" }, out var values, out _);
+            if (values is null) return Task.FromResult(false);
+
+            var missingImage = AdminCatalogEndpoints.TryValidateProductSaleReadiness(
+                values, [], values.InventoryQuantity, 0, out var imageErrors);
+            var missingInventory = AdminCatalogEndpoints.TryValidateProductSaleReadiness(
+                values, values.Images ?? [], null, 0, out var inventoryErrors);
+            var zeroPrice = AdminCatalogEndpoints.TryValidateProductSaleReadiness(
+                values with { Price = 0m }, values.Images ?? [], values.InventoryQuantity, 0, out var priceErrors);
+            var valid = AdminCatalogEndpoints.TryValidateProductSaleReadiness(
+                values, values.Images ?? [], values.InventoryQuantity, 0, out var validErrors);
+
+            return Task.FromResult(
+                !missingImage && imageErrors.ContainsKey("images")
+                && !missingInventory && inventoryErrors.ContainsKey("inventoryQuantity")
+                && !zeroPrice && priceErrors.ContainsKey("price")
+                && valid && validErrors.Count == 0);
+        });
+
+        await checkAsync("draft sale readiness allows an incomplete product", () =>
+        {
+            AdminCatalogEndpoints.TryValidateProductCreate(
+                ValidRequest() with { PublicationStatus = "draft", Description = null, Price = 0m },
+                out var values,
+                out _);
+            return Task.FromResult(values is not null
+                && AdminCatalogEndpoints.TryValidateProductSaleReadiness(values, [], null, 0, out var errors)
+                && errors.Count == 0);
+        });
+
+        await checkAsync("admin product validation rejects unsafe image URLs and negative inventory", () =>
+        {
+            var dataUrl = AdminCatalogEndpoints.TryValidateProductCreate(
+                ValidRequest() with { Images = ["data:image/png;base64,AAAA"] }, out _, out var dataErrors);
+            var negativeInventory = AdminCatalogEndpoints.TryValidateProductCreate(
+                ValidRequest() with { InventoryQuantity = -1 }, out _, out var inventoryErrors);
+
+            return Task.FromResult(
+                !dataUrl && dataErrors.ContainsKey("images")
+                && !negativeInventory && inventoryErrors.ContainsKey("inventoryQuantity"));
+        });
+
+        await checkAsync("admin product validation sanitizes rich text and rejects markup-only descriptions", () =>
+        {
+            var sanitized = AdminCatalogEndpoints.TryValidateProductCreate(
+                ValidRequest() with { Description = "<p>Hello <strong>world</strong><script>alert(1)</script></p>" },
+                out var values,
+                out _);
+            var empty = AdminCatalogEndpoints.TryValidateProductCreate(
+                ValidRequest() with { Description = "<p><br /></p>" }, out _, out var emptyErrors);
+
+            return Task.FromResult(
+                sanitized && values?.Description == "<p>Hello <strong>world</strong>alert(1)</p>"
+                && !empty && emptyErrors.ContainsKey("description"));
         });
 
         await checkAsync("admin product validation rejects empty title, negative price and long SEO handle", () =>
@@ -206,7 +266,8 @@ public static class AdminProductEndpointChecks
 
     private static AdminCreateProductRequest ValidRequest() =>
         new("Valid product", 1, null, 10m, null, null, "Valid brand", "Valid description",
-            null, null, "valid-product", null, "fragrance");
+            null, null, "valid-product", null, "fragrance",
+            ["https://cdn.example.test/product.jpg"], 5);
 
     private static string[] FieldNames<T>() =>
         typeof(T).GetProperties(BindingFlags.Public | BindingFlags.Instance)

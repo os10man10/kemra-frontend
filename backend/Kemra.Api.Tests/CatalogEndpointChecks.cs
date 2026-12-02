@@ -9,8 +9,8 @@ using Microsoft.EntityFrameworkCore;
 namespace Kemra.Api.Tests;
 
 /// <summary>
-/// Catalog checks. Query-shape checks prove the intended SQL without inserting rows.
-/// Checks that open KemraDev are skipped unless ConnectionStrings__Kemra is supplied.
+/// Explicit read-only SQL catalog checks. Requires the shared SqlTestConnectionGate;
+/// never runs in the default non-SQL suite. No inherited ConnectionStrings__Kemra is used.
 /// </summary>
 public static class CatalogEndpointChecks
 {
@@ -35,10 +35,16 @@ public static class CatalogEndpointChecks
 
     public static async Task RunAsync(
         Func<string, Func<Task<bool>>, Task> checkAsync,
-        Func<string, Func<WebApplication, HttpClient, Task>, Task> withAppAsync)
+        Func<string, Func<WebApplication, HttpClient, Task>, string[]?, Task> withAppAsync)
     {
-        var connectionString = Environment.GetEnvironmentVariable("ConnectionStrings__Kemra");
-        var hasDatabase = !string.IsNullOrWhiteSpace(connectionString);
+        var gate = SqlTestConnectionGate.Evaluate(Environment.GetEnvironmentVariable(SqlTestConnectionGate.TestConnectionSetting));
+        if (!gate.IsAccepted || string.IsNullOrWhiteSpace(gate.ConnectionString))
+        {
+            Console.WriteLine($"SKIP  Catalog SQL checks: {gate.Reason}");
+            return;
+        }
+
+        var connectionString = gate.ConnectionString;
 
         // This needs no connection, so it runs in both modes.
         await checkAsync("draft products, hidden categories and inactive-only products are excluded", () =>
@@ -109,16 +115,6 @@ public static class CatalogEndpointChecks
                     && paths.TryGetProperty(CatalogEndpoints.ProductsRoute, out _)
                     && paths.TryGetProperty(CatalogEndpoints.ProductDetailRoute, out _);
             });
-
-            if (!hasDatabase)
-            {
-                foreach (var name in DatabaseCheckNames)
-                {
-                    Console.WriteLine($"SKIP  {name}: ConnectionStrings__Kemra is not set");
-                }
-
-                return;
-            }
 
             await checkAsync(DatabaseCheckNames[4], async () =>
             {
@@ -204,15 +200,10 @@ public static class CatalogEndpointChecks
                 Console.WriteLine($"      status = {(int)response.StatusCode} {response.StatusCode}");
                 return response.StatusCode == HttpStatusCode.NotFound;
             });
-        });
-
-        if (!hasDatabase)
-        {
-            return;
-        }
+        }, new[] { $"--ConnectionStrings:Kemra={connectionString}" });
 
         var options = new DbContextOptionsBuilder<KemraDbContext>()
-            .UseSqlServer(connectionString!)
+            .UseSqlServer(connectionString)
             .Options;
 
         using var db = new KemraDbContext(options);

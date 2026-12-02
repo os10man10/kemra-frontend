@@ -29,45 +29,15 @@ public static class AdminProductP2SqlEndpointChecks
         Func<string, Func<Task<bool>>, Task> checkAsync,
         Func<string, Func<WebApplication, HttpClient, Task>, Action<WebApplication>?, string[]?, Task> withAppAsync)
     {
-        var connection = Environment.GetEnvironmentVariable(TestConnectionSetting);
-        if (string.IsNullOrWhiteSpace(connection))
+        var connection = Environment.GetEnvironmentVariable(SqlTestConnectionGate.TestConnectionSetting);
+        var gate = SqlTestConnectionGate.Evaluate(connection);
+        if (!gate.IsAccepted)
         {
-            Console.WriteLine($"SKIP  P2 product deletion SQL Server checks: {TestConnectionSetting} is not configured.");
+            Console.WriteLine($"SKIP  P2 product deletion SQL Server checks: {gate.Reason}.");
             return;
         }
 
-        string databaseName;
-        try
-        {
-            databaseName = new SqlConnectionStringBuilder(connection).InitialCatalog;
-        }
-        catch (ArgumentException)
-        {
-            Console.WriteLine($"SKIP  P2 product deletion SQL Server checks: {TestConnectionSetting} is invalid.");
-            return;
-        }
-
-        if (!string.Equals(databaseName, DocumentedTestDatabase, StringComparison.OrdinalIgnoreCase))
-        {
-            Console.WriteLine("SKIP  P2 product deletion SQL Server checks: not the documented disposable test database.");
-            return;
-        }
-
-        // Bind the validated source and authentication mode before creating/starting any application.
-        var connectionString = new SqlConnectionStringBuilder(connection);
-        if (!string.Equals(connectionString.DataSource, RequiredDataSource, StringComparison.OrdinalIgnoreCase))
-        {
-            Console.WriteLine("SKIP  P2 product deletion SQL Server checks: DataSource must be DESKTOP-OJ3U2B4.");
-            return;
-        }
-
-        if (!connectionString.IntegratedSecurity)
-        {
-            Console.WriteLine("SKIP  P2 product deletion SQL Server checks: IntegratedSecurity must be true.");
-            return;
-        }
-
-        var appArgs = new[] { $"--ConnectionStrings:Kemra={connection}" };
+        var appArgs = new[] { $"--ConnectionStrings:Kemra={gate.ConnectionString}" };
         await withAppAsync("Development", async (app, client) =>
         {
             using var csrfClient = new HttpClient(new HttpClientHandler { ServerCertificateCustomValidationCallback = (_, _, _, _) => true })
@@ -536,7 +506,9 @@ public static class AdminProductP2SqlEndpointChecks
                         SeoDescription: "Updated SEO description",
                         SeoHandle: "p2-" + marker,
                         PublicationStatus: "published",
-                        Tags: "updated,test");
+                        Tags: "updated,test",
+                        Images: ["https://cdn.example.test/p2-" + marker + ".jpg"],
+                        InventoryQuantity: 5);
 
                     using var putRequest = new HttpRequestMessage(
                         HttpMethod.Put,
@@ -1128,6 +1100,591 @@ public static class AdminProductP2SqlEndpointChecks
         }, AdminCatalogEndpointChecks.ConfigureTestApp, appArgs);
     }
 
+    public static async Task RunDeleteSqlAsync(
+        Func<string, Func<Task<bool>>, Task> checkAsync,
+        Func<string, Func<WebApplication, HttpClient, Task>, Action<WebApplication>?, string[]?, Task> withAppAsync)
+    {
+        var connection = Environment.GetEnvironmentVariable(SqlTestConnectionGate.TestConnectionSetting);
+        var gate = SqlTestConnectionGate.Evaluate(connection);
+        if (!gate.IsAccepted)
+        {
+            Console.WriteLine($"SKIP  Product DELETE SQL Server checks: {gate.Reason}.");
+            return;
+        }
+
+        var appArgs = new[] { $"--ConnectionStrings:Kemra={gate.ConnectionString}" };
+        await withAppAsync("Development", async (app, client) =>
+        {
+            using var csrfClient = new HttpClient(new HttpClientHandler
+            {
+                UseCookies = true,
+                ServerCertificateCustomValidationCallback = (_, _, _, _) => true
+            })
+            {
+                BaseAddress = client.BaseAddress
+            };
+
+            string csrfToken;
+            using (var csrfRequest = new HttpRequestMessage(HttpMethod.Get, AuthEndpoints.CsrfRoute))
+            {
+                csrfRequest.Headers.Add(TestAuthHandler.RoleHeader, AdminRoles.Owner);
+                var csrfResponse = await csrfClient.SendAsync(csrfRequest);
+                csrfResponse.EnsureSuccessStatusCode();
+                var payload = await csrfResponse.Content.ReadFromJsonAsync<CsrfTokenResponse>();
+                csrfToken = payload?.Token ?? string.Empty;
+            }
+
+            await checkAsync("SQL Server DELETE product returns 204, removes product, and cleans up", async () =>
+            {
+                var marker = Guid.NewGuid().ToString("N");
+                int? productId = null;
+                int? categoryId = null;
+                var testPassed = false;
+                Exception? testException = null;
+                Exception? cleanupException = null;
+
+                try
+                {
+                    using (var scope = app.Services.CreateScope())
+                    {
+                        var db = scope.ServiceProvider.GetRequiredService<KemraDbContext>();
+                        var category = new Category { Slug = "p2-" + marker, Name = "P2D", Position = 0 };
+                        db.Categories.Add(category);
+                        await db.SaveChangesAsync();
+                        categoryId = category.Id;
+
+                        var product = new Product
+                        {
+                            CategoryId = category.Id,
+                            AudienceId = AudienceIds.NotSpecified,
+                            Title = "P2 " + marker,
+                            Price = 10m,
+                            PublicationStatus = "draft"
+                        };
+                        db.Products.Add(product);
+                        await db.SaveChangesAsync();
+                        productId = product.Id;
+                    }
+
+                    string ifMatch;
+                    using (var scope = app.Services.CreateScope())
+                    {
+                        var db = scope.ServiceProvider.GetRequiredService<KemraDbContext>();
+                        var product = await db.Products.FindAsync(productId.Value);
+                        ifMatch = AdminCatalogEndpoints.FormatProductTag(product!.RowVersion!);
+                    }
+
+                    using var request = new HttpRequestMessage(
+                        HttpMethod.Delete,
+                        AdminCatalogEndpoints.ProductsRoute + "/" + productId.Value);
+                    request.Headers.Add(AuthEndpoints.CsrfHeaderName, csrfToken);
+                    request.Headers.Add(TestAuthHandler.RoleHeader, AdminRoles.Owner);
+                    request.Headers.Add("If-Match", ifMatch);
+                    using var response = await csrfClient.SendAsync(request);
+
+                    if (response.StatusCode == HttpStatusCode.NoContent)
+                    {
+                        using var verifyScope = app.Services.CreateScope();
+                        var verify = verifyScope.ServiceProvider.GetRequiredService<KemraDbContext>();
+                        testPassed = await verify.Products.FindAsync(productId.Value) == null;
+                    }
+                }
+                catch (Exception exception)
+                {
+                    testException = exception;
+                }
+                finally
+                {
+                    try
+                    {
+                        await CleanupTestDataAsync(app.Services, marker, productId, null, categoryId, null);
+                    }
+                    catch (Exception exception)
+                    {
+                        cleanupException = exception;
+                    }
+                }
+
+                PreserveTestAndCleanupExceptions("DELETE product success", testException, cleanupException);
+                return testPassed;
+            });
+
+            await checkAsync("SQL Server DELETE missing product returns 404 ProblemDetails and cleans up", async () =>
+            {
+                var marker = Guid.NewGuid().ToString("N");
+                int? categoryId = null;
+                var testPassed = false;
+                Exception? testException = null;
+                Exception? cleanupException = null;
+                var missingId = int.MaxValue;
+
+                try
+                {
+                    // Prove absence and reserve a non-existing id without creating a product.
+                    using (var scope = app.Services.CreateScope())
+                    {
+                        var db = scope.ServiceProvider.GetRequiredService<KemraDbContext>();
+                        var category = new Category { Slug = "p2-" + marker, Name = "P2D", Position = 0 };
+                        db.Categories.Add(category);
+                        await db.SaveChangesAsync();
+                        categoryId = category.Id;
+
+                        var probe = await db.Products
+                            .AsNoTracking()
+                            .Select(item => item.Id)
+                            .OrderByDescending(id => id)
+                            .FirstOrDefaultAsync();
+                        missingId = probe == int.MaxValue ? int.MaxValue - 1 : probe + 1;
+                        while (await db.Products.AsNoTracking().AnyAsync(item => item.Id == missingId))
+                        {
+                            missingId--;
+                        }
+                    }
+
+                    using var request = new HttpRequestMessage(
+                        HttpMethod.Delete,
+                        AdminCatalogEndpoints.ProductsRoute + "/" + missingId);
+                    request.Headers.Add(AuthEndpoints.CsrfHeaderName, csrfToken);
+                    request.Headers.Add(TestAuthHandler.RoleHeader, AdminRoles.Owner);
+                    request.Headers.Add("If-Match", AdminCatalogEndpoints.FormatProductTag(new byte[8]));
+                    using var response = await csrfClient.SendAsync(request);
+
+                    testPassed = response.StatusCode == HttpStatusCode.NotFound;
+                    if (testPassed)
+                    {
+                        var body = await response.Content.ReadFromJsonAsync<JsonElement>();
+                        testPassed = body.TryGetProperty("status", out var status) && status.GetInt32() == 404;
+                    }
+                }
+                catch (Exception exception)
+                {
+                    testException = exception;
+                }
+                finally
+                {
+                    try
+                    {
+                        await CleanupTestDataAsync(app.Services, marker, null, null, categoryId, null);
+                    }
+                    catch (Exception exception)
+                    {
+                        cleanupException = exception;
+                    }
+                }
+
+                PreserveTestAndCleanupExceptions("DELETE missing product", testException, cleanupException);
+                return testPassed;
+            });
+
+            await checkAsync("SQL Server DELETE with stale If-Match returns 412 and leaves product unchanged", async () =>
+            {
+                var marker = Guid.NewGuid().ToString("N");
+                int? productId = null;
+                int? categoryId = null;
+                var testPassed = false;
+                Exception? testException = null;
+                Exception? cleanupException = null;
+
+                try
+                {
+                    using (var scope = app.Services.CreateScope())
+                    {
+                        var db = scope.ServiceProvider.GetRequiredService<KemraDbContext>();
+                        var category = new Category { Slug = "p2-" + marker, Name = "P2D", Position = 0 };
+                        db.Categories.Add(category);
+                        await db.SaveChangesAsync();
+                        categoryId = category.Id;
+
+                        var product = new Product
+                        {
+                            CategoryId = category.Id,
+                            AudienceId = AudienceIds.NotSpecified,
+                            Title = "P2 " + marker,
+                            Price = 10m,
+                            PublicationStatus = "draft"
+                        };
+                        db.Products.Add(product);
+                        await db.SaveChangesAsync();
+                        productId = product.Id;
+                    }
+
+                    string staleETag;
+                    using (var scope = app.Services.CreateScope())
+                    {
+                        var db = scope.ServiceProvider.GetRequiredService<KemraDbContext>();
+                        var product = await db.Products.FindAsync(productId.Value);
+                        staleETag = AdminCatalogEndpoints.FormatProductTag(product!.RowVersion!);
+                    }
+
+                    // Advance version through supported API flow (PATCH).
+                    using (var getRequest = new HttpRequestMessage(
+                        HttpMethod.Get,
+                        AdminCatalogEndpoints.ProductsRoute + "/" + productId.Value))
+                    {
+                        getRequest.Headers.Add(TestAuthHandler.RoleHeader, AdminRoles.Owner);
+                        using var getResponse = await csrfClient.SendAsync(getRequest);
+                        getResponse.EnsureSuccessStatusCode();
+                        var currentETag = getResponse.Headers.ETag?.Tag.ToString();
+                        using var patchRequest = new HttpRequestMessage(
+                            HttpMethod.Patch,
+                            AdminCatalogEndpoints.ProductsRoute + "/" + productId.Value);
+                        patchRequest.Headers.Add(AuthEndpoints.CsrfHeaderName, csrfToken);
+                        patchRequest.Headers.Add(TestAuthHandler.RoleHeader, AdminRoles.Owner);
+                        patchRequest.Headers.Add("If-Match", currentETag);
+                        patchRequest.Content = JsonContent.Create(new { price = 11m });
+                        using var patchResponse = await csrfClient.SendAsync(patchRequest);
+                        patchResponse.EnsureSuccessStatusCode();
+                    }
+
+                    using var deleteRequest = new HttpRequestMessage(
+                        HttpMethod.Delete,
+                        AdminCatalogEndpoints.ProductsRoute + "/" + productId.Value);
+                    deleteRequest.Headers.Add(AuthEndpoints.CsrfHeaderName, csrfToken);
+                    deleteRequest.Headers.Add(TestAuthHandler.RoleHeader, AdminRoles.Owner);
+                    deleteRequest.Headers.Add("If-Match", staleETag);
+                    using var response = await csrfClient.SendAsync(deleteRequest);
+
+                    testPassed = response.StatusCode == HttpStatusCode.PreconditionFailed;
+                    if (testPassed)
+                    {
+                        using var verifyScope = app.Services.CreateScope();
+                        var verify = verifyScope.ServiceProvider.GetRequiredService<KemraDbContext>();
+                        var persisted = await verify.Products.AsNoTracking().SingleOrDefaultAsync(p => p.Id == productId.Value);
+                        testPassed = persisted is not null && persisted.Price == 11m && persisted.Title == "P2 " + marker;
+                    }
+                }
+                catch (Exception exception)
+                {
+                    testException = exception;
+                }
+                finally
+                {
+                    try
+                    {
+                        await CleanupTestDataAsync(app.Services, marker, productId, null, categoryId, null);
+                    }
+                    catch (Exception exception)
+                    {
+                        cleanupException = exception;
+                    }
+                }
+
+                PreserveTestAndCleanupExceptions("DELETE stale If-Match", testException, cleanupException);
+                return testPassed;
+            });
+
+            await checkAsync("SQL Server DELETE with OrderItem reference returns 409 and keeps records", async () =>
+            {
+                var marker = Guid.NewGuid().ToString("N");
+                int? productId = null;
+                int? categoryId = null;
+                int? orderId = null;
+                var testPassed = false;
+                Exception? testException = null;
+                Exception? cleanupException = null;
+
+                try
+                {
+                    string ifMatch;
+                    using (var scope = app.Services.CreateScope())
+                    {
+                        var db = scope.ServiceProvider.GetRequiredService<KemraDbContext>();
+                        var category = new Category { Slug = "p2-" + marker, Name = "P2D", Position = 0 };
+                        db.Categories.Add(category);
+                        await db.SaveChangesAsync();
+                        categoryId = category.Id;
+
+                        var product = new Product
+                        {
+                            CategoryId = category.Id,
+                            AudienceId = AudienceIds.NotSpecified,
+                            Title = "P2 " + marker,
+                            Price = 10m,
+                            PublicationStatus = "draft"
+                        };
+                        db.Products.Add(product);
+                        await db.SaveChangesAsync();
+                        productId = product.Id;
+                        ifMatch = AdminCatalogEndpoints.FormatProductTag(product.RowVersion!);
+
+                        var now = DateTimeOffset.UtcNow;
+                        var order = new Order
+                        {
+                            OrderNumber = "P2D-" + marker[..12],
+                            CurrencyCode = "EGP",
+                            Subtotal = 10m,
+                            DiscountAmount = 0m,
+                            ShippingAmount = 0m,
+                            TaxAmount = 0m,
+                            TotalAmount = 10m,
+                            OrderStatus = "New",
+                            PaymentStatus = "Pending",
+                            FulfillmentStatus = "Unfulfilled",
+                            IdempotencyKey = "p2d-" + marker,
+                            RequestHash = marker.PadRight(64, '0')[..64],
+                            CreatedAt = now,
+                            UpdatedAt = now
+                        };
+                        db.Orders.Add(order);
+                        await db.SaveChangesAsync();
+                        orderId = order.Id;
+
+                        db.OrderCustomerSnapshots.Add(new OrderCustomerSnapshot
+                        {
+                            OrderId = order.Id,
+                            FullName = "P2D Test",
+                            Phone = "0000000000",
+                            AddressLine1 = "Test",
+                            City = "Test",
+                            Country = "EG"
+                        });
+                        db.OrderItems.Add(new OrderItem
+                        {
+                            OrderId = order.Id,
+                            ProductId = product.Id,
+                            ProductNameSnapshot = product.Title,
+                            OptionsSnapshot = "[]",
+                            UnitPriceSnapshot = 10m,
+                            Quantity = 1,
+                            DiscountAmountSnapshot = 0m,
+                            LineTotalSnapshot = 10m
+                        });
+                        await db.SaveChangesAsync();
+                    }
+
+                    using var request = new HttpRequestMessage(
+                        HttpMethod.Delete,
+                        AdminCatalogEndpoints.ProductsRoute + "/" + productId.Value);
+                    request.Headers.Add(AuthEndpoints.CsrfHeaderName, csrfToken);
+                    request.Headers.Add(TestAuthHandler.RoleHeader, AdminRoles.Owner);
+                    request.Headers.Add("If-Match", ifMatch);
+                    using var response = await csrfClient.SendAsync(request);
+
+                    var body = await response.Content.ReadFromJsonAsync<JsonElement>();
+                    testPassed = response.StatusCode == HttpStatusCode.Conflict
+                        && body.TryGetProperty("status", out var status) && status.GetInt32() == 409
+                        && body.TryGetProperty("title", out var title)
+                        && title.GetString() == "Product has references.";
+
+                    if (testPassed)
+                    {
+                        using var verifyScope = app.Services.CreateScope();
+                        var verify = verifyScope.ServiceProvider.GetRequiredService<KemraDbContext>();
+                        testPassed = await verify.Products.AsNoTracking().AnyAsync(p => p.Id == productId.Value)
+                            && await verify.OrderItems.AsNoTracking().AnyAsync(i => i.OrderId == orderId!.Value && i.ProductId == productId.Value);
+                    }
+                }
+                catch (Exception exception)
+                {
+                    testException = exception;
+                }
+                finally
+                {
+                    try
+                    {
+                        await CleanupTestDataAsync(app.Services, marker, productId, null, categoryId, null, orderId);
+                    }
+                    catch (Exception exception)
+                    {
+                        cleanupException = exception;
+                    }
+                }
+
+                PreserveTestAndCleanupExceptions("DELETE OrderItem reference", testException, cleanupException);
+                return testPassed;
+            });
+
+            await checkAsync("SQL Server DELETE with Inventory reference returns 409 and keeps records", async () =>
+            {
+                var marker = Guid.NewGuid().ToString("N");
+                int? productId = null;
+                int? categoryId = null;
+                int? inventoryId = null;
+                var testPassed = false;
+                Exception? testException = null;
+                Exception? cleanupException = null;
+
+                try
+                {
+                    string ifMatch;
+                    using (var scope = app.Services.CreateScope())
+                    {
+                        var db = scope.ServiceProvider.GetRequiredService<KemraDbContext>();
+                        var category = new Category { Slug = "p2-" + marker, Name = "P2D", Position = 0 };
+                        db.Categories.Add(category);
+                        await db.SaveChangesAsync();
+                        categoryId = category.Id;
+
+                        var product = new Product
+                        {
+                            CategoryId = category.Id,
+                            AudienceId = AudienceIds.NotSpecified,
+                            Title = "P2 " + marker,
+                            Price = 10m,
+                            PublicationStatus = "draft"
+                        };
+                        db.Products.Add(product);
+                        await db.SaveChangesAsync();
+                        productId = product.Id;
+                        ifMatch = AdminCatalogEndpoints.FormatProductTag(product.RowVersion!);
+
+                        var inventory = new Inventory
+                        {
+                            ProductId = product.Id,
+                            OnHand = 1,
+                            Reserved = 0,
+                            UpdatedAt = DateTimeOffset.UtcNow
+                        };
+                        db.Inventories.Add(inventory);
+                        await db.SaveChangesAsync();
+                        inventoryId = inventory.Id;
+                    }
+
+                    using var request = new HttpRequestMessage(
+                        HttpMethod.Delete,
+                        AdminCatalogEndpoints.ProductsRoute + "/" + productId.Value);
+                    request.Headers.Add(AuthEndpoints.CsrfHeaderName, csrfToken);
+                    request.Headers.Add(TestAuthHandler.RoleHeader, AdminRoles.Owner);
+                    request.Headers.Add("If-Match", ifMatch);
+                    using var response = await csrfClient.SendAsync(request);
+
+                    var body = await response.Content.ReadFromJsonAsync<JsonElement>();
+                    testPassed = response.StatusCode == HttpStatusCode.Conflict
+                        && body.TryGetProperty("status", out var status) && status.GetInt32() == 409
+                        && body.TryGetProperty("title", out var title)
+                        && title.GetString() == "Product has references.";
+
+                    if (testPassed)
+                    {
+                        using var verifyScope = app.Services.CreateScope();
+                        var verify = verifyScope.ServiceProvider.GetRequiredService<KemraDbContext>();
+                        testPassed = await verify.Products.AsNoTracking().AnyAsync(p => p.Id == productId.Value)
+                            && await verify.Inventories.AsNoTracking().AnyAsync(i => i.Id == inventoryId!.Value);
+                    }
+                }
+                catch (Exception exception)
+                {
+                    testException = exception;
+                }
+                finally
+                {
+                    try
+                    {
+                        await CleanupTestDataAsync(app.Services, marker, productId, null, categoryId, null, inventoryId: inventoryId);
+                    }
+                    catch (Exception exception)
+                    {
+                        cleanupException = exception;
+                    }
+                }
+
+                PreserveTestAndCleanupExceptions("DELETE Inventory reference", testException, cleanupException);
+                return testPassed;
+            });
+
+            await checkAsync("SQL Server DELETE with InventoryMovement reference returns 409 and keeps records", async () =>
+            {
+                var marker = Guid.NewGuid().ToString("N");
+                int? productId = null;
+                int? categoryId = null;
+                int? inventoryId = null;
+                var testPassed = false;
+                Exception? testException = null;
+                Exception? cleanupException = null;
+
+                try
+                {
+                    string ifMatch;
+                    using (var scope = app.Services.CreateScope())
+                    {
+                        var db = scope.ServiceProvider.GetRequiredService<KemraDbContext>();
+                        var category = new Category { Slug = "p2-" + marker, Name = "P2D", Position = 0 };
+                        db.Categories.Add(category);
+                        await db.SaveChangesAsync();
+                        categoryId = category.Id;
+
+                        var product = new Product
+                        {
+                            CategoryId = category.Id,
+                            AudienceId = AudienceIds.NotSpecified,
+                            Title = "P2 " + marker,
+                            Price = 10m,
+                            PublicationStatus = "draft"
+                        };
+                        db.Products.Add(product);
+                        await db.SaveChangesAsync();
+                        productId = product.Id;
+                        ifMatch = AdminCatalogEndpoints.FormatProductTag(product.RowVersion!);
+
+                        var inventory = new Inventory
+                        {
+                            ProductId = product.Id,
+                            OnHand = 1,
+                            Reserved = 0,
+                            UpdatedAt = DateTimeOffset.UtcNow
+                        };
+                        db.Inventories.Add(inventory);
+                        await db.SaveChangesAsync();
+                        inventoryId = inventory.Id;
+
+                        db.InventoryMovements.Add(new InventoryMovement
+                        {
+                            InventoryId = inventory.Id,
+                            OnHandBefore = 0,
+                            OnHandAfter = 1,
+                            ReservedBefore = 0,
+                            ReservedAfter = 0,
+                            Reason = "test",
+                            CreatedAt = DateTimeOffset.UtcNow
+                        });
+                        await db.SaveChangesAsync();
+                    }
+
+                    using var request = new HttpRequestMessage(
+                        HttpMethod.Delete,
+                        AdminCatalogEndpoints.ProductsRoute + "/" + productId.Value);
+                    request.Headers.Add(AuthEndpoints.CsrfHeaderName, csrfToken);
+                    request.Headers.Add(TestAuthHandler.RoleHeader, AdminRoles.Owner);
+                    request.Headers.Add("If-Match", ifMatch);
+                    using var response = await csrfClient.SendAsync(request);
+
+                    var body = await response.Content.ReadFromJsonAsync<JsonElement>();
+                    testPassed = response.StatusCode == HttpStatusCode.Conflict
+                        && body.TryGetProperty("status", out var status) && status.GetInt32() == 409
+                        && body.TryGetProperty("title", out var title)
+                        && title.GetString() == "Product has references.";
+
+                    if (testPassed)
+                    {
+                        using var verifyScope = app.Services.CreateScope();
+                        var verify = verifyScope.ServiceProvider.GetRequiredService<KemraDbContext>();
+                        testPassed = await verify.Products.AsNoTracking().AnyAsync(p => p.Id == productId.Value)
+                            && await verify.Inventories.AsNoTracking().AnyAsync(i => i.Id == inventoryId!.Value)
+                            && await verify.InventoryMovements.AsNoTracking().AnyAsync(m => m.InventoryId == inventoryId!.Value);
+                    }
+                }
+                catch (Exception exception)
+                {
+                    testException = exception;
+                }
+                finally
+                {
+                    try
+                    {
+                        await CleanupTestDataAsync(app.Services, marker, productId, null, categoryId, null, inventoryId: inventoryId);
+                    }
+                    catch (Exception exception)
+                    {
+                        cleanupException = exception;
+                    }
+                }
+
+                PreserveTestAndCleanupExceptions("DELETE InventoryMovement reference", testException, cleanupException);
+                return testPassed;
+            });
+        }, AdminCatalogEndpointChecks.ConfigureTestApp, appArgs);
+    }
+
     private static bool ProductDetailMatches(AdminProductDetailDto detail, Product product) =>
         detail.Id == product.Id
         && detail.Title == product.Title
@@ -1266,7 +1823,9 @@ public static class AdminProductP2SqlEndpointChecks
         int? productId,
         int? collectionId,
         int? categoryId,
-        int? mediaAssetId)
+        int? mediaAssetId,
+        int? orderId = null,
+        int? inventoryId = null)
     {
         const string testMediaStorageProvider = "test";
         var categorySlug = "p2-" + marker;
@@ -1276,6 +1835,56 @@ public static class AdminProductP2SqlEndpointChecks
 
         using var scope = services.CreateScope();
         var db = scope.ServiceProvider.GetRequiredService<KemraDbContext>();
+
+        // Test-owned historical references must be removed before product cleanup.
+        // Scoped only to captured IDs from the current test.
+        if (orderId.HasValue)
+        {
+            var testOrderItems = await db.OrderItems
+                .Where(item => item.OrderId == orderId.Value)
+                .ToListAsync(cancellationToken);
+            db.OrderItems.RemoveRange(testOrderItems);
+            await db.SaveChangesAsync(cancellationToken);
+
+            var testOrderEvents = await db.OrderEvents
+                .Where(item => item.OrderId == orderId.Value)
+                .ToListAsync(cancellationToken);
+            db.OrderEvents.RemoveRange(testOrderEvents);
+            await db.SaveChangesAsync(cancellationToken);
+
+            var testSnapshot = await db.OrderCustomerSnapshots
+                .FirstOrDefaultAsync(item => item.OrderId == orderId.Value, cancellationToken);
+            if (testSnapshot is not null)
+            {
+                db.OrderCustomerSnapshots.Remove(testSnapshot);
+                await db.SaveChangesAsync(cancellationToken);
+            }
+
+            var testOrder = await db.Orders
+                .FirstOrDefaultAsync(item => item.Id == orderId.Value, cancellationToken);
+            if (testOrder is not null)
+            {
+                db.Orders.Remove(testOrder);
+                await db.SaveChangesAsync(cancellationToken);
+            }
+        }
+
+        if (inventoryId.HasValue)
+        {
+            var testMovements = await db.InventoryMovements
+                .Where(item => item.InventoryId == inventoryId.Value)
+                .ToListAsync(cancellationToken);
+            db.InventoryMovements.RemoveRange(testMovements);
+            await db.SaveChangesAsync(cancellationToken);
+
+            var testInventory = await db.Inventories
+                .FirstOrDefaultAsync(item => item.Id == inventoryId.Value, cancellationToken);
+            if (testInventory is not null)
+            {
+                db.Inventories.Remove(testInventory);
+                await db.SaveChangesAsync(cancellationToken);
+            }
+        }
 
         // Recover a test-owned parent if setup saved it but failed before returning/capturing.
         Product? product = null;

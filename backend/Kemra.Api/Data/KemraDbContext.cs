@@ -110,6 +110,7 @@ public sealed class KemraDbContext : IdentityDbContext<ApplicationUser, Applicat
             entity.ToTable("Categories", table =>
             {
                 table.HasCheckConstraint("CK_Categories_Position", "[Position] >= 0");
+                table.HasCheckConstraint("CK_Categories_ParentId_NotSelf", "[ParentId] IS NULL OR [ParentId] <> [Id]");
             });
             entity.HasKey(category => category.Id);
             entity.Property(category => category.Id).UseIdentityColumn();
@@ -154,6 +155,7 @@ public sealed class KemraDbContext : IdentityDbContext<ApplicationUser, Applicat
                 table.HasCheckConstraint("CK_Products_Price", "[Price] >= 0");
                 table.HasCheckConstraint("CK_Products_CompareAtPrice", "[CompareAtPrice] IS NULL OR [CompareAtPrice] >= 0");
                 table.HasCheckConstraint("CK_Products_CostPerItem", "[CostPerItem] IS NULL OR [CostPerItem] >= 0");
+                table.HasCheckConstraint("CK_Products_PublicationStatus", "[PublicationStatus] IN ('draft', 'published', 'archived')");
             });
             entity.HasKey(product => product.Id);
             entity.Property(product => product.Id).UseIdentityColumn();

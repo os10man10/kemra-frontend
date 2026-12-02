@@ -99,11 +99,29 @@ public static class AuthEndpoints
         .ProducesProblem(StatusCodes.Status503ServiceUnavailable);
 
         endpoints.MapPost(LogoutRoute, async (
-            SignInManager<ApplicationUser> signInManager) =>
+            SignInManager<ApplicationUser> signInManager,
+            UserManager<ApplicationUser> userManager,
+            HttpContext httpContext) =>
         {
             try
             {
+                // Authenticated + CSRF-protected logout. Revoke the user's security stamp so a
+                // previously captured cookie cannot be replayed after logout. No custom session
+                // database or schema change is introduced; the existing cookie deletion and
+                // LoginResponse(false) contract are preserved.
+                var user = await userManager.GetUserAsync(httpContext.User);
+
                 await signInManager.SignOutAsync();
+
+                if (user is not null)
+                {
+                    var stampResult = await userManager.UpdateSecurityStampAsync(user);
+                    if (!stampResult.Succeeded)
+                    {
+                        return AuthenticationUnavailable();
+                    }
+                }
+
                 return Results.Ok(new LoginResponse(false));
             }
             catch (Exception)

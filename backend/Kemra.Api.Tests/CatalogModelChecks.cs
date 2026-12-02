@@ -428,7 +428,7 @@ public static class CatalogModelChecks
     private static KemraDbContext CreateContext()
     {
         var options = new DbContextOptionsBuilder<KemraDbContext>()
-            .UseSqlServer()
+            .UseSqlServer("Server=127.0.0.1;Database=NoDatabase;Integrated Security=true;Encrypt=true;TrustServerCertificate=false;")
             .Options;
 
         return new KemraDbContext(options);

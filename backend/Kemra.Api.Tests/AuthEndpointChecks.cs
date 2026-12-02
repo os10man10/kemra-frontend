@@ -167,9 +167,10 @@ public static class AuthEndpointChecks
                     AuthEndpoints.LoginRoute,
                     AuthEndpoints.LogoutRoute,
                     AuthEndpoints.SessionRoute,
-                    // GET and POST share the same category route; PUT and DELETE share the by-id route.
+                    // GET and POST share the same category route; GET, PUT and DELETE share the by-id route.
                     AdminCatalogEndpoints.CategoriesRoute,
                     AdminCatalogEndpoints.CategoriesRoute,
+                    AdminCatalogEndpoints.CategoryByIdRoute,
                     AdminCatalogEndpoints.CategoryByIdRoute,
                     AdminCatalogEndpoints.CategoryByIdRoute,
                     // GET and POST share the collections route; PUT and DELETE share the by-id route.
@@ -180,7 +181,8 @@ public static class AuthEndpointChecks
                     // GET and POST share the products route.
                     AdminCatalogEndpoints.ProductsRoute,
                     AdminCatalogEndpoints.ProductsRoute,
-                    // P2 by-id route: GET, PUT and DELETE; PATCH is not mapped.
+                    // P2 by-id route: GET, PUT, PATCH and DELETE.
+                    AdminCatalogEndpoints.ProductByIdRoute,
                     AdminCatalogEndpoints.ProductByIdRoute,
                     AdminCatalogEndpoints.ProductByIdRoute,
                     AdminCatalogEndpoints.ProductByIdRoute

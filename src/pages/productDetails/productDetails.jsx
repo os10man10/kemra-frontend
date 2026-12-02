@@ -149,7 +149,7 @@ function ProductDetails() {
   const selectedStock = selectedInventory.stock;
 
   const handleAddToCart = () => {
-    if (selectedStock <= 0) return;
+    if (selectedStock != null && selectedStock <= 0) return;
 
     const wasAdded = addToCart({ ...product, price: selectedPrice, stock: selectedStock }, selectedVariantValues, quantity);
     setCartFeedback(wasAdded
@@ -295,7 +295,7 @@ function ProductDetails() {
             </div>
           )}
 
-          <p className={`product-details-stock${selectedStock <= 0 ? " is-out-of-stock" : ""}`}>
+          <p className={`product-details-stock${selectedStock != null && selectedStock <= 0 ? " is-out-of-stock" : ""}`}>
             <span className="product-details-stock-dot" />
             {selectedStock > 0
               ? `${selectedStock <= 5 || product.availabilityStatus === "Low Stock" ? "Low stock" : "In stock"} · ${selectedStock} available`
@@ -308,7 +308,7 @@ function ProductDetails() {
                 type="button"
                 aria-label="Decrease quantity"
                 onClick={() => setQuantity((current) => Math.max(1, current - 1))}
-                disabled={quantity <= 1 || selectedStock <= 0}
+                disabled={quantity <= 1 || (selectedStock != null && selectedStock <= 0)}
               >
                 −
               </button>
@@ -317,7 +317,7 @@ function ProductDetails() {
                 type="button"
                 aria-label="Increase quantity"
                 onClick={() => setQuantity((current) => Math.min(selectedStock, current + 1))}
-                disabled={quantity >= selectedStock || selectedStock <= 0}
+                disabled={(selectedStock != null && quantity >= selectedStock) || (selectedStock != null && selectedStock <= 0)}
               >
                 +
               </button>
@@ -326,7 +326,7 @@ function ProductDetails() {
               className="product-add-to-cart"
               type="button"
               onClick={handleAddToCart}
-              disabled={selectedStock <= 0}
+              disabled={selectedStock != null && selectedStock <= 0}
             >
               <FaCartArrowDown aria-hidden="true" />
               {selectedStock > 0 ? "Add to cart" : "Out of stock"}

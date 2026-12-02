@@ -21,8 +21,8 @@ namespace Kemra.Api.Tests;
 /// <summary>
 /// Checks for the admin catalog read, create, update and delete slices. Authorization, CSRF,
 /// DTO, validation and query-shape checks never open a connection. The SQL-backed checks require a
-/// dedicated test connection whose database name matches the documented separate test
-/// database; the shared ConnectionStrings__Kemra setting alone never enables them. No
+/// dedicated test connection whose server, database and integrated authentication match the
+/// Product P2 gate; the shared ConnectionStrings__Kemra setting alone never enables them. No
 /// database is created, deleted or modified here.
 /// </summary>
 public static class AdminCatalogEndpointChecks
@@ -36,6 +36,10 @@ public static class AdminCatalogEndpointChecks
     // Documented in docs/BACKEND_ROADMAP.md and backend/README.md as the only separate test
     // database used for schema verification. If it is not configured, the SQL check skips.
     private const string DocumentedTestDatabase = "KemraMigrationCheck_20261126";
+
+    // Same strict server identity required by the Product P2 SQL gate. The database name alone
+    // is never enough to enable SQL-backed checks.
+    private const string RequiredDataSource = "DESKTOP-OJ3U2B4";
 
     private static readonly string[] DtoFields =
     [
@@ -59,14 +63,15 @@ public static class AdminCatalogEndpointChecks
 
     public static async Task RunAsync(
         Func<string, Func<Task<bool>>, Task> checkAsync,
-        Func<string, Func<WebApplication, HttpClient, Task>, Action<WebApplication>?, string[]?, Task> withAppAsync)
+        Func<string, Func<WebApplication, HttpClient, Task>, Action<WebApplication>?, string[]?, Task> withAppAsync,
+        bool runSql = false)
     {
         // The general connection string is read only to prove it is not an enable flag.
         var generalConnectionPresent = !string.IsNullOrWhiteSpace(
             Environment.GetEnvironmentVariable("ConnectionStrings__Kemra"));
-        var plan = ResolveSqlTestPlan(
-            generalConnectionPresent,
-            Environment.GetEnvironmentVariable(TestConnectionSetting));
+        var plan = runSql
+            ? ResolveSqlTestPlan(generalConnectionPresent, Environment.GetEnvironmentVariable(TestConnectionSetting))
+            : SqlTestPlan.Skip(generalConnectionPresent, "SQL checks require an explicit SQL-only selector.");
 
         await checkAsync(
             "ConnectionStrings__Kemra alone does not enable the admin catalog SQL test; missing test setting skips it", () =>
@@ -88,12 +93,21 @@ public static class AdminCatalogEndpointChecks
                 && plan.SkipReason.Contains("not a valid SQL connection setting", StringComparison.Ordinal));
         });
 
+        await checkAsync("SQL gate skips a missing dedicated connection setting without connecting", () =>
+        {
+            var plan = ResolveSqlTestPlan(generalConnectionPresent: false, dedicatedConnection: null);
+            return Task.FromResult(
+                !plan.ShouldRun
+                && plan.SkipReason.Contains(TestConnectionSetting, StringComparison.Ordinal));
+        });
+
         await checkAsync("SQL gate skips a dedicated connection naming a non-documented database", () =>
         {
             var builder = new SqlConnectionStringBuilder
             {
-                DataSource = "(local)",
-                InitialCatalog = "NotTheDocumentedTestDatabase"
+                DataSource = RequiredDataSource,
+                InitialCatalog = "NotTheDocumentedTestDatabase",
+                IntegratedSecurity = true
             };
             var plan = ResolveSqlTestPlan(true, builder.ConnectionString);
             return Task.FromResult(
@@ -101,16 +115,116 @@ public static class AdminCatalogEndpointChecks
                 && plan.SkipReason.Contains("documented separate test database", StringComparison.Ordinal));
         });
 
-        await checkAsync("SQL gate accepts the documented test database name without opening a connection", () =>
+        await checkAsync("SQL gate rejects (local) as the SQL Server instance without connecting", () =>
         {
             var builder = new SqlConnectionStringBuilder
             {
                 DataSource = "(local)",
-                InitialCatalog = DocumentedTestDatabase
+                InitialCatalog = DocumentedTestDatabase,
+                IntegratedSecurity = true
             };
             var plan = ResolveSqlTestPlan(true, builder.ConnectionString);
-            return Task.FromResult(plan.ShouldRun && plan.ConnectionString is not null);
+            return Task.FromResult(
+                !plan.ShouldRun
+                && plan.SkipReason.Contains($"DataSource must be {RequiredDataSource}", StringComparison.Ordinal));
         });
+
+        await checkAsync("SQL gate rejects an unexpected SQL Server instance without connecting", () =>
+        {
+            var builder = new SqlConnectionStringBuilder
+            {
+                DataSource = "UNEXPECTED-SQL-SERVER",
+                InitialCatalog = DocumentedTestDatabase,
+                IntegratedSecurity = true
+            };
+            var plan = ResolveSqlTestPlan(true, builder.ConnectionString);
+            return Task.FromResult(
+                !plan.ShouldRun
+                && plan.SkipReason.Contains($"DataSource must be {RequiredDataSource}", StringComparison.Ordinal));
+        });
+
+        await checkAsync("SQL gate rejects IntegratedSecurity=false without connecting", () =>
+        {
+            var builder = new SqlConnectionStringBuilder
+            {
+                DataSource = RequiredDataSource,
+                InitialCatalog = DocumentedTestDatabase,
+                IntegratedSecurity = false,
+                Encrypt = SqlConnectionEncryptOption.Mandatory,
+                TrustServerCertificate = false
+            };
+            var plan = ResolveSqlTestPlan(true, builder.ConnectionString);
+            return Task.FromResult(
+                !plan.ShouldRun
+                && plan.SkipReason.Contains("IntegratedSecurity must be true", StringComparison.Ordinal));
+        });
+
+        await checkAsync("SQL gate rejects SQL authentication credentials without connecting", () =>
+        {
+            var builder = new SqlConnectionStringBuilder
+            {
+                DataSource = RequiredDataSource,
+                InitialCatalog = DocumentedTestDatabase,
+                IntegratedSecurity = false,
+                UserID = "sa",
+                Password = "secret",
+                Encrypt = SqlConnectionEncryptOption.Mandatory,
+                TrustServerCertificate = false
+            };
+            var plan = ResolveSqlTestPlan(true, builder.ConnectionString);
+            return Task.FromResult(
+                !plan.ShouldRun
+                && (plan.SkipReason.Contains("IntegratedSecurity must be true", StringComparison.Ordinal)
+                    || plan.SkipReason.Contains("SQL authentication credentials must not be supplied", StringComparison.Ordinal)));
+        });
+
+        await checkAsync("SQL gate rejects Encrypt=False without connecting", () =>
+        {
+            var builder = new SqlConnectionStringBuilder
+            {
+                DataSource = RequiredDataSource,
+                InitialCatalog = DocumentedTestDatabase,
+                IntegratedSecurity = true,
+                Encrypt = SqlConnectionEncryptOption.Optional,
+                TrustServerCertificate = false
+            };
+            var plan = ResolveSqlTestPlan(true, builder.ConnectionString);
+            return Task.FromResult(
+                !plan.ShouldRun
+                && plan.SkipReason.Contains("Encrypt must be true", StringComparison.Ordinal));
+        });
+
+        await checkAsync("SQL gate rejects TrustServerCertificate=True without connecting", () =>
+        {
+            var builder = new SqlConnectionStringBuilder
+            {
+                DataSource = RequiredDataSource,
+                InitialCatalog = DocumentedTestDatabase,
+                IntegratedSecurity = true,
+                Encrypt = SqlConnectionEncryptOption.Mandatory,
+                TrustServerCertificate = true
+            };
+            var plan = ResolveSqlTestPlan(true, builder.ConnectionString);
+            return Task.FromResult(
+                !plan.ShouldRun
+                && plan.SkipReason.Contains("TrustServerCertificate must be false", StringComparison.Ordinal));
+        });
+
+        await checkAsync(
+            "SQL gate accepts the documented server, database and integrated security without connecting",
+            () =>
+            {
+                var builder = new SqlConnectionStringBuilder
+                {
+                    DataSource = RequiredDataSource,
+                    InitialCatalog = DocumentedTestDatabase,
+                    IntegratedSecurity = true,
+                    Encrypt = SqlConnectionEncryptOption.Mandatory,
+                    TrustServerCertificate = false
+                };
+                var plan = ResolveSqlTestPlan(true, builder.ConnectionString);
+                return Task.FromResult(plan.ShouldRun && plan.ConnectionString is not null);
+            });
 
         await checkAsync("admin category DTO exposes only the six fields the admin model needs", () =>
         {
@@ -227,7 +341,7 @@ public static class AdminCatalogEndpointChecks
 
         await checkAsync("admin category projection is no-tracking, ordered and returns DTOs only", () =>
         {
-            var options = new DbContextOptionsBuilder<KemraDbContext>().UseSqlServer().Options;
+            var options = new DbContextOptionsBuilder<KemraDbContext>().UseSqlServer("Server=127.0.0.1;Database=NoDatabase;Integrated Security=true;Encrypt=true;TrustServerCertificate=false;").Options;
             using var db = new KemraDbContext(options);
             var query = AdminCatalogEndpoints.ProjectCategories(db.Categories.AsNoTracking());
             var expression = query.Expression.ToString();
@@ -262,7 +376,7 @@ public static class AdminCatalogEndpointChecks
                     && methods.Count(method => string.Equals(method, "POST", StringComparison.OrdinalIgnoreCase)) == 1);
             });
 
-            await checkAsync("admin category by-id routes are PUT/DELETE with Owner policy and CSRF marker", () =>
+            await checkAsync("admin category by-id routes are GET/PUT/DELETE with Owner policy and CSRF marker", () =>
             {
                 var routeEndpoints = GetRouteEndpoints(app)
                     .Where(endpoint => endpoint.RoutePattern.RawText == AdminCatalogEndpoints.CategoryByIdRoute)
@@ -272,10 +386,11 @@ public static class AdminCatalogEndpointChecks
                     .ToArray();
 
                 return Task.FromResult(
-                    routeEndpoints.Length == 2
+                    routeEndpoints.Length == 3
                     && routeEndpoints.All(endpoint =>
                         endpoint.Metadata.GetMetadata<IAuthorizeData>()?.Policy == AdminPolicies.OwnerOnly
                         && endpoint.Metadata.GetMetadata<RequireCsrfMetadata>() is not null)
+                    && methods.Count(method => string.Equals(method, "GET", StringComparison.OrdinalIgnoreCase)) == 1
                     && methods.Count(method => string.Equals(method, "PUT", StringComparison.OrdinalIgnoreCase)) == 1
                     && methods.Count(method => string.Equals(method, "DELETE", StringComparison.OrdinalIgnoreCase)) == 1);
             });
@@ -291,6 +406,7 @@ public static class AdminCatalogEndpointChecks
                     && route.TryGetProperty("get", out _)
                     && route.TryGetProperty("post", out _)
                     && paths.TryGetProperty(AdminCatalogEndpoints.CategoryByIdRoute, out var byIdRoute)
+                    && byIdRoute.TryGetProperty("get", out _)
                     && byIdRoute.TryGetProperty("put", out _)
                     && byIdRoute.TryGetProperty("delete", out _)
                     && paths.TryGetProperty("/api/v1/catalog/categories", out _)
@@ -316,6 +432,22 @@ public static class AdminCatalogEndpointChecks
             {
                 using var request = new HttpRequestMessage(HttpMethod.Get, AdminCatalogEndpoints.CategoriesRoute);
                 request.Headers.Add(TestAuthHandler.RoleHeader, "Viewer");
+                var response = await client.SendAsync(request);
+                Console.WriteLine($"      status = {(int)response.StatusCode} {response.StatusCode}");
+                return response.StatusCode == HttpStatusCode.Forbidden;
+            });
+
+            await checkAsync("anonymous admin category get-by-id is rejected with 401 without a database", async () =>
+            {
+                using var request = CreateByIdRequest(HttpMethod.Get, 1, null);
+                var response = await client.SendAsync(request);
+                Console.WriteLine($"      status = {(int)response.StatusCode} {response.StatusCode}");
+                return response.StatusCode == HttpStatusCode.Unauthorized;
+            });
+
+            await checkAsync("non-Owner admin category get-by-id is rejected with 403 without a database", async () =>
+            {
+                using var request = CreateByIdRequest(HttpMethod.Get, 1, null, "Viewer");
                 var response = await client.SendAsync(request);
                 Console.WriteLine($"      status = {(int)response.StatusCode} {response.StatusCode}");
                 return response.StatusCode == HttpStatusCode.Forbidden;
@@ -487,6 +619,34 @@ public static class AdminCatalogEndpointChecks
             });
         }, ConfigureTestApp, null);
 
+        if (runSql)
+        {
+            await RunSqlIntegrationChecksAsync(checkAsync, withAppAsync, plan);
+        }
+    }
+
+
+    /// <summary>
+    /// Runs only the SQL-backed Category integration checks. Used by the dedicated
+    /// admin-category-sql suite selector; the default full suite continues to run RunAsync.
+    /// </summary>
+    public static async Task RunSqlAsync(
+        Func<string, Func<Task<bool>>, Task> checkAsync,
+        Func<string, Func<WebApplication, HttpClient, Task>, Action<WebApplication>?, string[]?, Task> withAppAsync)
+    {
+        var generalConnectionPresent = !string.IsNullOrWhiteSpace(
+            Environment.GetEnvironmentVariable("ConnectionStrings__Kemra"));
+        var plan = ResolveSqlTestPlan(
+            generalConnectionPresent,
+            Environment.GetEnvironmentVariable(TestConnectionSetting));
+        await RunSqlIntegrationChecksAsync(checkAsync, withAppAsync, plan);
+    }
+
+    private static async Task RunSqlIntegrationChecksAsync(
+        Func<string, Func<Task<bool>>, Task> checkAsync,
+        Func<string, Func<WebApplication, HttpClient, Task>, Action<WebApplication>?, string[]?, Task> withAppAsync,
+        SqlTestPlan plan)
+    {
         if (plan.ShouldRun)
         {
             // The dedicated connection reaches only this test app instance. The process-level
@@ -499,6 +659,10 @@ public static class AdminCatalogEndpointChecks
                 int? createdId = null;
                 int? otherId = null;
                 int? childId = null;
+                // Track test vs cleanup failures separately so a cleanup failure cannot
+                // hide the original test exception (established PreserveExceptions pattern).
+                Exception? testException = null;
+                Exception? cleanupException = null;
 
                 try
                 {
@@ -747,26 +911,46 @@ public static class AdminCatalogEndpointChecks
                             && !ContainsServerDetails(body);
                     });
                 }
+                catch (Exception exception)
+                {
+                    testException = exception;
+                }
                 finally
                 {
-                    var ids = new[] { childId, otherId, createdId }
-                        .Where(id => id.HasValue)
-                        .Select(id => id!.Value)
-                        .ToArray();
-                    if (ids.Length > 0)
+                    // Cleanup is best-effort but its failure is PRESERVED, never suppressed;
+                    // it cannot replace a test exception (PreserveExceptions). Limited to
+                    // test-owned ids + test-created children; shared records untouched;
+                    // Restrict-safe order (children first, then parents); runs on partial
+                    // setup failure and early return.
+                    try
                     {
-                        using var scope = app.Services.CreateScope();
-                        var db = scope.ServiceProvider.GetRequiredService<KemraDbContext>();
-                        var leftovers = await db.Categories
-                            .Where(category => ids.Contains(category.Id)
-                                || (category.ParentId.HasValue && ids.Contains(category.ParentId.Value)))
-                            .ToListAsync();
-                        if (leftovers.Count > 0)
+                        var ids = new[] { childId, otherId, createdId }
+                            .Where(id => id.HasValue)
+                            .Select(id => id!.Value)
+                            .ToArray();
+                        if (ids.Length > 0)
                         {
-                            db.Categories.RemoveRange(leftovers);
-                            await db.SaveChangesAsync();
+                            using var scope = app.Services.CreateScope();
+                            var db = scope.ServiceProvider.GetRequiredService<KemraDbContext>();
+                            var leftovers = await db.Categories
+                                .Where(category => ids.Contains(category.Id)
+                                    || (category.ParentId.HasValue && ids.Contains(category.ParentId.Value)))
+                                .ToListAsync();
+                            if (leftovers.Count > 0)
+                            {
+                                // Restrict-safe: remove test-created children first, then parents.
+                                db.Categories.RemoveRange(leftovers.OrderBy(c => c.ParentId.HasValue ? 0 : 1).ThenBy(c => c.Id).ToList());
+                                await db.SaveChangesAsync();
+                            }
                         }
                     }
+                    catch (Exception exception)
+                    {
+                        cleanupException = exception;
+                    }
+
+                    // Runs even on early `return` / partial setup failure; cannot be bypassed.
+                    PreserveExceptions("admin-category-sql", testException, cleanupException);
                 }
             }, ConfigureTestApp, appArgs);
         }
@@ -781,37 +965,17 @@ public static class AdminCatalogEndpointChecks
     /// <summary>
     /// Decides whether the SQL-backed 200 check may run. Presence of the general connection
     /// string is recorded but never used to enable the check. The dedicated setting must name
-    /// the documented test database; this parses the name without opening a connection.
+    /// the documented test database on the required server with integrated security; these
+    /// values are parsed without opening a connection.
     /// </summary>
     private static SqlTestPlan ResolveSqlTestPlan(
         bool generalConnectionPresent,
         string? dedicatedConnection)
     {
-        if (string.IsNullOrWhiteSpace(dedicatedConnection))
-        {
-            return SqlTestPlan.Skip(generalConnectionPresent, $"{TestConnectionSetting} is not configured");
-        }
-
-        string databaseName;
-        try
-        {
-            databaseName = new SqlConnectionStringBuilder(dedicatedConnection).InitialCatalog;
-        }
-        catch (ArgumentException)
-        {
-            return SqlTestPlan.Skip(
-                generalConnectionPresent,
-                $"{TestConnectionSetting} is not a valid SQL connection setting");
-        }
-
-        if (!string.Equals(databaseName, DocumentedTestDatabase, StringComparison.OrdinalIgnoreCase))
-        {
-            return SqlTestPlan.Skip(
-                generalConnectionPresent,
-                "the configured database is not the documented separate test database");
-        }
-
-        return SqlTestPlan.Run(generalConnectionPresent, dedicatedConnection);
+        var result = SqlTestConnectionGate.Evaluate(dedicatedConnection);
+        return result.IsAccepted
+            ? SqlTestPlan.Run(generalConnectionPresent, result.ConnectionString!)
+            : SqlTestPlan.Skip(generalConnectionPresent, result.Reason);
     }
 
     private sealed record SqlTestPlan(
@@ -925,6 +1089,31 @@ public static class AdminCatalogEndpointChecks
         response.EnsureSuccessStatusCode();
         var payload = await response.Content.ReadFromJsonAsync<CsrfTokenResponse>();
         return payload?.Token ?? string.Empty;
+    }
+
+    /// <summary>
+    /// Preserve the original test exception when cleanup also fails; surface cleanup
+    /// failure instead of suppressing it. Same pattern as Product P2 / Phase 1.4C / Collection.
+    /// </summary>
+    private static void PreserveExceptions(string testName, Exception? testException, Exception? cleanupException)
+    {
+        if (testException is not null && cleanupException is not null)
+        {
+            throw new AggregateException(
+                $"{testName} failed and test-owned cleanup also failed.\nOriginal: {testException}\nCleanup: {cleanupException}",
+                testException,
+                cleanupException);
+        }
+
+        if (cleanupException is not null)
+        {
+            throw new InvalidOperationException($"{testName} test-owned cleanup failed.", cleanupException);
+        }
+
+        if (testException is not null)
+        {
+            System.Runtime.ExceptionServices.ExceptionDispatchInfo.Capture(testException).Throw();
+        }
     }
 
     private static bool ContainsServerDetails(string body) =>
