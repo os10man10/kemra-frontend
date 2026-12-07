@@ -36,6 +36,11 @@ function CheckoutPage() {
       // Cart persistence stores only slim recovery fields. Checkout sends only
       // productId + variantId + quantity (plus customer/order fields); server prices,
       // validates stock, snapshots display data and computes every total.
+      // Client `unavailableItems` checks are convenience only; `createCheckoutOrder`
+      // revalidates + atomically reserves available stock on the server. There is no
+      // local inventory decrement / local `order` inventory log in this real checkout.
+      // The Task 10 local-preview `createAdminOrder` path does not exist in this repo;
+      // real reservation is server-owned (backend Phase 6/7), not browser-owned.
       const order = await createCheckoutOrder({
         customer,
         items,
