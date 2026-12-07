@@ -232,7 +232,10 @@ public static class AdminCatalogEndpointChecks
             var handler = ExtractCategoryDeleteHandler(source);
             return Task.FromResult(
                 handler.Length > 0
-                && !handler.Contains("Task.WhenAll", StringComparison.Ordinal));
+                && !handler.Contains("Task.WhenAll", StringComparison.Ordinal)
+                && handler.Contains("if (hasBanners)", StringComparison.Ordinal)
+                && handler.Contains("if (hasProducts && !reassignProducts)", StringComparison.Ordinal)
+                && handler.Contains("if (hasCollections && !reassignProducts)", StringComparison.Ordinal));
         });
 
         await checkAsync("category DELETE maps SQL foreign-key violation 547 to CategoryInUse", () =>

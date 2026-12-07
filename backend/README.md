@@ -151,7 +151,7 @@ Total source migrations: 11. The latest documented read of `KemraDev` on Decembe
 
 ### Task 1 — Category DELETE shared-context safety
 
-- Keeps Category DELETE reference checks sequential on one scoped `KemraDbContext`, with no `Task.WhenAll`. SQL Server **547** foreign-key failures (`DbUpdateException` or `SqlException`, including race-at-commit) map to the existing generic **409 `CategoryInUse()`**; other failures retain **503**; no API route/status additions and no migration.
+- Keeps Category DELETE reference checks sequential + short-circuiting on one scoped `KemraDbContext`, with no `Task.WhenAll`. SQL Server **547** foreign-key failures (`DbUpdateException` or `SqlException`, including race-at-commit) map to the existing generic **409 `CategoryInUse()`**; other failures retain **503**; no API route/status additions and no migration.
 - `AdminCatalogEndpointChecks` adds no-database source checks. SQL checks are not claimed: `KEMRA_ADMIN_CATALOG_TEST_CONNECTION` + `admin-category-sql` were not supplied; `KemraDev` was not read or modified.
 
 ### Task 2 — Security-stamp + current-Owner session invalidation

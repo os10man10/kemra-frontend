@@ -273,7 +273,7 @@ Total source migrations: 11. The latest documented read of `KemraDev` on Decembe
 
 ### Task 1 — Category DELETE shared-context safety (implemented; verification status honest)
 
-- `AdminCatalogEndpoints` Category DELETE performs EF Core checks sequentially on the scoped `KemraDbContext`; no `Task.WhenAll`. Existing hierarchy, `reassignProducts`, Serializable transaction and `CategoryInUse()` 409 responses are preserved; `DbUpdateException`/`SqlException` foreign-key violation **SQL 547** returns `CategoryInUse()`, other save/database failures keep their existing responses. No migration.
+- `AdminCatalogEndpoints` Category DELETE performs EF Core checks sequentially + short-circuits on blocking results on the scoped `KemraDbContext`; no `Task.WhenAll`. Existing hierarchy, `reassignProducts`, Serializable transaction and `CategoryInUse()` 409 responses are preserved; `DbUpdateException`/`SqlException` foreign-key violation **SQL 547** returns `CategoryInUse()`, other save/database failures keep their existing responses. No migration.
 - `AdminCatalogEndpointChecks` adds non-SQL source checks for no `Task.WhenAll`, SQL 547→`CategoryInUse`, retained FK catch + `ForeignKeyViolationErrorNumber == 547`, and `CategoryInUse` catch precedence. Real SQL checks remain **SKIPPED** unless `KEMRA_ADMIN_CATALOG_TEST_CONNECTION` + explicit `admin-category-sql` are supplied; no `KemraDev` access.
 
 ### Task 2 — Security-stamp + current-Owner session invalidation (implemented; no new schema)

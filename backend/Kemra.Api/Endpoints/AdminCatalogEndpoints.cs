@@ -516,22 +516,27 @@ public static class AdminCatalogEndpoints
                 }
 
                 // The scoped DbContext must not run overlapping operations. Keep every check
-                // sequentially awaited; concurrent fan-out would fail on the shared context.
-                var hasProducts = await db.Products.AnyAsync(product => product.CategoryId.HasValue && categoryTreeIds.Contains(product.CategoryId.Value), cancellationToken);
+                // sequentially awaited + short-circuit on blocking results; no concurrent fan-out.
                 var hasBanners = await db.Banners.AnyAsync(banner => banner.CategoryId.HasValue && categoryTreeIds.Contains(banner.CategoryId.Value), cancellationToken);
-                // There is no direct Category-Collection FK; a collection link always goes through
-                // a product, but the check is explicit so the rule survives model changes.
-                var hasCollections = await db.ProductCollections.AnyAsync(
-                    link => link.Product.CategoryId.HasValue && categoryTreeIds.Contains(link.Product.CategoryId.Value), cancellationToken);
-
                 if (hasBanners)
                 {
                     return CategoryInUse("This section or one of its subcategories is linked to a hero banner. Remove that banner link first.");
                 }
 
+                var hasProducts = await db.Products.AnyAsync(product => product.CategoryId.HasValue && categoryTreeIds.Contains(product.CategoryId.Value), cancellationToken);
+                if (hasProducts && !reassignProducts)
+                {
+                    return CategoryInUse("This section or one of its subcategories still has products. Retry and confirm moving them to Uncategorized before deleting the section.");
+                }
+
+                // There is no direct Category-Collection FK; a collection link always goes through
+                // a product, but the check is explicit so the rule survives model changes.
+                var hasCollections = await db.ProductCollections.AnyAsync(
+                    link => link.Product.CategoryId.HasValue && categoryTreeIds.Contains(link.Product.CategoryId.Value), cancellationToken);
+
                 // A category with products can only be removed after reassigning those products to
                 // uncategorized (no data loss, no broken FK, no lost collection links).
-                if ((hasProducts || hasCollections) && !reassignProducts)
+                if (hasCollections && !reassignProducts)
                 {
                     return CategoryInUse("This section or one of its subcategories still has products. Retry and confirm moving them to Uncategorized before deleting the section.");
                 }

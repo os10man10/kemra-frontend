@@ -10,8 +10,7 @@ namespace Kemra.Api.Tests;
 /// <summary>No-secret, no-network checks for persistent, shared Data Protection keys.</summary>
 public static class DataProtectionPersistenceChecks
 {
-    private const string SafeConnection =
-        "Server=127.0.0.1;Database=NoDatabase;Integrated Security=true;Encrypt=true;TrustServerCertificate=false;";
+    private const string SafeConnection = "test-only-no-database";
 
     public static async Task RunAsync(Func<string, Func<Task<bool>>, Task> checkAsync)
     {
