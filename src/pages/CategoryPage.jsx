@@ -1,9 +1,8 @@
 import { useEffect, useMemo, useState } from "react";
 import { useParams, useSearchParams } from "react-router-dom";
 import Product, { ProductSkeleton } from "../components/slide Products/Product";
-import { getProductsByCategory } from "../services/products";
-import { getAdminCollections } from "./Admin/adminCollections";
-import NotFoundPage from "./NotFoundPage";
+import { getProductsByCategory, getProductCategories } from "../services/products";
+
 import "../components/slide Products/SlideProduct.css";
 import "./CategoryPage.css";
 
@@ -11,12 +10,21 @@ function CategoryPage() {
   const { category } = useParams();
   const [searchParams] = useSearchParams();
   const selectedAudience = searchParams.get("audience")?.toLowerCase() || "";
-  const categoryTitles = Object.fromEntries(getAdminCollections().map(({ slug, name }) => [slug, name]));
-  if (!categoryTitles[category]) return <NotFoundPage />;
-  return <CategoryPageContent key={`${category}:${selectedAudience}`} category={category} categoryTitle={categoryTitles[category]} selectedAudience={selectedAudience} />;
+  const [categories, setCategories] = useState(null);
+  useEffect(() => {
+    const controller = new AbortController();
+    getProductCategories({ signal: controller.signal })
+      .then((items) => { if (!controller.signal.aborted) setCategories(items); })
+      .catch(() => { if (!controller.signal.aborted) setCategories([]); });
+    return () => controller.abort();
+  }, []);
+  if (categories === null) return <p role="status">Loading category…</p>;
+  const match = categories.find((c) => c.slug === category);
+  const title = match?.name || category.replaceAll("-", " ");
+  return <CategoryPageContent key={`${category}:${selectedAudience}`} category={category} categoryTitle={title} categoryDescription={match?.description || ""} selectedAudience={selectedAudience} />;
 }
 
-function CategoryPageContent({ category, categoryTitle, selectedAudience }) {
+function CategoryPageContent({ category, categoryTitle, categoryDescription, selectedAudience }) {
   const [products, setProducts] = useState([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState("");
@@ -26,7 +34,7 @@ function CategoryPageContent({ category, categoryTitle, selectedAudience }) {
   const [maximumPrice, setMaximumPrice] = useState("");
   const [inStockOnly, setInStockOnly] = useState(false);
   const title = categoryTitle || category.replaceAll("-", " ");
-  const categoryConfig = getAdminCollections().find((item) => item.slug === category);
+  const categoryConfig = null;
   const audienceOptions = categoryConfig?.audiences || [];
   const audienceLabel = audienceOptions.find((audience) => audience.toLowerCase() === selectedAudience);
   const audienceHasNoSource = Boolean(
@@ -107,6 +115,7 @@ function CategoryPageContent({ category, categoryTitle, selectedAudience }) {
         <h2 id="category-page-title">
           {title}{audienceLabel ? ` · ${audienceLabel}` : ""}
         </h2>
+        {categoryDescription ? <p>{categoryDescription}</p> : null}
         {!loading && !error && audienceLabel && !hasAudienceData && (
           <p className="category-page-audience-note">
             Audience-specific results will appear when the product data includes audience details.

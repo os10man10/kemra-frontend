@@ -4,16 +4,26 @@ import { useCart } from "../context/CartContext";
 import "./DiscountCodeField.css";
 
 function DiscountCodeField() {
-  const { discountCode, discountAmount, discountMessage, applyDiscountCode, removeDiscountCode } = useCart();
+  const { discountCode, discountAmount, discountMessage, applyDiscountCode, removeDiscountCode, isDiscountValidating } = useCart();
   const [code, setCode] = useState(discountCode);
   const [feedback, setFeedback] = useState("");
   const [feedbackType, setFeedbackType] = useState("");
+  const [isApplying, setIsApplying] = useState(false);
 
-  const submit = (event) => {
+  const submit = async (event) => {
     event.preventDefault();
-    const result = applyDiscountCode(code);
-    setFeedback(result.message);
-    setFeedbackType(result.valid ? "success" : "error");
+    setIsApplying(true);
+    setFeedback("");
+    try {
+      const result = await applyDiscountCode(code);
+      setFeedback(result.message);
+      setFeedbackType(result.valid ? "success" : "error");
+    } catch {
+      setFeedback("The discount service is unavailable. Try again later.");
+      setFeedbackType("error");
+    } finally {
+      setIsApplying(false);
+    }
   };
 
   const remove = () => {
@@ -47,7 +57,7 @@ function DiscountCodeField() {
           {discountCode && code.trim().toUpperCase() === discountCode ? (
             <button className="discount-code-remove" type="button" onClick={remove} aria-label="Remove discount code"><FiX aria-hidden="true" /></button>
           ) : (
-            <button type="submit">Apply</button>
+            <button type="submit" disabled={isApplying || isDiscountValidating}>{isApplying ? "Checking…" : "Apply"}</button>
           )}
         </div>
         {statusMessage && <p id="discount-code-status" className={`discount-code-status is-${statusType || "success"}`} role={statusType === "error" ? "alert" : "status"}>{statusMessage}</p>}

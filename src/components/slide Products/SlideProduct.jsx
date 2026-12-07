@@ -7,13 +7,14 @@ import 'swiper/css';
 import { Autoplay } from "swiper/modules";
 
 
-function SlideProduct({data, title, description, id, loading = false, error = "", onRetry}) {
+function SlideProduct({data, title, description, id, loading = false, error = "", onRetry, imageUrl}) {
   const skeletonSlides = Array.from({ length: 8 }, (_, index) => index);
 
   return (
     <section className="slide_products slide" id={id} aria-label={`${title} products`}>
       <div className="container">
         <div className="top_slide">
+          {imageUrl ? <img className="slide-department-image" src={imageUrl} alt="" loading="lazy" /> : null}
           <h2>{title}</h2>
           <p>{description}</p>
         </div>

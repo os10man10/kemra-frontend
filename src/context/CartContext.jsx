@@ -1,8 +1,8 @@
 import { createContext, useContext, useEffect, useMemo, useRef, useState } from "react";
 import { getProducts } from "../services/products";
-import { storeProductCategories } from "../data/storeCategories";
+
 import { getProductVariant, getProductVariantInventory } from "../productVariants";
-import { checkDiscountCode, normalizeDiscountCode } from "../pages/Admin/adminDiscounts";
+import { normalizeDiscountCode, validateDiscountCode } from "../pages/Admin/adminDiscounts";
 
 const CartContext = createContext(null);
 const CART_STORAGE_KEY = "kemra-demo-cart";
@@ -33,6 +33,8 @@ export function CartProvider({ children }) {
   const [items, setItems] = useState(readStoredCart);
   const [discountCode, setDiscountCode] = useState(readStoredDiscountCode);
   const [isCatalogValidated, setIsCatalogValidated] = useState(false);
+  const [discountResult, setDiscountResult] = useState(null);
+  const [isDiscountValidating, setIsDiscountValidating] = useState(false);
   const [notification, setNotification] = useState(null);
   const notificationId = useRef(0);
   const itemsRef = useRef(items);
@@ -49,6 +51,8 @@ export function CartProvider({ children }) {
       // The discount remains available for the current session if storage is unavailable.
     }
   }, [discountCode]);
+
+
 
   useEffect(() => {
     const controller = new AbortController();
@@ -77,13 +81,22 @@ export function CartProvider({ children }) {
             const savedQuantity = Math.max(0, Math.floor(Number(item.quantity) || 0));
             const quantity = stock === null ? savedQuantity : Math.min(savedQuantity, Math.max(0, stock - alreadyKept));
             quantitiesByProduct.set(inventoryKey, alreadyKept + quantity);
-            return [{ ...item, price: inventory.price, stock, inventoryKey, quantity }];
+            return [{
+              ...item,
+              // The public list DTO omits variants. Keep the real selected variant ID and
+              // its price snapshot until checkout revalidates both on the server.
+              variantId: managedVariants ? inventory.variantId ?? null : item.variantId ?? null,
+              price: managedVariants ? inventory.price : item.variantId != null ? item.price : inventory.price,
+              stock,
+              inventoryKey,
+              quantity,
+            }];
           });
         });
       })
       .catch((error) => {
         if (error.name !== "AbortError") {
-          setItems((currentItems) => currentItems.filter((item) => storeProductCategories.has(item.category)));
+          setItems((currentItems) => currentItems.filter((item) => Boolean(item)));
         }
       })
       .finally(() => {
@@ -152,6 +165,7 @@ export function CartProvider({ children }) {
           price,
           stock,
           inventoryKey,
+          variantId: inventory.variantId ?? null,
           variants,
           quantity: allowedQuantity,
         },
@@ -186,17 +200,23 @@ export function CartProvider({ children }) {
     setItems((currentItems) => currentItems.filter((item) => item.cartKey !== cartKey));
   };
 
-  const applyDiscountCode = (code) => {
-    const subtotal = itemsRef.current.reduce(
+  const applyDiscountCode = async (code) => {
+    const currentSubtotal = itemsRef.current.reduce(
       (total, item) => total + (item.stock === 0 || item.quantity <= 0 ? 0 : item.price * item.quantity),
       0
     );
-    const result = checkDiscountCode(code, subtotal);
-    if (result.valid) setDiscountCode(normalizeDiscountCode(code));
-    return result;
+    setIsDiscountValidating(true);
+    try {
+      const result = await validateDiscountCode(code, currentSubtotal);
+      setDiscountResult(result);
+      if (result.valid) setDiscountCode(normalizeDiscountCode(code));
+      return result;
+    } finally {
+      setIsDiscountValidating(false);
+    }
   };
 
-  const removeDiscountCode = () => setDiscountCode("");
+  const removeDiscountCode = () => { setDiscountCode(""); setDiscountResult(null); };
   const clearCart = () => {
     setItems([]);
     setDiscountCode("");
@@ -208,7 +228,18 @@ export function CartProvider({ children }) {
     (total, item) => total + (item.stock === 0 || item.quantity <= 0 ? 0 : item.price * item.quantity),
     0
   );
-  const discountResult = discountCode ? checkDiscountCode(discountCode, subtotal) : null;
+  useEffect(() => {
+    if (!discountCode) return undefined;
+    const controller = new AbortController();
+    Promise.resolve()
+      .then(() => validateDiscountCode(discountCode, subtotal))
+      .then((result) => { if (!controller.signal.aborted) setDiscountResult(result); })
+      .catch((error) => {
+        if (!controller.signal.aborted && error.name !== "AbortError") setDiscountResult({ valid: false, message: "The discount service is unavailable. Try again later.", discountAmount: 0 });
+      })
+      .finally(() => { if (!controller.signal.aborted) setIsDiscountValidating(false); });
+    return () => controller.abort();
+  }, [discountCode, subtotal]);
   const discountAmount = discountResult?.valid ? discountResult.discountAmount : 0;
   const value = useMemo(() => ({
     items: visibleItems,
@@ -217,6 +248,7 @@ export function CartProvider({ children }) {
     discountCode,
     discountAmount,
     discountMessage: discountResult?.valid ? discountResult.message : discountResult?.message || "",
+    isDiscountValidating,
     applyDiscountCode,
     removeDiscountCode,
     clearCart,
@@ -224,7 +256,7 @@ export function CartProvider({ children }) {
     updateQuantity,
     removeFromCart,
     notification,
-  }), [visibleItems, itemCount, subtotal, discountCode, discountAmount, discountResult?.valid, discountResult?.message, notification]);
+  }), [visibleItems, itemCount, subtotal, discountCode, discountAmount, discountResult?.valid, discountResult?.message, isDiscountValidating, notification]);
 
   return <CartContext.Provider value={value}>{children}</CartContext.Provider>;
 }

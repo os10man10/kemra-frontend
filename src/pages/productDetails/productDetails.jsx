@@ -163,7 +163,7 @@ function ProductDetails() {
         <div className="product-gallery">
           <div className="product-gallery-main">
             {selectedImage && (
-              <img src={selectedImage} alt={product.title} />
+              <img src={selectedImage} alt={((product.imageEntries || []).find((e) => e.url === selectedImage)?.altText) || product.title} />
             )}
           </div>
 
@@ -287,17 +287,15 @@ function ProductDetails() {
                   </fieldset>
                 );
               })}
-              <p className="product-variant-demo-note">
-                {product.variants?.length
-                  ? "Option price and stock are set separately in this browser demo."
-                  : "These are sample options; live variant data will be connected to the store backend."}
-              </p>
+              <p className="product-variant-demo-note">Choose an available combination. Final stock is confirmed when the order is placed.</p>
             </div>
           )}
 
           <p className={`product-details-stock${selectedStock != null && selectedStock <= 0 ? " is-out-of-stock" : ""}`}>
             <span className="product-details-stock-dot" />
-            {selectedStock > 0
+            {selectedStock == null
+              ? "Availability is confirmed at checkout"
+              : selectedStock > 0
               ? `${selectedStock <= 5 || product.availabilityStatus === "Low Stock" ? "Low stock" : "In stock"} · ${selectedStock} available`
               : "Out of stock"}
           </p>
@@ -316,7 +314,7 @@ function ProductDetails() {
               <button
                 type="button"
                 aria-label="Increase quantity"
-                onClick={() => setQuantity((current) => Math.min(selectedStock, current + 1))}
+                onClick={() => setQuantity((current) => selectedStock == null ? current + 1 : Math.min(selectedStock, current + 1))}
                 disabled={(selectedStock != null && quantity >= selectedStock) || (selectedStock != null && selectedStock <= 0)}
               >
                 +
@@ -329,7 +327,7 @@ function ProductDetails() {
               disabled={selectedStock != null && selectedStock <= 0}
             >
               <FaCartArrowDown aria-hidden="true" />
-              {selectedStock > 0 ? "Add to cart" : "Out of stock"}
+              {selectedStock == null || selectedStock > 0 ? "Add to cart" : "Out of stock"}
             </button>
           </div>
 

@@ -68,8 +68,59 @@ async function adminFetch(path, { signal, ...options } = {}) {
   return { payload, response };
 }
 
-export async function listAdminProducts({ signal } = {}) {
-  const { payload } = await adminFetch("/products", { signal });
+export async function listAdminProducts({ page = 1, pageSize = 25, search = "", status = "", signal } = {}) {
+  const query = new URLSearchParams({ page: String(page), pageSize: String(pageSize) });
+  if (search.trim()) query.set("search", search.trim());
+  if (status) query.set("status", status);
+  const { payload } = await adminFetch(`/products?${query.toString()}`, { signal });
+  // Keep the UI usable while an already-running API process still serves the
+  // legacy array response. The rebuilt API returns the paged contract below.
+  if (Array.isArray(payload)) {
+    const filtered = payload.filter((product) => {
+      const matchesSearch = !search.trim() || [product.title, product.brand, product.categoryName]
+        .some((value) => String(value || "").toLocaleLowerCase().includes(search.trim().toLocaleLowerCase()));
+      return matchesSearch && (!status || product.publicationStatus === status);
+    });
+    const totalPages = Math.ceil(filtered.length / pageSize);
+    const start = (page - 1) * pageSize;
+    const statusCounts = payload.reduce((counts, product) => {
+      if (Object.hasOwn(counts, product.publicationStatus)) counts[product.publicationStatus] += 1;
+      return counts;
+    }, { published: 0, draft: 0, archived: 0 });
+    return { items: filtered.slice(start, start + pageSize), page, pageSize, total: filtered.length, totalPages, statusCounts };
+  }
+  return {
+    items: Array.isArray(payload?.items) ? payload.items : [],
+    page: Number(payload?.page) || page,
+    pageSize: Number(payload?.pageSize) || pageSize,
+    total: Number(payload?.total) || 0,
+    totalPages: Number(payload?.totalPages) || 0,
+    statusCounts: payload?.statusCounts || { published: 0, draft: 0, archived: 0 },
+  };
+}
+
+export async function listAllAdminProducts({ pageSize = 50, signal } = {}) {
+  const products = [];
+  let page = 1;
+  let totalPages = 1;
+
+  while (page <= totalPages) {
+    const result = await listAdminProducts({ page, pageSize, signal });
+    products.push(...result.items);
+    totalPages = result.totalPages;
+    page += 1;
+  }
+
+  return products;
+}
+
+export async function adjustAdminInventory(changes) {
+  const { payload } = await mutate("/inventory/adjustments", "PUT", { changes });
+  return Array.isArray(payload) ? payload : [];
+}
+
+export async function listAdminInventoryMovements({ signal } = {}) {
+  const { payload } = await adminFetch("/inventory/movements", { signal });
   return Array.isArray(payload) ? payload : [];
 }
 
@@ -112,6 +163,14 @@ export async function createAdminProduct(product) {
 
 export async function updateAdminProduct(id, product, etag) {
   return mutate(`/products/${encodeURIComponent(id)}`, "PUT", product, { etag });
+}
+
+export async function updateAdminProductVariants(id, variants, etag) {
+  return mutate(`/products/${encodeURIComponent(id)}/variants`, "PUT", { variants }, { etag });
+}
+
+export async function updateAdminProductStatus(id, publicationStatus, etag) {
+  return mutate(`/products/${encodeURIComponent(id)}`, "PATCH", { publicationStatus }, { etag });
 }
 
 export async function archiveAdminProduct(id, etag) {

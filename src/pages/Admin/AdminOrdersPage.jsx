@@ -1,12 +1,12 @@
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import { Link } from "react-router-dom";
 import { FiArrowLeft, FiPackage, FiSearch, FiShoppingBag } from "react-icons/fi";
 import {
-  getAdminOrders,
   paymentStatuses,
+  orderStatuses,
   fulfillmentStatuses,
-  updateAdminOrderPaymentStatus,
-  updateAdminOrderFulfillmentStatus,
+  listAdminOrders,
+  updateAdminOrder,
 } from "./adminOrders";
 import "./AdminOrdersPage.css";
 
@@ -18,10 +18,22 @@ function formatDate(value) {
 }
 
 function AdminOrdersPage() {
-  const [orders, setOrders] = useState(() => getAdminOrders());
+  const [orders, setOrders] = useState([]);
+  const [isLoading, setIsLoading] = useState(true);
+  const [loadError, setLoadError] = useState("");
+  const [savingOrderId, setSavingOrderId] = useState(null);
   const [activeFilter, setActiveFilter] = useState("All");
   const [search, setSearch] = useState("");
   const [notice, setNotice] = useState("");
+
+  useEffect(() => {
+    const controller = new AbortController();
+    listAdminOrders({ signal: controller.signal })
+      .then((loaded) => { if (!controller.signal.aborted) setOrders(loaded); })
+      .catch((error) => { if (!controller.signal.aborted) setLoadError(error.message || "Orders could not be loaded."); })
+      .finally(() => { if (!controller.signal.aborted) setIsLoading(false); });
+    return () => controller.abort();
+  }, []);
 
   const visibleOrders = useMemo(() => {
     const query = search.trim().toLowerCase();
@@ -33,33 +45,29 @@ function AdminOrdersPage() {
     });
   }, [orders, activeFilter, search]);
 
-  const changePaymentStatus = (orderId, status) => {
-    if (!updateAdminOrderPaymentStatus(orderId, status)) {
-      setNotice("The browser could not update this order.");
-      return;
+  const changeOrder = async (order, changes, description) => {
+    setNotice("");
+    setSavingOrderId(order.id);
+    try {
+      const updated = await updateAdminOrder(order, changes);
+      setOrders((current) => current.map((item) => item.id === order.id ? updated : item));
+      setNotice(`Order ${order.id} ${description} saved.`);
+    } catch (error) {
+      setNotice(error.message || "The order could not be updated.");
+    } finally {
+      setSavingOrderId(null);
     }
-    setOrders(getAdminOrders());
-    setNotice(`Order ${orderId} payment status updated to ${status}.`);
-  };
-
-  const changeFulfillmentStatus = (orderId, status) => {
-    if (!updateAdminOrderFulfillmentStatus(orderId, status)) {
-      setNotice("The browser could not update this order.");
-      return;
-    }
-    setOrders(getAdminOrders());
-    setNotice(`Order ${orderId} fulfillment status updated to ${status}.`);
   };
 
   return (
     <div className="admin-orders-page">
       <Link className="admin-orders-back" to="/admin"><FiArrowLeft aria-hidden="true" /> Admin overview</Link>
       <header className="admin-orders-heading">
-        <div><p className="admin-eyebrow">Fulfillment</p><h1>Orders</h1><p>Review demo checkouts and update their progress.</p></div>
+        <div><p className="admin-eyebrow">Sales</p><h1>Orders</h1><p>Review store orders and update their progress.</p></div>
         <span className="admin-orders-count"><FiShoppingBag aria-hidden="true" /> {orders.length} orders</span>
       </header>
 
-      <p className="admin-orders-note">Preview mode: orders are saved only in this browser. There is no live customer notification, payment, or shared order database yet.</p>
+      <p className="admin-orders-note">Orders are saved to the store database. Cash on delivery is supported; shipping is confirmed separately and online payment or customer notifications are not connected.</p>
       {notice && <p className="admin-orders-feedback" role="status">{notice}</p>}
 
       <section className="admin-orders-panel" aria-labelledby="admin-orders-list-title">
@@ -75,7 +83,9 @@ function AdminOrdersPage() {
           ))}
         </div>
 
-        {visibleOrders.length === 0 ? (
+        {loadError ? <div className="admin-orders-empty" role="alert"><strong>Orders could not be loaded</strong><span>{loadError}</span></div> : isLoading ? (
+          <p className="admin-orders-empty" role="status">Loading orders…</p>
+        ) : visibleOrders.length === 0 ? (
           <div className="admin-orders-empty"><FiPackage aria-hidden="true" /><strong>{orders.length ? "No matching orders" : "No orders yet"}</strong><span>{orders.length ? "Try another status or search term." : "Place a demo order through the storefront checkout to see it here."}</span></div>
         ) : (
           <div className="admin-orders-list">
@@ -85,6 +95,7 @@ function AdminOrdersPage() {
                   <div><strong>{order.id}</strong><span>{formatDate(order.createdAt)}</span></div>
                   <div className="admin-order-status-pills">
                     <span className={`admin-order-payment-status is-${String(order.paymentStatus || "Pending").toLowerCase()}`}>{order.paymentStatus}</span>
+                    <span className={`admin-order-status is-${String(order.orderStatus || "New").toLowerCase()}`}>{order.orderStatus}</span>
                     <span className={`admin-order-status is-${String(order.fulfillmentStatus || "New").toLowerCase()}`}>{order.fulfillmentStatus}</span>
                   </div>
                 </div>
@@ -109,6 +120,7 @@ function AdminOrdersPage() {
                       <div><dt>Email</dt><dd>{order.customer?.email || "—"}</dd></div>
                       <div><dt>Address</dt><dd>{[order.customer?.address, order.customer?.city, order.customer?.region].filter(Boolean).join(", ") || "—"}</dd></div>
                       <div><dt>Payment</dt><dd>{order.paymentStatus}</dd></div>
+                      <div><dt>Order status</dt><dd>{order.orderStatus}</dd></div>
                       <div><dt>Fulfillment</dt><dd>{order.fulfillmentStatus}</dd></div>
                       <div><dt>Subtotal</dt><dd>${Number(order.subtotal || 0).toFixed(2)}</dd></div>
                       {Number(order.discountAmount) > 0 && <div><dt>Discount</dt><dd>−${Number(order.discountAmount).toFixed(2)}</dd></div>}
@@ -117,8 +129,9 @@ function AdminOrdersPage() {
                   </div>
                 </details>
                 <div className="admin-order-status-controls">
-                  <label className="admin-order-status-control"><span>Payment</span><select value={order.paymentStatus} onChange={(event) => changePaymentStatus(order.id, event.target.value)} aria-label={`Payment status for ${order.id}`}>{paymentStatuses.map((status) => <option key={status} value={status}>{status}</option>)}</select></label>
-                  <label className="admin-order-status-control"><span>Fulfillment</span><select value={order.fulfillmentStatus} onChange={(event) => changeFulfillmentStatus(order.id, event.target.value)} aria-label={`Fulfillment status for ${order.id}`}>{fulfillmentStatuses.map((status) => <option key={status} value={status}>{status}</option>)}</select></label>
+                  <label className="admin-order-status-control"><span>Order</span><select disabled={savingOrderId === order.id} value={order.orderStatus} onChange={(event) => changeOrder(order, { orderStatus: event.target.value }, "order status")} aria-label={`Order status for ${order.id}`}>{orderStatuses.map((status) => <option key={status} value={status}>{status}</option>)}</select></label>
+                  <label className="admin-order-status-control"><span>Payment</span><select disabled={savingOrderId === order.id || (order.paymentStatus !== "Paid" && order.fulfillmentStatus !== "Delivered")} value={order.paymentStatus} onChange={(event) => changeOrder(order, { paymentStatus: event.target.value }, "payment status")} aria-label={`Payment status for ${order.id}`}>{paymentStatuses.map((status) => <option key={status} value={status}>{status}</option>)}</select></label>
+                  <label className="admin-order-status-control"><span>Fulfillment</span><select disabled={savingOrderId === order.id || order.orderStatus === "Cancelled"} value={order.fulfillmentStatus} onChange={(event) => changeOrder(order, { fulfillmentStatus: event.target.value }, "fulfillment status")} aria-label={`Fulfillment status for ${order.id}`}>{fulfillmentStatuses.map((status) => <option key={status} value={status}>{status}</option>)}</select></label>
                 </div>
               </article>
             ))}

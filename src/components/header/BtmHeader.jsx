@@ -1,17 +1,15 @@
-import { IoMdMenu } from "react-icons/io";
+﻿import { IoMdMenu } from "react-icons/io";
 import { IoMdArrowDropdown } from "react-icons/io";
-import { useState, useEffect } from "react";
+import { Fragment, useState, useEffect } from "react";
 import { Link, useLocation } from "react-router-dom";
 import { PiSignInBold } from "react-icons/pi";
 import { FaEnvelope, FaInfoCircle } from "react-icons/fa";
 import { FaClock, FaEllipsisH, FaHome } from "react-icons/fa";
-import { GiConverseShoe, GiPerfumeBottle } from "react-icons/gi";
-import { getProductCategories } from "../../services/products";
-import { getAdminCollections } from "../../pages/Admin/adminCollections";
 
-function audienceLink(category, audience) {
-  return `/category/${category.slug}?audience=${encodeURIComponent(audience.toLowerCase())}`;
-}
+import { getProductCategories } from "../../services/products";
+
+
+
 
 function isNavigationLinkActive(link, location) {
   if (link === "/") return location.pathname === "/" && !location.hash;
@@ -45,12 +43,15 @@ function CategorySkeletonList() {
 function BomHeader() {
   const location = useLocation();
   const isAuthPage = location.pathname === "/login";
-  const visibleCollections = getAdminCollections().filter((category) => category.navigationEnabled);
+  const [visibleCollections, setVisibleCollections] = useState([]);
+  const rootCategories = visibleCollections.filter((category) => category.parentId == null);
+  const primaryCategories = rootCategories.slice(0, 3);
+  const overflowCategories = rootCategories.slice(3);
   const navLinks = [
     { title: "Home", link: "/" },
-    ...visibleCollections.map((category) => ({
+    ...primaryCategories.map((category) => ({
       title: category.name,
-      link: category.homeEnabled ? `/#${category.slug}` : `/category/${category.slug}`,
+      link: `/category/${category.slug}`,
       category,
     })),
     { title: "About", link: "/about" },
@@ -69,7 +70,8 @@ function BomHeader() {
 
     const fetchCategories = async () => {
       try {
-        await getProductCategories({ signal: controller.signal });
+        const items = await getProductCategories({ signal: controller.signal });
+        if (!controller.signal.aborted) setVisibleCollections(items);
       } catch (error) {
         if (error.name !== "AbortError") {
           console.error("Error fetching categories", error);
@@ -104,10 +106,10 @@ function BomHeader() {
 
   const mobileLinks = [
     { title: "Home", link: "/", icon: <FaHome /> },
-    ...visibleCollections.map((category) => ({
+    ...primaryCategories.map((category) => ({
       title: category.name,
       category,
-      icon: category.slug === "fragrances" ? <GiPerfumeBottle /> : category.slug === "mens-shoes" ? <GiConverseShoe /> : <FaClock />,
+      icon: <FaClock aria-hidden="true" />,
     })),
   ];
   return (
@@ -134,7 +136,7 @@ function BomHeader() {
               {isCategoriesLoading ? (
                 <CategorySkeletonList />
               ) : (
-                visibleCollections.map((category) => (
+                visibleCollections.filter((category) => category.parentId == null).map((category) => (
                   <div className="category-nav-group" key={category.slug}>
                     <Link
                       to={`/category/${category.slug}`}
@@ -142,14 +144,14 @@ function BomHeader() {
                     >
                       {category.name}
                     </Link>
-                    {category.audiences?.map((audience) => (
+                    {(category.children || []).map((child) => (
                       <Link
                         className="category-nav-audience"
-                        to={audienceLink(category, audience)}
-                        key={audience}
+                        to={`/category/${child.slug}`}
+                        key={child.slug}
                         onClick={() => setIsCategoryOpen(false)}
                       >
-                        {audience}
+                        {child.name}
                       </Link>
                     ))}
                   </div>
@@ -181,13 +183,13 @@ function BomHeader() {
                         <IoMdArrowDropdown aria-hidden="true" />
                       </button>
                       <div className="nav-dropdown-menu" id={`desktop-audience-${item.category.slug}`}>
-                        {item.category.audiences.map((audience) => (
+                        {(item.category.children || []).map((child) => (
                           <Link
-                            key={audience}
-                            to={audienceLink(item.category, audience)}
+                            key={child.slug}
+                            to={`/category/${child.slug}`}
                             onClick={() => setOpenDesktopMenu(null)}
                           >
-                            {audience}
+                            {child.name}
                           </Link>
                         ))}
                       </div>
@@ -215,13 +217,13 @@ function BomHeader() {
                 >
                   View collection
                 </Link>
-                {openMobileCategory.audiences.map((audience) => (
+                {(openMobileCategory.children || []).map((child) => (
                   <Link
-                    key={audience}
-                    to={audienceLink(openMobileCategory, audience)}
+                    key={child.slug}
+                    to={`/category/${child.slug}`}
                     onClick={() => setOpenMobileCategory(null)}
                   >
-                    {audience}
+                    {child.name}
                   </Link>
                 ))}
               </div>
@@ -229,6 +231,34 @@ function BomHeader() {
           )}
           {isMoreOpen && (
             <div className="mobile-more-panel" id="mobile-more-panel">
+              {overflowCategories.length > 0 && (
+                <>
+                  <h2>More categories</h2>
+                  <div className="mobile-more-categories">
+                    {overflowCategories.map((category) => (
+                      <Fragment key={category.slug}>
+                        <Link
+                          to={`/category/${category.slug}`}
+                          onClick={() => setIsMoreOpen(false)}
+                          className={location.pathname === `/category/${category.slug}` ? "active" : ""}
+                        >
+                          {category.name}
+                        </Link>
+                        {(category.children || []).map((child) => (
+                          <Link
+                            key={child.slug}
+                            to={`/category/${child.slug}`}
+                            onClick={() => setIsMoreOpen(false)}
+                            className={location.pathname === `/category/${child.slug}` ? "active" : ""}
+                          >
+                            {child.name}
+                          </Link>
+                        ))}
+                      </Fragment>
+                    ))}
+                  </div>
+                </>
+              )}
               <div className="mobile-more-links">
                 <Link to="/about" onClick={() => setIsMoreOpen(false)} className={location.pathname === "/about" ? "active" : ""}>
                   <FaInfoCircle aria-hidden="true" />

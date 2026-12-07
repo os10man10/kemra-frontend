@@ -103,6 +103,7 @@
 .admin-inventory-check-cell input { width: 18px; height: 18px; accent-color: #9b8050; cursor: pointer; }
 .admin-inventory-check-cell:focus-within { outline: 2px solid #c5a15f; outline-offset: 1px; border-radius: 3px; }
 .admin-inventory-quantity { font-variant-numeric: tabular-nums; }
+.admin-inventory-availability { display: block; margin-top: 4px; color: #898b81; font-size: 9px; white-space: nowrap; }
 .admin-inventory-quantity.is-low { color: #80682f; }
 .admin-inventory-quantity.is-empty { color: #9b4b3b; }
 .admin-inventory-quantity.is-untracked { color: #96958a; }

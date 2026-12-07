@@ -7,6 +7,7 @@ import { AuthProvider } from "./auth/AuthContext";
 import { useAuth } from "./auth/useAuth";
 import RequireOwner from "./auth/RequireOwner";
 import AdminSessionBar from "./components/admin/AdminSessionBar";
+
 import AuthPage from "./pages/AuthPage";
 import Home from "./pages/Home/Home";
 import CartPage from "./pages/CartPage";
@@ -19,13 +20,15 @@ import NotFoundPage from "./pages/NotFoundPage";
 import AboutPage from "./pages/AboutPage";
 import ContactPage from "./pages/ContactPage";
 const AdminPage = lazy(() => import("./pages/Admin/AdminPage"));
-const AdminProductsPage = lazy(() => import("./pages/Admin/AdminProductsPage"));
+const AdminProductsPage = lazy(() => import("./pages/Admin/AdminProductsWorkspace"));
 const AdminInventoryPage = lazy(() => import("./pages/Admin/AdminInventoryPage"));
 const AdminBannersPage = lazy(() => import("./pages/Admin/AdminBannersPage"));
 const AdminCollectionsPage = lazy(() => import("./pages/Admin/AdminCollectionsPage"));
 const AdminStoreSettingsPage = lazy(() => import("./pages/Admin/AdminStoreSettingsPage"));
 const AdminDiscountsPage = lazy(() => import("./pages/Admin/AdminDiscountsPage"));
 const AdminOrdersPage = lazy(() => import("./pages/Admin/AdminOrdersPage"));
+const AdminMediaPage = lazy(() => import("./pages/Admin/AdminMediaPage"));
+const AdminDepartmentsPage = lazy(() => import("./pages/Admin/AdminDepartmentsPage"));
 import SiteFooter from "./components/SiteFooter";
 import { CartProvider, useCart } from "./context/CartContext";
 import { FavoritesProvider } from "./FavoritesContext";
@@ -175,7 +178,7 @@ function AppShell() {
             )}
             <main className={isAdminRoute ? "admin-app-main" : undefined} ref={mainRef}>
               {isAdminRoute && status === "authenticated" && <AdminSessionBar />}
-              <Suspense fallback={<p className="route-loading" role="status">Loading page…</p>}>
+              <Suspense fallback={<p className="route-loading" role="status">Loading pageâ€¦</p>}>
                 <SessionGate>
                   <Routes>
                     <Route path="/" element={<Home />} />
@@ -187,6 +190,8 @@ function AppShell() {
                     <Route path="/admin/settings" element={<AdminStoreSettingsPage />} />
                     <Route path="/admin/discounts" element={<AdminDiscountsPage />} />
                     <Route path="/admin/orders" element={<AdminOrdersPage />} />
+                    <Route path="/admin/media" element={<AdminMediaPage />} />
+                    <Route path="/admin/departments" element={<AdminDepartmentsPage />} />
                     <Route path="/login" element={<AuthPage />} />
                     <Route path="/cart" element={<CartPage />} />
                     <Route path="/checkout" element={<CheckoutPage />} />

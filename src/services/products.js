@@ -118,16 +118,31 @@ function variantGroupsFromKemra(product) {
   return [...groups.values()].map((g) => ({ key: g.key, label: g.label, options: [...g.options.values()] }));
 }
 
+// Resolve internal /api/v1/media/content references against the API origin; leave absolute http(s) untouched.
+function resolveMediaUrl(u) {
+  if (typeof u !== "string" || u.length === 0) return u;
+  if (u.startsWith("/api/v1/media/content/") || u.startsWith("/api/v1/")) return `${API_BASE_URL}${u}`;
+  return u;
+}
+
 function imagesFromKemra(p) {
   const imgs = p?.Images ?? p?.images ?? [];
   const urls = [];
   if (Array.isArray(imgs)) {
     for (const im of imgs) {
       const u = im?.Url ?? im?.url ?? (typeof im === "string" ? im : null);
-      if (u) urls.push(u);
+      if (u) urls.push(resolveMediaUrl(u));
     }
   }
   return urls;
+}
+
+function imageEntriesFromKemra(p) {
+  const imgs = p?.Images ?? p?.images ?? [];
+  if (!Array.isArray(imgs)) return [];
+  return imgs
+    .map((im) => ({ url: resolveMediaUrl(im?.Url ?? im?.url ?? (typeof im === "string" ? im : null)), altText: im?.AltText ?? im?.altText ?? null }))
+    .filter((im) => im.url);
 }
 
 function adaptVariant(v) {
@@ -148,7 +163,7 @@ export function adaptProductListItem(p) {
   const price = p?.Price ?? p?.price ?? {};
   const min = numOrNull(price?.Min ?? price?.min ?? p?.price) ?? 0;
   const max = numOrNull(price?.Max ?? price?.max ?? p?.price) ?? min;
-  const imageUrl = strOrNull(p?.ImageUrl ?? p?.imageUrl ?? (Array.isArray(p?.images) ? p.images[0]?.url ?? p.images[0] : null) ?? p?.thumbnail);
+  const imageUrl = strOrNull(resolveMediaUrl(p?.ImageUrl ?? p?.imageUrl ?? (Array.isArray(p?.images) ? p.images[0]?.url ?? p.images[0] : null) ?? p?.thumbnail));
   const categorySlug = p?.CategorySlug ?? p?.categorySlug ?? p?.category ?? null;
   const audienceCode = p?.AudienceCode ?? p?.audienceCode ?? p?.audience ?? null;
   return {
@@ -166,7 +181,7 @@ export function adaptProductListItem(p) {
     thumbnail: imageUrl, imageUrl,
     images: imageUrl ? [imageUrl] : [],
     stock: numOrNull(p?.Stock ?? p?.stock),  // backend does not expose stock; null = unknown
-    isComingSoon: p?.IsComingSoon ?? p?.isComingSoon ?? false,
+    isComingSoon: p?.IsComingSoon ?? p?.isComingSoon ?? false, imageAltText: p?.ImageAltText ?? p?.imageAltText ?? null,
   };
 }
 
@@ -194,6 +209,7 @@ export function adaptProductDetail(p) {
     price: min, priceMax: max, compareAtPrice: numOrNull(p?.CompareAtPrice ?? p?.compareAtPrice),
     thumbnail: images[0] ?? null, imageUrl: images[0] ?? null,
     images,                                 // string[] of real image URLs; [] if none (no fabricated image)
+    imageEntries: imageEntriesFromKemra(p),      // {url, altText} per image when available
     variants,                               // real ProductVariantDto; no invented variants; no stock invented
     variantOptions: variantGroupsFromKemra(p), // derived from real returned variant options
     stock: numOrNull(p?.Stock ?? p?.stock),  // backend does not expose stock; null = unknown
@@ -205,8 +221,14 @@ export function adaptCategory(c) {
     id: c?.Id ?? c?.id,
     slug: c?.Slug ?? c?.slug ?? "",
     name: c?.Name ?? c?.name ?? "",
+    description: c?.Description ?? c?.description ?? "",
     position: numOrNull(c?.Position ?? c?.position) ?? 0,
     isComingSoon: c?.IsComingSoon ?? c?.isComingSoon ?? false,
+    showOnHome: c?.ShowOnHome ?? c?.showOnHome ?? true,
+    parentId: c?.ParentId ?? c?.parentId ?? null,
+    children: [],
+    imageMediaAssetId: c?.ImageMediaAssetId ?? c?.imageMediaAssetId ?? null,
+    imageUrl: resolveMediaUrl(c?.ImageUrl ?? c?.imageUrl) ?? null,
     // Kemra returns only visible categories (IsVisible not returned); not fabricated.
   };
 }
@@ -266,7 +288,22 @@ export async function getProduct(id, { signal } = {}) {
 export async function getProductCategories({ signal } = {}) {
   const data = await requestCatalog("/categories", { signal });
   const items = Array.isArray(data) ? data : (Array.isArray(data?.items) ? data.items : []);
-  return items.map(adaptCategory).filter((c) => c.slug);
+  const list = items.map(adaptCategory).filter((c) => c.slug);
+  // Ordered flat list with parentId + nested children built from ParentId. Backward compatible.
+  const byId = new Map(list.map((c) => [String(c.id), c]));
+  for (const cat of list) cat.children = [];
+  for (const cat of list) {
+    if (cat.parentId != null && byId.has(String(cat.parentId))) byId.get(String(cat.parentId)).children.push(cat);
+  }
+  list.sort((a, b) => (a.position ?? 0) - (b.position ?? 0) || a.slug.localeCompare(b.slug));
+  for (const cat of list) cat.children.sort((a, b) => (a.position ?? 0) - (b.position ?? 0) || a.slug.localeCompare(b.slug));
+  return list;
+}
+
+// Convenience: top-level main departments (no parent) with nested children.
+export async function getProductCategoryTree({ signal } = {}) {
+  const list = await getProductCategories({ signal });
+  return list.filter((c) => c.parentId == null || !list.some((o) => String(o.id) === String(c.parentId)));
 }
 
 export { ProductsApiConfigError };

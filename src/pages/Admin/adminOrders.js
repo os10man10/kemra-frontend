@@ -1,73 +1,105 @@
-const ADMIN_ORDERS_KEY = "kemra-demo-orders";
+import { getCsrfToken } from "../../services/auth";
 
 // Payment states. Kept separate from fulfillment/shipping states.
 export const paymentStatuses = ["Pending", "Paid"];
 // Fulfillment/shipping states.
-export const fulfillmentStatuses = ["New", "Preparing", "Shipped", "Delivered", "Cancelled"];
+export const fulfillmentStatuses = ["Unfulfilled", "Preparing", "Shipped", "Delivered"];
+export const orderStatuses = ["New", "Confirmed", "Cancelled"];
 
-function splitLegacyStatus(status) {
-  // Legacy orders stored one combined `status`. Without evidence of payment,
-  // a legacy order is kept as Pending on the payment dimension.
-  const legacy = String(status || "New");
-  return {
-    paymentStatus: legacy === "Paid" ? "Paid" : "Pending",
-    fulfillmentStatus: fulfillmentStatuses.includes(legacy) ? legacy : "New",
-  };
-}
-
-function normalizeOrder(order) {
-  if (!order || typeof order !== "object") return order;
-  const legacy = splitLegacyStatus(order.status);
-  return {
-    ...order,
-    paymentStatus: paymentStatuses.includes(order.paymentStatus) ? order.paymentStatus : legacy.paymentStatus,
-    fulfillmentStatus: fulfillmentStatuses.includes(order.fulfillmentStatus) ? order.fulfillmentStatus : legacy.fulfillmentStatus,
-  };
-}
-
-export function getAdminOrders() {
-  try {
-    const parsed = JSON.parse(window.localStorage.getItem(ADMIN_ORDERS_KEY) || "[]");
-    return Array.isArray(parsed) ? parsed.filter((order) => order && typeof order === "object").map(normalizeOrder) : [];
-  } catch {
-    return [];
+export class AdminOrdersApiError extends Error {
+  constructor(message, status) {
+    super(message);
+    this.name = "AdminOrdersApiError";
+    this.status = status;
   }
 }
 
-function saveOrders(orders) {
-  try {
-    window.localStorage.setItem(ADMIN_ORDERS_KEY, JSON.stringify(orders));
-    return true;
-  } catch {
-    return false;
-  }
+async function readJson(response) {
+  try { return await response.json(); } catch { return null; }
 }
 
-function updateAdminOrdersBy(orderId, changes) {
-  const nextOrders = getAdminOrders().map((order) =>
-    String(order.id) === String(orderId) ? { ...order, ...changes } : order
-  );
-  return saveOrders(nextOrders);
-}
-
-export function createAdminOrder(order) {
-  const orderId = `KMR-${Date.now().toString(36).toUpperCase()}`;
-  const createdOrder = {
-    ...order,
-    id: orderId,
-    createdAt: new Date().toISOString(),
-    paymentStatus: "Pending",
-    fulfillmentStatus: "New",
+function toUiOrder(order, responseEtag = null) {
+  return {
+    id: order.orderNumber,
+    databaseId: order.id,
+    etag: responseEtag || order.etag || "",
+    createdAt: order.createdAt,
+    updatedAt: order.updatedAt,
+    currencyCode: order.currencyCode,
+    orderStatus: order.orderStatus,
+    paymentStatus: order.paymentStatus,
+    fulfillmentStatus: order.fulfillmentStatus,
+    customer: {
+      name: order.customer?.fullName || "Guest",
+      email: order.customer?.email || "",
+      phone: order.customer?.phone || "",
+      address: order.customer?.addressLine1 || "",
+      city: order.customer?.city || "",
+      region: order.customer?.region || "",
+    },
+    items: (order.items || []).map((item) => ({
+      cartKey: `${item.productId}:${item.variantId || ""}`,
+      productId: item.productId,
+      variantId: item.variantId,
+      title: item.productName,
+      thumbnail: item.imageUrl || "",
+      price: item.unitPrice,
+      quantity: item.quantity,
+      variants: item.options || {},
+    })),
+    subtotal: order.subtotal,
+    discountCode: order.discountCode || "",
+    discountAmount: order.discountAmount,
+    shipping: order.shippingAmount,
+    tax: order.taxAmount,
+    total: order.totalAmount,
   };
-  return saveOrders([createdOrder, ...getAdminOrders()]) ? createdOrder : null;
 }
 
-export function updateAdminOrderPaymentStatus(orderId, paymentStatus) {
-  if (!paymentStatuses.includes(paymentStatus)) return false;
-  return updateAdminOrdersBy(orderId, { paymentStatus, updatedAt: new Date().toISOString() });
+export async function listAdminOrders({ signal } = {}) {
+  const response = await fetch("/api/v1/admin/orders", { credentials: "include", cache: "no-store", signal, headers: { Accept: "application/json" } });
+  const payload = await readJson(response);
+  if (!response.ok) throw new AdminOrdersApiError(payload?.detail || "Orders could not be loaded.", response.status);
+  return Array.isArray(payload) ? payload.map((order) => toUiOrder(order)) : [];
 }
 
-export function updateAdminOrderFulfillmentStatus(orderId, fulfillmentStatus) {
-  if (!fulfillmentStatuses.includes(fulfillmentStatus)) return false;
-  return updateAdminOrdersBy(orderId, { fulfillmentStatus, updatedAt: new Date().toISOString() });
+export async function updateAdminOrder(order, changes) {
+  const token = await getCsrfToken();
+  const response = await fetch(`/api/v1/admin/orders/${encodeURIComponent(order.databaseId)}`, {
+    method: "PATCH",
+    credentials: "include",
+    cache: "no-store",
+    headers: { Accept: "application/json", "Content-Type": "application/json", "X-CSRF-TOKEN": token, "If-Match": order.etag },
+    body: JSON.stringify({ orderStatus: null, paymentStatus: null, fulfillmentStatus: null, reason: "Admin status update", note: null, ...changes }),
+  });
+  const payload = await readJson(response);
+  if (!response.ok) throw new AdminOrdersApiError(payload?.detail || "The order could not be updated.", response.status);
+  return toUiOrder(payload, response.headers.get("ETag"));
+}
+
+export async function createCheckoutOrder({ customer, items, discountCode, paymentMethod, idempotencyKey }) {
+  const token = await getCsrfToken();
+  const response = await fetch("/api/v1/orders", {
+    method: "POST",
+    credentials: "include",
+    cache: "no-store",
+    headers: { Accept: "application/json", "Content-Type": "application/json", "X-CSRF-TOKEN": token, "Idempotency-Key": idempotencyKey },
+    body: JSON.stringify({
+      customer: {
+        fullName: customer.name,
+        phone: customer.phone,
+        email: customer.email,
+        addressLine1: customer.address,
+        city: customer.city,
+        region: customer.region,
+        country: "Egypt",
+      },
+      items: items.map((item) => ({ productId: item.productId, variantId: item.variantId ?? null, quantity: item.quantity })),
+      discountCode,
+      paymentMethod,
+    }),
+  });
+  const payload = await readJson(response);
+  if (!response.ok) throw new AdminOrdersApiError(payload?.detail || payload?.errors?.items?.[0] || "The order could not be placed. Check your cart and try again.", response.status);
+  return toUiOrder(payload);
 }

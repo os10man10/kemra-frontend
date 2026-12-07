@@ -60,6 +60,12 @@ body {
   font-family: var(--body-font);
 }
 
+.admin-app-main {
+  min-height: 100vh;
+  padding-top: 0 !important;
+  background: #f4f1e9;
+}
+
 button,
 input,
 select,

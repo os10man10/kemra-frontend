@@ -1,9 +1,9 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { Link } from "react-router-dom";
 import { FiArrowLeft, FiEdit2, FiPackage, FiSearch, FiX } from "react-icons/fi";
-import { getAdminCollections } from "./adminCollections";
-import { adjustAdminInventory, applyAdminInventoryChanges, getInventoryHistory, getLowStockThreshold } from "./adminCatalog";
-import { getProducts } from "../../services/products";
+import { listAdminDepartments } from "../../services/adminDepartments";
+import { getLowStockThreshold } from "./adminCatalog";
+import { adjustAdminInventory, listAdminInventoryMovements, listAllAdminProducts } from "../../services/adminProducts";
 import "./AdminInventoryPage.css";
 
 function inventoryRows(products, collections) {
@@ -19,26 +19,45 @@ function inventoryRows(products, collections) {
         ? Object.entries(variant.options || {}).map(([key, value]) => `${key}: ${value}`).join(" · ") || `Option ${index + 1}`
         : "Default inventory";
       const rawQuantity = variant ? variant.stock : product.stock;
+      const rawReserved = variant ? variant.reservedQuantity : product.reservedQuantity;
       const quantity = rawQuantity === "" || rawQuantity == null || !Number.isFinite(Number(rawQuantity))
         ? null
         : Number(rawQuantity);
+      const reservedQuantity = rawReserved == null ? (quantity === null ? null : 0) : Number(rawReserved);
 
       return {
         id: `${product.id}-${variant?.id || "default"}`,
         productId: String(product.id),
         variantId: variant?.id ?? null,
+        inventoryETag: variant?.inventoryETag || product.inventoryETag || null,
         title: product.title || "Untitled product",
         optionLabel,
         collectionName,
         sku: String(variant?.sku || product.sku || "").trim(),
         quantity,
+        reservedQuantity,
+        availableQuantity: quantity == null || reservedQuantity == null ? null : Math.max(0, quantity - reservedQuantity),
       };
     });
   });
 }
 
+function mapAdminInventoryProduct(item) {
+  return {
+    ...item,
+    storeCollection: item.categorySlug,
+    stock: item.inventoryQuantity,
+    variants: (item.variants || []).map((variant) => ({
+      ...variant,
+      stock: variant.inventoryQuantity,
+      reservedQuantity: variant.reservedQuantity,
+    })),
+  };
+}
+
 function AdminInventoryPage() {
-  const [collections] = useState(() => getAdminCollections());
+  const [collections, setCollections] = useState([]);
+  useEffect(() => { listAdminDepartments().then(setCollections).catch(() => {}); }, []);
   const [products, setProducts] = useState([]);
   const [search, setSearch] = useState("");
   const [collectionFilter, setCollectionFilter] = useState("all");
@@ -47,7 +66,7 @@ function AdminInventoryPage() {
   const [isLoading, setIsLoading] = useState(true);
   const [loadError, setLoadError] = useState("");
   const [retryToken, setRetryToken] = useState(0);
-  const [inventoryHistory, setInventoryHistory] = useState(() => getInventoryHistory());
+  const [inventoryHistory, setInventoryHistory] = useState([]);
   const [adjustmentRow, setAdjustmentRow] = useState(null);
   const [adjustmentQuantity, setAdjustmentQuantity] = useState("");
   const [adjustmentReason, setAdjustmentReason] = useState("");
@@ -63,9 +82,10 @@ function AdminInventoryPage() {
 
   useEffect(() => {
     const controller = new AbortController();
-    getProducts({ signal: controller.signal, includeUnpublished: true })
+    listAdminInventoryMovements({ signal: controller.signal }).then(setInventoryHistory).catch(() => {});
+    listAllAdminProducts({ signal: controller.signal })
       .then((catalog) => {
-        if (!controller.signal.aborted) setProducts(catalog);
+        if (!controller.signal.aborted) setProducts(catalog.map(mapAdminInventoryProduct));
       })
       .catch((error) => {
         if (!controller.signal.aborted && error.name !== "AbortError") {
@@ -84,8 +104,8 @@ function AdminInventoryPage() {
     setIsLoading(true);
     setLoadError("");
     try {
-      const catalog = await getProducts({ signal: controller.signal, includeUnpublished: true });
-      if (!controller.signal.aborted) setProducts(catalog);
+      const catalog = await listAllAdminProducts({ signal: controller.signal });
+      if (!controller.signal.aborted) setProducts(catalog.map(mapAdminInventoryProduct));
     } catch {
       if (!controller.signal.aborted) {
         setLoadError("Inventory could not be loaded. Check your connection and try again.");
@@ -96,7 +116,7 @@ function AdminInventoryPage() {
     }
   }, []);
 
-  const rows = useMemo(() => inventoryRows(products, collections), [products, collections]);
+  const rows = useMemo(() => inventoryRows(products, collections.map((d) => ({ slug: d.slug, name: d.name }))), [products, collections]);
   const threshold = getLowStockThreshold();
   const visibleRows = useMemo(() => {
     const query = search.trim().toLowerCase();
@@ -104,8 +124,8 @@ function AdminInventoryPage() {
       const matchesSearch = !query || `${row.title} ${row.optionLabel} ${row.sku}`.toLowerCase().includes(query);
       const matchesCollection = collectionFilter === "all" || row.collectionName === collectionFilter;
       const matchesStock = stockFilter === "all"
-        || (stockFilter === "low" && row.quantity !== null && row.quantity > 0 && row.quantity <= threshold)
-        || (stockFilter === "out" && row.quantity === 0);
+        || (stockFilter === "low" && row.availableQuantity !== null && row.availableQuantity > 0 && row.availableQuantity <= threshold)
+        || (stockFilter === "out" && row.availableQuantity === 0);
       return matchesSearch && matchesCollection && matchesStock;
     });
 
@@ -126,8 +146,8 @@ function AdminInventoryPage() {
     });
   }, [rows, search, collectionFilter, stockFilter, sortOrder, threshold]);
 
-  const lowStockCount = rows.filter((row) => row.quantity !== null && row.quantity > 0 && row.quantity <= threshold).length;
-  const outOfStockCount = rows.filter((row) => row.quantity === 0).length;
+  const lowStockCount = rows.filter((row) => row.availableQuantity !== null && row.availableQuantity > 0 && row.availableQuantity <= threshold).length;
+  const outOfStockCount = rows.filter((row) => row.availableQuantity === 0).length;
   const selectedVisibleRows = useMemo(
     () => visibleRows.filter((row) => selectedRowIds.includes(row.id)),
     [visibleRows, selectedRowIds]
@@ -160,24 +180,23 @@ function AdminInventoryPage() {
     setAdjustmentError("");
   };
 
-  const saveAdjustment = (event) => {
+  const saveAdjustment = async (event) => {
     event.preventDefault();
     if (!adjustmentRow) return;
     setAdjustmentError("");
     setIsSavingAdjustment(true);
     try {
-      const product = products.find((item) => String(item.id) === adjustmentRow.productId);
-      if (!product) throw new Error("The product is no longer available. Reload inventory and try again.");
-      const updatedProduct = adjustAdminInventory({
-        product,
+      await adjustAdminInventory([{
+        productId: Number(adjustmentRow.productId),
         variantId: adjustmentRow.variantId,
-        quantity: adjustmentQuantity,
+        onHand: Number(adjustmentQuantity),
         reason: adjustmentReason,
         note: adjustmentNote,
-      });
-      setProducts((current) => current.map((item) => String(item.id) === String(updatedProduct.id) ? updatedProduct : item));
-      setInventoryHistory(getInventoryHistory());
-      setNotice(`${adjustmentRow.title} inventory updated in this browser preview.`);
+        inventoryETag: adjustmentRow.inventoryETag,
+      }]);
+      await loadProducts();
+      setInventoryHistory(await listAdminInventoryMovements());
+      setNotice(`${adjustmentRow.title} inventory saved to the Admin API.`);
       setAdjustmentRow(null);
     } catch (error) {
       setAdjustmentError(error.message || "The inventory quantity could not be saved.");
@@ -261,21 +280,22 @@ function AdminInventoryPage() {
     }
 
     const changes = selectedVisibleRows.map((row) => ({
-      product: products.find((item) => String(item.id) === row.productId),
+      productId: Number(row.productId),
       variantId: row.variantId,
-      quantity: bulkDrafts[row.id]?.quantity,
+      onHand: Number(bulkDrafts[row.id]?.quantity),
       reason: bulkDrafts[row.id]?.reason,
       note: bulkDrafts[row.id]?.note,
+      inventoryETag: row.inventoryETag,
     }));
 
     setIsSavingBulk(true);
     try {
-      const savedCount = applyAdminInventoryChanges(changes);
-      setInventoryHistory(getInventoryHistory());
+      const savedRows = await adjustAdminInventory(changes);
+      setInventoryHistory(await listAdminInventoryMovements());
       setIsBulkEditorOpen(false);
       setSelectedRowIds([]);
       await loadProducts();
-      setNotice(`Inventory updated in this browser preview for ${savedCount} item${savedCount === 1 ? "" : "s"}.`);
+      setNotice(`Inventory saved to the Admin API for ${savedRows.length} item${savedRows.length === 1 ? "" : "s"}.`);
     } catch (error) {
       setBulkError(error.message || "The inventory changes could not be saved.");
       await loadProducts();
@@ -303,7 +323,7 @@ function AdminInventoryPage() {
         <span className="admin-inventory-count"><FiPackage aria-hidden="true" /> {rows.length} items</span>
       </header>
 
-      <p className="admin-inventory-note">Preview mode: quantities are demo data saved in this browser. This view uses one stock quantity per product option; locations and reserved or incoming quantities are not connected.</p>
+      <p className="admin-inventory-note">Stock is loaded from and saved to the Admin API. Product options have separate quantities; locations and incoming stock are not configured.</p>
       {notice && <p className="admin-inventory-notice" role="status">{notice}</p>}
 
       <section className="admin-inventory-panel" aria-label="Inventory list">
@@ -367,23 +387,23 @@ function AdminInventoryPage() {
               <table className="admin-inventory-table">
                 <thead><tr><th scope="col" className="admin-inventory-check-cell"><input type="checkbox" aria-label="Select all inventory rows" checked={allVisibleSelected} onChange={toggleSelectAll} /></th><th scope="col">Product</th><th scope="col">Collection</th><th scope="col">SKU</th><th scope="col">Quantity</th><th scope="col">Status</th><th scope="col">Actions</th></tr></thead>
                 <tbody>{visibleRows.map((row) => {
-                  const status = row.quantity === null ? "Not tracked" : row.quantity === 0 ? "Out of stock" : row.quantity <= threshold ? "Low stock" : "In stock";
-                  const statusClass = row.quantity === null ? "is-untracked" : row.quantity === 0 ? "is-empty" : row.quantity <= threshold ? "is-low" : "";
+                  const status = row.availableQuantity === null ? "Not tracked" : row.availableQuantity === 0 ? "Out of stock" : row.availableQuantity <= threshold ? "Low stock" : "In stock";
+                  const statusClass = row.availableQuantity === null ? "is-untracked" : row.availableQuantity === 0 ? "is-empty" : row.availableQuantity <= threshold ? "is-low" : "";
                   const isSelected = selectedRowIds.includes(row.id);
                   return <tr key={row.id}>
                     <td data-label="Select" className="admin-inventory-check-cell"><input type="checkbox" aria-label={`Select ${row.title} · ${row.optionLabel}`} checked={isSelected} onChange={() => toggleSelectRow(row.id)} /></td>
                     <td data-label="Product"><strong>{row.title}</strong><small>{row.optionLabel}</small></td>
                     <td data-label="Collection">{row.collectionName}</td>
                     <td data-label="SKU">{row.sku || "—"}</td>
-                    <td data-label="Quantity"><strong className={`admin-inventory-quantity ${statusClass}`}>{row.quantity ?? "—"}</strong></td>
+                    <td data-label="Quantity"><strong className={`admin-inventory-quantity ${statusClass}`}>{row.quantity ?? "—"}</strong><small className="admin-inventory-availability">{row.quantity == null ? "Not tracked" : `Reserved ${row.reservedQuantity} · Available ${row.availableQuantity}`}</small></td>
                     <td data-label="Status"><span className={`admin-inventory-status ${statusClass}`}>{status}</span></td>
                     <td data-label="Actions"><button
                       className="admin-inventory-edit"
                       type="button"
-                      disabled={row.quantity === null || isLoading}
+                      disabled={isLoading}
                       onClick={() => openAdjustment(row)}
                       aria-label={`Adjust quantity for ${row.title}, ${row.optionLabel}`}
-                      title={row.quantity === null ? "Inventory is not tracked for this item" : "Adjust quantity"}
+                      title={row.quantity === null ? "Start tracking inventory" : "Adjust quantity"}
                     ><FiEdit2 aria-hidden="true" /><span>Adjust</span></button></td>
                   </tr>;
                 })}</tbody>
@@ -392,11 +412,11 @@ function AdminInventoryPage() {
       </section>
 
       <section className="admin-inventory-activity" aria-labelledby="admin-inventory-activity-title">
-        <header><div><p className="admin-eyebrow">Stock changes</p><h2 id="admin-inventory-activity-title">Recent adjustments</h2></div><span>{inventoryHistory.length} saved in this browser</span></header>
+        <header><div><p className="admin-eyebrow">Stock changes</p><h2 id="admin-inventory-activity-title">Recent adjustments</h2></div><span>{inventoryHistory.length} saved on the server</span></header>
         {inventoryHistory.length === 0 ? <p className="admin-inventory-state">No stock adjustments have been recorded yet.</p> : <div className="admin-inventory-activity-list">
           {inventoryHistory.slice(0, 8).map((entry) => <article key={entry.id}>
-            <div className="admin-inventory-activity-product"><strong>{entry.productTitle}</strong><small>{entry.option}</small></div>
-            <div className="admin-inventory-activity-quantity"><strong>{entry.previousStock} → {entry.nextStock}</strong><small>{entry.change > 0 ? `+${entry.change}` : entry.change} pieces</small></div>
+            <div className="admin-inventory-activity-product"><strong>{entry.productTitle}</strong><small>{entry.variantId ? `Variant ${entry.variantId}` : "Product stock"}</small></div>
+            <div className="admin-inventory-activity-quantity"><strong>{entry.onHandBefore} → {entry.onHandAfter}</strong><small>{entry.onHandAfter - entry.onHandBefore > 0 ? `+${entry.onHandAfter - entry.onHandBefore}` : entry.onHandAfter - entry.onHandBefore} pieces</small></div>
             <div className="admin-inventory-activity-reason"><strong>{entry.reason}</strong>{entry.note && <small>{entry.note}</small>}</div>
             <time dateTime={entry.createdAt}>{new Date(entry.createdAt).toLocaleString()}</time>
           </article>)}

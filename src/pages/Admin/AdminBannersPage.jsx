@@ -132,7 +132,7 @@ function AdminBannersPage() {
     retainedMedia.forEach((id) => unusedMedia.delete(id));
     unusedMedia.forEach((id) => deleteAdminBannerMedia(id).catch(() => {}));
     initialBannersRef.current = banners;
-    setNotice("Banner changes are saved. Open or refresh the storefront to see them.");
+    setNotice("Banner changes are saved in this browser only. Open or refresh the storefront to see them.");
   };
 
   return (

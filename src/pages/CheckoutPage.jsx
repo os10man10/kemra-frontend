@@ -1,8 +1,8 @@
-import { useState } from "react";
+import { useRef, useState } from "react";
 import { Link } from "react-router-dom";
 import { useCart } from "../context/CartContext";
 import DiscountCodeField from "../components/DiscountCodeField";
-import { createAdminOrder } from "./Admin/adminOrders";
+import { createCheckoutOrder } from "./Admin/adminOrders";
 import "./checkout.css";
 
 const variantLabels = { color: "Color", size: "Size", volume: "Size" };
@@ -12,6 +12,8 @@ function CheckoutPage() {
   const [demoCustomer, setDemoCustomer] = useState(null);
   const [demoOrder, setDemoOrder] = useState(null);
   const [submitError, setSubmitError] = useState("");
+  const [isSubmitting, setIsSubmitting] = useState(false);
+  const idempotencyKey = useRef(null);
   const unavailableItems = items.filter((item) =>
     item.stock === 0 || item.quantity < 1 || (item.stock != null && item.quantity > item.stock)
   );
@@ -22,36 +24,30 @@ function CheckoutPage() {
   const confirmationDiscountAmount = demoOrder?.discountAmount || 0;
   const confirmationTotal = demoOrder?.total ?? total;
 
-  const handleSubmit = (event) => {
+  const handleSubmit = async (event) => {
     event.preventDefault();
-    if (unavailableItems.length > 0) return;
+    if (unavailableItems.length > 0 || isSubmitting) return;
     const formData = new FormData(event.currentTarget);
     const customer = Object.fromEntries(formData.entries());
-    const order = createAdminOrder({
-      customer,
-      items: items.map((item) => ({
-        cartKey: item.cartKey,
-        productId: item.productId,
-        title: item.title,
-        thumbnail: item.thumbnail,
-        price: item.price,
-        quantity: item.quantity,
-        variants: item.variants || {},
-      })),
-      subtotal,
-      discountCode,
-      discountAmount,
-      total,
-      paymentMethod: customer.payment || "cash-on-delivery",
-    });
-    if (!order) {
-      setSubmitError("This browser could not save the demo order. Please try again.");
-      return;
-    }
+    if (!idempotencyKey.current) idempotencyKey.current = window.crypto?.randomUUID?.() || `checkout-${Date.now()}-${Math.random().toString(36).slice(2)}`;
     setSubmitError("");
-    setDemoCustomer(customer);
-    setDemoOrder(order);
-    clearCart();
+    setIsSubmitting(true);
+    try {
+      const order = await createCheckoutOrder({
+        customer,
+        items,
+        discountCode,
+        paymentMethod: customer.payment || "cash-on-delivery",
+        idempotencyKey: idempotencyKey.current,
+      });
+      setDemoCustomer(customer);
+      setDemoOrder(order);
+      clearCart();
+    } catch (error) {
+      setSubmitError(error.message || "The order could not be placed. Please try again.");
+    } finally {
+      setIsSubmitting(false);
+    }
   };
 
   if (items.length === 0 && !demoOrder) {
@@ -81,7 +77,7 @@ function CheckoutPage() {
             <span className="checkout-success__mark" aria-hidden="true">✓</span>
             <p className="checkout-eyebrow">Checkout preview</p>
             <h2>Order placed</h2>
-            <p>Your demo order was saved in this browser. No payment or real notification was sent.</p>
+            <p>Your order was saved. Cash on delivery is selected; shipping will be confirmed separately and is not included in this total.</p>
             {demoOrder && <span className="checkout-order-number">Order {demoOrder.id}</span>}
           </header>
 
@@ -122,7 +118,7 @@ function CheckoutPage() {
               {confirmationDiscountAmount > 0 && <div className="checkout-summary__line checkout-summary__discount"><span>Discount {confirmationDiscountCode && `(${confirmationDiscountCode})`}</span><strong>−${confirmationDiscountAmount.toFixed(2)}</strong></div>}
               <div className="checkout-summary__line"><span>Shipping</span><span>Calculated later</span></div>
               <div className="checkout-summary__total"><span>Total</span><strong>${confirmationTotal.toFixed(2)}</strong></div>
-              <p className="checkout-demo-note">No payment was collected.</p>
+              <p className="checkout-demo-note">No online payment was collected. Shipping fees will be confirmed separately.</p>
             </aside>
           </div>
 
@@ -180,7 +176,7 @@ function CheckoutPage() {
                 <span>02</span>
                 <div>
                   <h2 id="payment-title">Payment method</h2>
-                  <p>Payment options will be finalized with the backend.</p>
+                  <p>Online payment is not connected yet.</p>
                 </div>
               </div>
               <label className="checkout-payment__option">
@@ -188,16 +184,16 @@ function CheckoutPage() {
                 <span className="checkout-payment__radio" aria-hidden="true" />
                 <span>
                   <strong>Cash on delivery</strong>
-                  <small>Demo selection · no payment will be collected</small>
+                    <small>Cash is collected on delivery; no online payment is taken.</small>
                 </span>
               </label>
             </section>
 
             <button className="checkout-submit" type="submit" disabled={unavailableItems.length > 0}>
-              {unavailableItems.length > 0 ? "Review unavailable items" : "Place demo order"}
-              {unavailableItems.length === 0 && <span aria-hidden="true">→</span>}
+              {isSubmitting ? "Placing order…" : unavailableItems.length > 0 ? "Review unavailable items" : "Place order"}
+              {unavailableItems.length === 0 && !isSubmitting && <span aria-hidden="true">→</span>}
             </button>
-            <p className="checkout-demo-note">Preview only — this saves a local demo order without charging payment.</p>
+            <p className="checkout-demo-note">The order is confirmed by the store. Shipping is arranged separately; online payment is not enabled.</p>
           </form>
 
           <aside className="checkout-summary" aria-labelledby="checkout-summary-title">

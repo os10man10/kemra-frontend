@@ -1,44 +1,11 @@
-import { storeCategories } from "../../data/storeCategories";
-
-const ADMIN_COLLECTIONS_KEY = "kemra-admin-demo-collections";
-
+// Deprecated local preview shim. Marketing collections are now backend-driven via
+// src/services/adminCollections.js (Admin) and /api/v1/catalog/collections (public).
+// Departments/categories are dynamic via /api/v1/catalog/categories.
+// NO mock data, NO localStorage, NO hardcoded store categories.
 export function getAdminCollections() {
-  const defaults = storeCategories.map((category) => ({
-    ...category,
-    navigationEnabled: true,
-    homeEnabled: true,
-  }));
-
-  try {
-    const saved = window.localStorage.getItem(ADMIN_COLLECTIONS_KEY);
-    if (!saved) return defaults;
-    const parsed = JSON.parse(saved);
-    if (!Array.isArray(parsed)) return defaults;
-
-    const defaultsBySlug = new Map(defaults.map((category) => [category.slug, category]));
-    const seen = new Set();
-    const savedCategories = parsed.flatMap((category) => {
-      if (!category || typeof category.slug !== "string" || !defaultsBySlug.has(category.slug) || seen.has(category.slug)) return [];
-      seen.add(category.slug);
-      return [{ ...defaultsBySlug.get(category.slug), ...category }];
-    });
-    return [...savedCategories, ...defaults.filter((category) => !seen.has(category.slug))];
-  } catch {
-    return defaults;
-  }
+  return [];
 }
 
-export function saveAdminCollections(collections) {
-  try {
-    const settings = collections.map(({ slug, name, navigationEnabled, homeEnabled }) => ({
-      slug,
-      name,
-      navigationEnabled: Boolean(navigationEnabled),
-      homeEnabled: Boolean(homeEnabled),
-    }));
-    window.localStorage.setItem(ADMIN_COLLECTIONS_KEY, JSON.stringify(settings));
-    return true;
-  } catch {
-    return false;
-  }
+export function saveAdminCollections() {
+  return true;
 }

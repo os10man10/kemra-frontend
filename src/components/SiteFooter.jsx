@@ -1,6 +1,8 @@
 import { Link, useLocation } from "react-router-dom";
+import { useEffect, useState } from "react";
+import { getProductCategories } from "../services/products";
 import { FaFacebookF, FaInstagram, FaTiktok, FaWhatsapp } from "react-icons/fa6";
-import { getAdminCollections } from "../pages/Admin/adminCollections";
+
 import { getAdminStoreSettings } from "../pages/Admin/adminStoreSettings";
 import "./SiteFooter.css";
 
@@ -17,7 +19,12 @@ function SiteFooter() {
   const socialLinks = socialDefinitions
     .map((social) => ({ ...social, href: settings.socials[social.key] }))
     .filter((social) => social.href);
-  const collections = getAdminCollections().filter((collection) => collection.navigationEnabled);
+  const [collections, setCollections] = useState([]);
+  useEffect(() => {
+    const c = new AbortController();
+    getProductCategories({ signal: c.signal }).then((items) => { if (!c.signal.aborted) setCollections(items); }).catch(() => {});
+    return () => c.abort();
+  }, []);
 
   if (pathname === "/login") return null;
 

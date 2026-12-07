@@ -1,5 +1,5 @@
 import { createContext, useCallback, useContext, useEffect, useMemo, useState } from "react";
-import { storeProductCategories } from "./data/storeCategories";
+
 
 const FavoritesContext = createContext(null);
 const FAVORITES_STORAGE_KEY = "kemra-demo-favorites";
@@ -9,7 +9,7 @@ function readStoredFavorites() {
     const storedFavorites = window.localStorage.getItem(FAVORITES_STORAGE_KEY);
     const parsedFavorites = storedFavorites ? JSON.parse(storedFavorites) : [];
     return Array.isArray(parsedFavorites)
-      ? parsedFavorites.filter((item) => storeProductCategories.has(item.category))
+      ? parsedFavorites.filter((item) => Boolean(item))
       : [];
   } catch {
     return [];

@@ -1,7 +1,7 @@
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { Link } from "react-router-dom";
-import { FiArrowLeft, FiTag, FiTrash2 } from "react-icons/fi";
-import { getAdminDiscounts, saveAdminDiscounts, normalizeDiscountCode } from "./adminDiscounts";
+import { FiArrowLeft, FiTag } from "react-icons/fi";
+import { listAdminDiscounts, saveAdminDiscount, normalizeDiscountCode } from "./adminDiscounts";
 import "./AdminDiscountsPage.css";
 
 const emptyDiscount = {
@@ -15,11 +15,22 @@ const emptyDiscount = {
 };
 
 function AdminDiscountsPage() {
-  const [discounts, setDiscounts] = useState(() => getAdminDiscounts());
+  const [discounts, setDiscounts] = useState([]);
+  const [isLoading, setIsLoading] = useState(true);
+  const [loadError, setLoadError] = useState("");
   const [form, setForm] = useState(emptyDiscount);
   const [editingId, setEditingId] = useState(null);
   const [error, setError] = useState("");
   const [notice, setNotice] = useState("");
+
+  useEffect(() => {
+    const controller = new AbortController();
+    listAdminDiscounts({ signal: controller.signal })
+      .then((items) => { if (!controller.signal.aborted) setDiscounts(items); })
+      .catch((loadError) => { if (!controller.signal.aborted) setLoadError(loadError.message || "Discounts could not be loaded."); })
+      .finally(() => { if (!controller.signal.aborted) setIsLoading(false); });
+    return () => controller.abort();
+  }, []);
 
   const updateField = (event) => {
     const { name, value, type, checked } = event.target;
@@ -34,7 +45,7 @@ function AdminDiscountsPage() {
     setError("");
   };
 
-  const handleSubmit = (event) => {
+  const handleSubmit = async (event) => {
     event.preventDefault();
     const code = normalizeDiscountCode(form.code);
     const value = Number(form.value);
@@ -61,7 +72,7 @@ function AdminDiscountsPage() {
     }
 
     const nextDiscount = {
-      id: editingId || `discount-${Date.now()}`,
+      id: editingId,
       code,
       type: form.type,
       value,
@@ -70,16 +81,16 @@ function AdminDiscountsPage() {
       endsAt: form.endsAt,
       active: form.active,
     };
-    const nextDiscounts = editingId
-      ? discounts.map((discount) => discount.id === editingId ? nextDiscount : discount)
-      : [nextDiscount, ...discounts];
-    if (!saveAdminDiscounts(nextDiscounts)) {
-      setError("The browser could not save this discount.");
-      return;
+    try {
+      const saved = await saveAdminDiscount(nextDiscount, editingId);
+      setDiscounts((current) => editingId
+        ? current.map((discount) => discount.id === editingId ? saved : discount)
+        : [saved, ...current]);
+      setNotice(`${code} ${editingId ? "updated" : "created"} on the server.`);
+      resetForm();
+    } catch (saveError) {
+      setError(saveError.message || "The discount could not be saved.");
     }
-    setDiscounts(nextDiscounts);
-    setNotice(`${code} ${editingId ? "updated" : "created"}.`);
-    resetForm();
   };
 
   const editDiscount = (discount) => {
@@ -90,25 +101,14 @@ function AdminDiscountsPage() {
     window.scrollTo({ top: 0, behavior: "smooth" });
   };
 
-  const deleteDiscount = (discount) => {
-    const nextDiscounts = discounts.filter((item) => item.id !== discount.id);
-    if (!saveAdminDiscounts(nextDiscounts)) {
-      setError("The browser could not delete this discount.");
-      return;
+  const toggleDiscount = async (discount) => {
+    try {
+      const saved = await saveAdminDiscount({ ...discount, active: !discount.active }, discount.id);
+      setDiscounts((current) => current.map((item) => item.id === discount.id ? saved : item));
+      setNotice(`${discount.code} ${discount.active ? "paused" : "activated"} on the server.`);
+    } catch (saveError) {
+      setError(saveError.message || "The discount could not be updated.");
     }
-    setDiscounts(nextDiscounts);
-    if (editingId === discount.id) resetForm();
-    setNotice(`${discount.code} deleted.`);
-  };
-
-  const toggleDiscount = (discount) => {
-    const nextDiscounts = discounts.map((item) => item.id === discount.id ? { ...item, active: !item.active } : item);
-    if (!saveAdminDiscounts(nextDiscounts)) {
-      setError("The browser could not update this discount.");
-      return;
-    }
-    setDiscounts(nextDiscounts);
-    setNotice(`${discount.code} ${discount.active ? "paused" : "activated"}.`);
   };
 
   return (
@@ -123,7 +123,8 @@ function AdminDiscountsPage() {
         <span className="admin-discounts-count"><FiTag aria-hidden="true" /> {discounts.length} codes</span>
       </header>
 
-      <p className="admin-discounts-note">Preview mode: discount codes are stored in this browser. They are not shared with other devices and do not create real orders.</p>
+      <p className="admin-discounts-note">Discount codes are stored on the server and are rechecked against the order subtotal at checkout.</p>
+      {loadError && <p className="admin-discounts-error" role="alert">{loadError}</p>}
       {notice && <p className="admin-discounts-feedback" role="status">{notice}</p>}
       {error && <p className="admin-discounts-error" role="alert">{error}</p>}
 
@@ -145,11 +146,11 @@ function AdminDiscountsPage() {
             </select>
           </label>
           <label className="admin-discount-field">
-            <span>{form.type === "percentage" ? "Percentage" : "Amount (USD)"}</span>
+            <span>{form.type === "percentage" ? "Percentage" : "Amount (store currency)"}</span>
             <input name="value" type="number" min="0.01" max={form.type === "percentage" ? 100 : undefined} step="0.01" value={form.value} onChange={updateField} required />
           </label>
           <label className="admin-discount-field">
-            <span>Minimum order value (USD)</span>
+            <span>Minimum order value (store currency)</span>
             <input name="minimumSubtotal" type="number" min="0" step="0.01" value={form.minimumSubtotal} onChange={updateField} placeholder="No minimum" />
           </label>
           <label className="admin-discount-field">
@@ -170,7 +171,7 @@ function AdminDiscountsPage() {
 
       <section className="admin-discount-list" aria-labelledby="admin-discount-list-title">
         <div className="admin-discount-list__heading"><div><p className="admin-eyebrow">Your promotions</p><h2 id="admin-discount-list-title">Discount codes</h2></div></div>
-        {discounts.length === 0 ? (
+        {isLoading ? <p className="admin-discount-empty" role="status">Loading discount codes…</p> : discounts.length === 0 ? (
           <div className="admin-discount-empty"><FiTag aria-hidden="true" /><strong>No discount codes yet</strong><span>Create a code above, then try it in your cart.</span></div>
         ) : (
           <div className="admin-discount-table-wrap">
@@ -179,11 +180,11 @@ function AdminDiscountsPage() {
               <tbody>{discounts.map((discount) => (
                 <tr key={discount.id}>
                   <td><strong className="admin-discount-code">{discount.code}</strong></td>
-                  <td>{discount.type === "percentage" ? `${discount.value}% off` : `$${Number(discount.value).toFixed(2)} off`}</td>
-                  <td>{Number(discount.minimumSubtotal) > 0 ? `$${Number(discount.minimumSubtotal).toFixed(2)}` : "None"}</td>
+                  <td>{discount.type === "percentage" ? `${discount.value}% off` : `${Number(discount.value).toFixed(2)} off`}</td>
+                  <td>{Number(discount.minimumSubtotal) > 0 ? Number(discount.minimumSubtotal).toFixed(2) : "None"}</td>
                   <td>{discount.startsAt || discount.endsAt ? `${discount.startsAt || "Now"} – ${discount.endsAt || "No end"}` : "Always"}</td>
                   <td><button className={`admin-discount-status${discount.active ? " is-active" : ""}`} type="button" onClick={() => toggleDiscount(discount)}>{discount.active ? "Active" : "Paused"}</button></td>
-                  <td className="admin-discount-actions"><button type="button" onClick={() => editDiscount(discount)}>Edit</button><button type="button" aria-label={`Delete ${discount.code}`} onClick={() => deleteDiscount(discount)}><FiTrash2 aria-hidden="true" /></button></td>
+                  <td className="admin-discount-actions"><button type="button" onClick={() => editDiscount(discount)}>Edit</button></td>
                 </tr>
               ))}</tbody>
             </table>
