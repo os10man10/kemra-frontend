@@ -5,9 +5,13 @@ public sealed class Product
 {
     public int Id { get; set; }
 
-    public int CategoryId { get; set; }
+    /// <summary>
+    /// Optional classification. A simple product is sellable without a category; when set,
+    /// the value must reference an existing category and foreign-key integrity is preserved.
+    /// </summary>
+    public int? CategoryId { get; set; }
 
-    public Category Category { get; set; } = null!;
+    public Category? Category { get; set; }
 
     /// <summary>Products default to NotSpecified until a product service sets it explicitly.</summary>
     public int AudienceId { get; set; } = AudienceIds.NotSpecified;

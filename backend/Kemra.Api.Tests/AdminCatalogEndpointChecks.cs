@@ -43,22 +43,22 @@ public static class AdminCatalogEndpointChecks
 
     private static readonly string[] DtoFields =
     [
-        "Id", "Slug", "Name", "Position", "IsVisible", "IsComingSoon"
+        "Description", "Id", "ImageMediaAssetId", "ImageUrl", "IsComingSoon", "IsVisible", "Name", "ParentId", "Position", "ShowOnHome", "Slug"
     ];
 
     private static readonly string[] JsonFields =
     [
-        "id", "slug", "name", "position", "isVisible", "isComingSoon"
+        "description", "id", "imageMediaAssetId", "imageUrl", "isComingSoon", "isVisible", "name", "parentId", "position", "showOnHome", "slug"
     ];
 
     private static readonly string[] CreateRequestFields =
     [
-        "IsComingSoon", "IsVisible", "Name", "Position", "Slug"
+        "Description", "ImageMediaAssetId", "IsComingSoon", "IsVisible", "Name", "ParentId", "Position", "ShowOnHome", "Slug"
     ];
 
     private static readonly string[] UpdateRequestFields =
     [
-        "IsComingSoon", "IsVisible", "Name", "Position", "Slug"
+        "Description", "ImageMediaAssetId", "IsComingSoon", "IsVisible", "Name", "ParentId", "Position", "ShowOnHome", "Slug"
     ];
 
     public static async Task RunAsync(
@@ -226,7 +226,7 @@ public static class AdminCatalogEndpointChecks
                 return Task.FromResult(plan.ShouldRun && plan.ConnectionString is not null);
             });
 
-        await checkAsync("admin category DTO exposes only the six fields the admin model needs", () =>
+        await checkAsync("admin category DTO exposes only the hierarchy and media fields the admin needs", () =>
         {
             var actual = typeof(AdminCategoryListItemDto).GetProperties()
                 .Select(property => property.Name)
@@ -246,7 +246,7 @@ public static class AdminCatalogEndpointChecks
             return Task.FromResult(
                 actual.SequenceEqual(CreateRequestFields)
                 && !actual.Contains("Id")
-                && !actual.Contains("ParentId"));
+                && actual.Contains("ParentId"));
         });
 
         await checkAsync("admin category validation accepts a normalised valid request with model defaults", () =>
@@ -294,7 +294,7 @@ public static class AdminCatalogEndpointChecks
             return Task.FromResult(
                 actual.SequenceEqual(UpdateRequestFields)
                 && !actual.Contains("Id")
-                && !actual.Contains("ParentId"));
+                && actual.Contains("ParentId"));
         });
 
         await checkAsync("admin category validation accepts a normalised PUT payload with explicit flags", () =>
@@ -339,7 +339,7 @@ public static class AdminCatalogEndpointChecks
                 && missingComingSoon.ContainsKey("isComingSoon"));
         });
 
-        await checkAsync("admin category projection is no-tracking, ordered and returns DTOs only", () =>
+        await checkAsync("admin category projection is no-tracking, ordered and returns hierarchy DTOs only", () =>
         {
             var options = new DbContextOptionsBuilder<KemraDbContext>().UseSqlServer("Server=127.0.0.1;Database=NoDatabase;Integrated Security=true;Encrypt=true;TrustServerCertificate=false;").Options;
             using var db = new KemraDbContext(options);
@@ -354,7 +354,8 @@ public static class AdminCatalogEndpointChecks
                 && expression.Contains("Position", StringComparison.Ordinal)
                 && expression.Contains("IsVisible", StringComparison.Ordinal)
                 && expression.Contains("IsComingSoon", StringComparison.Ordinal)
-                && !expression.Contains("ParentId", StringComparison.Ordinal));
+                && expression.Contains("ParentId", StringComparison.Ordinal)
+                && expression.Contains("ImageMediaAssetId", StringComparison.Ordinal));
         });
 
         await withAppAsync("Development", async (app, client) =>
@@ -841,7 +842,7 @@ public static class AdminCatalogEndpointChecks
                             && !ContainsServerDetails(body);
                     });
 
-                    await checkAsync("DELETE a used category returns a generic 409 on SQL", async () =>
+                    await checkAsync("DELETE a section with subcategories deletes its category tree on SQL", async () =>
                     {
                         var childSlug = $"smoke-child-{Guid.NewGuid():N}";
                         using (var scope = app.Services.CreateScope())
@@ -860,33 +861,7 @@ public static class AdminCatalogEndpointChecks
                             await db.SaveChangesAsync();
                             childId = child.Id;
                         }
-
-                        using var request = CreateByIdRequest(
-                            HttpMethod.Delete, createdId.Value, null, AdminRoles.Owner, csrfToken);
-                        var response = await csrfClient.SendAsync(request);
-                        var body = await response.Content.ReadAsStringAsync();
-                        Console.WriteLine($"      status = {(int)response.StatusCode} {response.StatusCode}");
-
-                        return response.StatusCode == HttpStatusCode.Conflict
-                            && body.Contains("409", StringComparison.Ordinal)
-                            && !ContainsServerDetails(body);
-                    });
-
-                    await checkAsync("DELETE an unused category returns 204 on SQL", async () =>
-                    {
-                        if (childId is not null)
-                        {
-                            using var scope = app.Services.CreateScope();
-                            var db = scope.ServiceProvider.GetRequiredService<KemraDbContext>();
-                            var child = await db.Categories.FindAsync(new object[] { childId.Value });
-                            if (child is not null)
-                            {
-                                db.Categories.Remove(child);
-                                await db.SaveChangesAsync();
-                            }
-
-                            childId = null;
-                        }
+                        if (childId is null || createdId is null) return false;
 
                         using var request = CreateByIdRequest(
                             HttpMethod.Delete, createdId.Value, null, AdminRoles.Owner, csrfToken);
@@ -894,7 +869,28 @@ public static class AdminCatalogEndpointChecks
                         Console.WriteLine($"      status = {(int)response.StatusCode} {response.StatusCode}");
                         if (response.StatusCode != HttpStatusCode.NoContent) return false;
 
+                        using var verificationScope = app.Services.CreateScope();
+                        var verificationDb = verificationScope.ServiceProvider.GetRequiredService<KemraDbContext>();
+                        var remainingIds = await verificationDb.Categories.AsNoTracking()
+                            .Where(category => category.Id == createdId.Value || category.Id == childId.Value)
+                            .Select(category => category.Id)
+                            .ToListAsync();
+                        if (remainingIds.Count != 0) return false;
+                        childId = null;
                         createdId = null;
+                        return true;
+                    });
+
+                    await checkAsync("DELETE an unused category returns 204 on SQL", async () =>
+                    {
+                        if (otherId is null) return false;
+                        using var request = CreateByIdRequest(
+                            HttpMethod.Delete, otherId.Value, null, AdminRoles.Owner, csrfToken);
+                        var response = await csrfClient.SendAsync(request);
+                        Console.WriteLine($"      status = {(int)response.StatusCode} {response.StatusCode}");
+                        if (response.StatusCode != HttpStatusCode.NoContent) return false;
+
+                        otherId = null;
                         return true;
                     });
 

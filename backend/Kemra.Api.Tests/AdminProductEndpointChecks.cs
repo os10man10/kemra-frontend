@@ -2,6 +2,7 @@ using System.Net;
 using System.Net.Http.Json;
 using System.Reflection;
 using System.Text.Json;
+using Kemra.Api.Data;
 using Kemra.Api.Endpoints;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Builder;
@@ -21,15 +22,15 @@ public static class AdminProductEndpointChecks
     private static readonly string[] ListItemFields =
     [
         "AudienceCode", "AudienceId", "Brand", "CategoryId", "CategoryName", "CategorySlug",
-        "CompareAtPrice", "CostPerItem", "HasVariants", "Id", "InventoryQuantity", "Price",
-        "PrimaryImageUrl", "PublicationStatus", "ReservedQuantity", "SeoHandle", "Tags", "Title"
+        "CompareAtPrice", "CostPerItem", "HasVariants", "Id", "InventoryETag", "InventoryQuantity", "Price",
+        "PrimaryImageUrl", "PublicationStatus", "ReservedQuantity", "SeoHandle", "Tags", "Title", "Variants"
     ];
 
     private static readonly string[] RequestFields =
     [
         "AudienceId", "Brand", "CategoryId", "CompareAtPrice", "CostPerItem", "Description",
-        "Images", "InventoryQuantity", "Price", "PublicationStatus", "SeoDescription",
-        "SeoHandle", "SeoTitle", "Tags", "Title"
+        "Images", "InventoryQuantity", "OptionGroups", "Price", "ProductImages", "PublicationStatus", "SeoDescription",
+        "SeoHandle", "SeoTitle", "Tags", "Title", "Variants"
     ];
 
     public static async Task RunAsync(
@@ -39,18 +40,29 @@ public static class AdminProductEndpointChecks
         await checkAsync("admin product list DTO exposes only flat whitelisted fields", () =>
             Task.FromResult(FieldNames<AdminProductListItemDto>().SequenceEqual(ListItemFields, StringComparer.Ordinal)));
 
+        await checkAsync("admin product paging enforces a bounded default and maximum", () =>
+        {
+            var defaults = AdminProductQueries.NormalizePaging(0, 0);
+            var maximum = AdminProductQueries.NormalizePaging(int.MaxValue, int.MaxValue);
+            return Task.FromResult(
+                defaults == (1, AdminProductQueries.DefaultPageSize)
+                && maximum.PageSize == AdminProductQueries.MaxPageSize
+                && maximum.Page <= int.MaxValue / AdminProductQueries.MaxPageSize);
+        });
+
         await checkAsync("admin product create request exposes only whitelisted writable fields", () =>
             Task.FromResult(FieldNames<AdminCreateProductRequest>().SequenceEqual(RequestFields, StringComparer.Ordinal)));
 
-        await checkAsync("admin product projection is ordered by Id and returns DTOs only", () =>
+        await checkAsync("admin product query orders newest-first and projection returns DTOs only", () =>
         {
             var expression = AdminCatalogEndpoints
-                .ProjectAdminProducts(new List<Kemra.Api.Models.Product>().AsQueryable())
+                .ProjectAdminProducts(AdminProductQueries.BuildListQuery(
+                    new List<Kemra.Api.Models.Product>().AsQueryable(), null, null))
                 .Expression
                 .ToString();
 
             return Task.FromResult(
-                expression.Contains("OrderBy", StringComparison.Ordinal)
+                expression.Contains("OrderByDescending", StringComparison.Ordinal)
                 && expression.Contains("PublicationStatus", StringComparison.Ordinal)
                 && !expression.Contains("RowVersion", StringComparison.Ordinal)
                 && !expression.Contains("SourceKey", StringComparison.Ordinal));

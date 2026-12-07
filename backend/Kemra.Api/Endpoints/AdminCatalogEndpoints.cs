@@ -4,6 +4,7 @@ using System.Net;
 using System.Security.Cryptography;
 using System.Text;
 using System.Text.RegularExpressions;
+using Kemra.Api.Catalog;
 using Kemra.Api.Data;
 using Kemra.Api.Models;
 using Microsoft.Data.SqlClient;
@@ -27,6 +28,7 @@ public static class AdminCatalogEndpoints
     private const string CategoryByIdRelativeRoute = "/categories/{id}";
     private const string CollectionsRelativeRoute = "/collections";
     private const string CollectionByIdRelativeRoute = "/collections/{id}";
+    private const string CollectionProductsRelativeRoute = "/collections/{id}/products";
     private const string ProductsRelativeRoute = "/products";
     private const string ProductByIdRelativeRoute = "/products/{id}";
 
@@ -47,6 +49,7 @@ public static class AdminCatalogEndpoints
     public const int ProductSeoHandleMaxLength = 256;
     public const int ProductTagsMaxLength = 2000;
     public const int ProductImageMaxCount = 6;
+    public const string MaxProductImagesConfigKey = "Catalog:MaxProductImages";
     public const int ProductImageUrlMaxLength = 2048;
 
     /// <summary>
@@ -60,6 +63,9 @@ public static class AdminCatalogEndpoints
 
     private static readonly Regex SlugPattern = new(
         "^[a-z0-9]+(?:-[a-z0-9]+)*$",
+        RegexOptions.Compiled | RegexOptions.CultureInvariant);
+    private static readonly Regex ProductOptionKeyPattern = new(
+        "^[a-z][a-z0-9_-]{0,63}$",
         RegexOptions.Compiled | RegexOptions.CultureInvariant);
 
     private static readonly Regex HtmlTagPattern = new(
@@ -78,12 +84,212 @@ public static class AdminCatalogEndpoints
         // route remains /api/v1/admin/catalog/categories for both GET and POST.
         var catalog = endpoints.MapAdminGroup(
             AdminCatalogGroupRoute[AdminEndpointGroups.AdminPrefix.Length..]);
+        var orders = endpoints.MapAdminGroup("/orders");
+        var discounts = endpoints.MapAdminGroup("/discounts");
+
+        discounts.MapGet("", async (KemraDbContext db, CancellationToken cancellationToken) =>
+        {
+            var items = await db.Discounts.AsNoTracking().OrderBy(item => item.Code)
+                .Select(item => new AdminDiscountDto(item.Id, item.Code, item.DiscountType, item.Value, item.MinimumSubtotal, item.StartsAt, item.EndsAt, item.IsActive))
+                .ToListAsync(cancellationToken);
+            return Results.Ok(items);
+        })
+        .WithName("ListAdminDiscounts")
+        .WithTags("AdminDiscounts")
+        .Produces<IReadOnlyList<AdminDiscountDto>>(StatusCodes.Status200OK)
+        .ProducesProblem(StatusCodes.Status401Unauthorized)
+        .ProducesProblem(StatusCodes.Status403Forbidden);
+
+        discounts.MapPost("", async (AdminSaveDiscountRequest request, KemraDbContext db, CancellationToken cancellationToken) =>
+        {
+            if (!TryValidateDiscount(request, out var code, out var type, out var errors)) return Results.ValidationProblem(errors);
+            var discount = new Discount { Code = code, DiscountType = type, Value = request.Value, MinimumSubtotal = request.MinimumSubtotal, StartsAt = request.StartsAt, EndsAt = request.EndsAt, IsActive = request.IsActive };
+            db.Discounts.Add(discount);
+            try { await db.SaveChangesAsync(cancellationToken); }
+            catch (DbUpdateException exception) when (IsUniqueIndexViolation(exception)) { return Results.Conflict(new { detail = "A discount with this code already exists." }); }
+            return Results.Created($"/api/v1/admin/discounts/{discount.Id}", ToAdminDiscountDto(discount));
+        })
+        .WithName("CreateAdminDiscount")
+        .WithTags("AdminDiscounts")
+        .Produces<AdminDiscountDto>(StatusCodes.Status201Created)
+        .ProducesValidationProblem()
+        .ProducesProblem(StatusCodes.Status401Unauthorized)
+        .ProducesProblem(StatusCodes.Status403Forbidden)
+        .ProducesProblem(StatusCodes.Status409Conflict);
+
+        discounts.MapPut("/{id:int}", async (int id, AdminSaveDiscountRequest request, KemraDbContext db, CancellationToken cancellationToken) =>
+        {
+            if (!TryValidateDiscount(request, out var code, out var type, out var errors)) return Results.ValidationProblem(errors);
+            var discount = await db.Discounts.FirstOrDefaultAsync(item => item.Id == id, cancellationToken);
+            if (discount is null) return Results.NotFound();
+            discount.Code = code;
+            discount.DiscountType = type;
+            discount.Value = request.Value;
+            discount.MinimumSubtotal = request.MinimumSubtotal;
+            discount.StartsAt = request.StartsAt;
+            discount.EndsAt = request.EndsAt;
+            discount.IsActive = request.IsActive;
+            try { await db.SaveChangesAsync(cancellationToken); }
+            catch (DbUpdateException exception) when (IsUniqueIndexViolation(exception)) { return Results.Conflict(new { detail = "A discount with this code already exists." }); }
+            return Results.Ok(ToAdminDiscountDto(discount));
+        })
+        .WithName("UpdateAdminDiscount")
+        .WithTags("AdminDiscounts")
+        .Produces<AdminDiscountDto>(StatusCodes.Status200OK)
+        .ProducesValidationProblem()
+        .ProducesProblem(StatusCodes.Status401Unauthorized)
+        .ProducesProblem(StatusCodes.Status403Forbidden)
+        .ProducesProblem(StatusCodes.Status404NotFound)
+        .ProducesProblem(StatusCodes.Status409Conflict);
+
+        orders.MapGet("", async (KemraDbContext db, CancellationToken cancellationToken) =>
+        {
+            var items = await db.Orders.AsNoTracking()
+                .Include(order => order.CustomerSnapshot)
+                .Include(order => order.Items)
+                .OrderByDescending(order => order.CreatedAt)
+                .Take(200)
+                .ToListAsync(cancellationToken);
+            return Results.Ok(items.Select(ToAdminOrderDto).ToList());
+        })
+        .WithName("ListAdminOrders")
+        .WithTags("AdminOrders")
+        .WithSummary("Lists recent server-persisted orders for the owner dashboard.")
+        .Produces<IReadOnlyList<AdminOrderDto>>(StatusCodes.Status200OK)
+        .ProducesProblem(StatusCodes.Status401Unauthorized)
+        .ProducesProblem(StatusCodes.Status403Forbidden);
+
+        orders.MapPatch("/{id:int}", async (
+            int id,
+            AdminUpdateOrderStatusRequest request,
+            HttpRequest httpRequest,
+            HttpResponse httpResponse,
+            KemraDbContext db,
+            CancellationToken cancellationToken) =>
+        {
+            var ifMatch = ValidateIfMatchSyntax(httpRequest);
+            if (ifMatch != IfMatchResult.Match)
+                return Results.Problem(statusCode: ifMatch == IfMatchResult.Missing ? 428 : 400, title: "A current order ETag is required.");
+            if ((request.Reason?.Length ?? 0) > 128 || (request.Note?.Length ?? 0) > 2000)
+                return Results.ValidationProblem(new Dictionary<string, string[]> { ["note"] = ["Reason is limited to 128 characters and note to 2000 characters."] });
+
+            var order = await db.Orders.Include(item => item.CustomerSnapshot).Include(item => item.Items)
+                .FirstOrDefaultAsync(item => item.Id == id, cancellationToken);
+            if (order is null) return Results.NotFound();
+            if (CheckIfMatch(httpRequest, order.RowVersion) != IfMatchResult.Match)
+                return Results.Problem(statusCode: 412, title: "The order changed. Reload and retry.");
+
+            var orderStatus = request.OrderStatus?.Trim();
+            var paymentStatus = request.PaymentStatus?.Trim();
+            var fulfillmentStatus = request.FulfillmentStatus?.Trim();
+            if ((orderStatus is not null && orderStatus is not ("New" or "Confirmed" or "Cancelled"))
+                || (paymentStatus is not null && paymentStatus is not ("Pending" or "Paid"))
+                || (fulfillmentStatus is not null && fulfillmentStatus is not ("Unfulfilled" or "Preparing" or "Shipped" or "Delivered")))
+                return Results.ValidationProblem(new Dictionary<string, string[]> { ["status"] = ["The requested status is not supported."] });
+
+            await using var transaction = await db.Database.BeginTransactionAsync(cancellationToken);
+            var now = DateTimeOffset.UtcNow;
+            var previousOrderStatus = order.OrderStatus;
+            var previousPaymentStatus = order.PaymentStatus;
+            var previousFulfillmentStatus = order.FulfillmentStatus;
+            var nextOrderStatus = orderStatus ?? order.OrderStatus;
+            var nextPaymentStatus = paymentStatus ?? order.PaymentStatus;
+            var nextFulfillmentStatus = fulfillmentStatus ?? order.FulfillmentStatus;
+
+            var validOrderTransition = nextOrderStatus == previousOrderStatus
+                || (previousOrderStatus == "New" && nextOrderStatus is "Confirmed" or "Cancelled")
+                || (previousOrderStatus == "Confirmed" && nextOrderStatus == "Cancelled");
+            var validFulfillmentTransition = nextFulfillmentStatus == previousFulfillmentStatus
+                || (previousFulfillmentStatus == "Unfulfilled" && nextFulfillmentStatus == "Preparing")
+                || (previousFulfillmentStatus == "Preparing" && nextFulfillmentStatus == "Shipped")
+                || (previousFulfillmentStatus == "Shipped" && nextFulfillmentStatus == "Delivered");
+            if (!validOrderTransition || !validFulfillmentTransition)
+                return Results.Conflict(new { detail = "This order status transition is not allowed." });
+            if (nextPaymentStatus == "Paid" && nextFulfillmentStatus != "Delivered")
+                return Results.Conflict(new { detail = "Cash-on-delivery orders can only be marked paid after delivery." });
+            if (nextOrderStatus == "Cancelled" && (nextPaymentStatus == "Paid" || nextFulfillmentStatus != "Unfulfilled"))
+                return Results.Conflict(new { detail = "A paid or prepared order cannot be cancelled here; resolve its fulfillment or refund first." });
+
+            if (previousFulfillmentStatus != "Shipped" && nextFulfillmentStatus == "Shipped")
+            {
+                nextOrderStatus = "Confirmed";
+                foreach (var line in order.Items)
+                {
+                    var stock = await db.Inventories.FirstOrDefaultAsync(item => item.ProductId == line.ProductId && item.VariantId == line.VariantId, cancellationToken);
+                    if (stock is null || stock.Reserved < line.Quantity || stock.OnHand < line.Quantity)
+                        return Results.Conflict(new { detail = "Reserved stock is incomplete. Reload the order and contact support before shipping." });
+                    var onHandBefore = stock.OnHand;
+                    var reservedBefore = stock.Reserved;
+                    stock.OnHand -= line.Quantity;
+                    stock.Reserved -= line.Quantity;
+                    stock.UpdatedAt = now;
+                    db.InventoryMovements.Add(new InventoryMovement
+                    {
+                        Inventory = stock, OnHandBefore = onHandBefore, OnHandAfter = stock.OnHand,
+                        ReservedBefore = reservedBefore, ReservedAfter = stock.Reserved,
+                        Reason = "OrderShipped", OrderId = order.Id, Note = request.Note, CreatedAt = now
+                    });
+                }
+            }
+            if (previousOrderStatus != "Cancelled" && nextOrderStatus == "Cancelled")
+            {
+                foreach (var line in order.Items)
+                {
+                    var stock = await db.Inventories.FirstOrDefaultAsync(item => item.ProductId == line.ProductId && item.VariantId == line.VariantId, cancellationToken);
+                    if (stock is null || stock.Reserved < line.Quantity)
+                        return Results.Conflict(new { detail = "Reserved stock is incomplete. Reload the order before cancelling." });
+                    var reservedBefore = stock.Reserved;
+                    stock.Reserved -= line.Quantity;
+                    stock.UpdatedAt = now;
+                    db.InventoryMovements.Add(new InventoryMovement
+                    {
+                        Inventory = stock, OnHandBefore = stock.OnHand, OnHandAfter = stock.OnHand,
+                        ReservedBefore = reservedBefore, ReservedAfter = stock.Reserved,
+                        Reason = "OrderCancelled", OrderId = order.Id, Note = request.Note, CreatedAt = now
+                    });
+                }
+            }
+
+            order.OrderStatus = nextOrderStatus;
+            order.PaymentStatus = nextPaymentStatus;
+            order.FulfillmentStatus = nextFulfillmentStatus;
+            order.UpdatedAt = now;
+            if (previousOrderStatus != order.OrderStatus)
+                db.OrderEvents.Add(new OrderEvent { OrderId = order.Id, EventType = "OrderStatusChanged", PreviousValue = previousOrderStatus, NewValue = order.OrderStatus, Reason = request.Reason, Note = request.Note, OccurredAt = now });
+            if (previousPaymentStatus != order.PaymentStatus)
+                db.OrderEvents.Add(new OrderEvent { OrderId = order.Id, EventType = "PaymentStatusChanged", PreviousValue = previousPaymentStatus, NewValue = order.PaymentStatus, Reason = request.Reason, Note = request.Note, OccurredAt = now });
+            if (previousFulfillmentStatus != order.FulfillmentStatus)
+                db.OrderEvents.Add(new OrderEvent { OrderId = order.Id, EventType = "FulfillmentStatusChanged", PreviousValue = previousFulfillmentStatus, NewValue = order.FulfillmentStatus, Reason = request.Reason, Note = request.Note, OccurredAt = now });
+
+            try
+            {
+                await db.SaveChangesAsync(cancellationToken);
+                await transaction.CommitAsync(cancellationToken);
+            }
+            catch (DbUpdateConcurrencyException)
+            {
+                return Results.Problem(statusCode: 412, title: "The order or stock changed. Reload and retry.");
+            }
+            SetProductTag(httpResponse, order.RowVersion);
+            return Results.Ok(ToAdminOrderDto(order));
+        })
+        .WithName("UpdateAdminOrderStatus")
+        .WithTags("AdminOrders")
+        .WithSummary("Updates payment and fulfillment with version checks, history and stock release/fulfillment.")
+        .Produces<AdminOrderDto>(StatusCodes.Status200OK)
+        .ProducesValidationProblem()
+        .ProducesProblem(StatusCodes.Status401Unauthorized)
+        .ProducesProblem(StatusCodes.Status403Forbidden)
+        .ProducesProblem(StatusCodes.Status404NotFound)
+        .ProducesProblem(StatusCodes.Status409Conflict)
+        .ProducesProblem(StatusCodes.Status412PreconditionFailed)
+        .ProducesProblem(StatusCodes.Status428PreconditionRequired);
 
         catalog.MapGet(CategoriesRelativeRoute, async (
             KemraDbContext db,
             CancellationToken cancellationToken) =>
         {
-            var items = await ProjectCategories(db.Categories.AsNoTracking())
+            var items = await ProjectCategories(db.Categories.AsNoTracking().Include(category => category.Image))
                 .ToListAsync(cancellationToken);
 
             return Results.Ok(items);
@@ -104,6 +310,7 @@ public static class AdminCatalogEndpoints
         {
             var category = await db.Categories
                 .AsNoTracking()
+                .Include(item => item.Image)
                 .FirstOrDefaultAsync(item => item.Id == id, cancellationToken);
 
             if (category is null)
@@ -131,13 +338,29 @@ public static class AdminCatalogEndpoints
                 return Results.ValidationProblem(errors);
             }
 
+            if (values!.ImageMediaAssetId is { } createImageId
+                && !await db.MediaAssets.AnyAsync(m => m.Id == createImageId, cancellationToken))
+            {
+                return CategoryReferenceInvalid("imageMediaAssetId", "Image media asset does not exist.");
+            }
+
+            if (values.ParentId is { } createParentId
+                && !await db.Categories.AnyAsync(c => c.Id == createParentId, cancellationToken))
+            {
+                return CategoryReferenceInvalid("parentId", "Parent category does not exist.");
+            }
+
             var category = new Category
             {
-                Slug = values!.Slug,
+                Slug = values.Slug,
                 Name = values.Name,
                 Position = values.Position,
                 IsVisible = values.IsVisible,
-                IsComingSoon = values.IsComingSoon
+                IsComingSoon = values.IsComingSoon,
+                ShowOnHome = values.ShowOnHome,
+                ParentId = values.ParentId,
+                ImageMediaAssetId = values.ImageMediaAssetId,
+                Description = values.Description
             };
 
             db.Categories.Add(category);
@@ -187,11 +410,37 @@ public static class AdminCatalogEndpoints
                 return CategoryNotFound();
             }
 
-            category.Slug = values!.Slug;
+            if (values!.ImageMediaAssetId is { } updateImageId
+                && !await db.MediaAssets.AnyAsync(m => m.Id == updateImageId, cancellationToken))
+            {
+                return CategoryReferenceInvalid("imageMediaAssetId", "Image media asset does not exist.");
+            }
+
+            if (values.ParentId is { } updateParentId && updateParentId == id)
+            {
+                return CategoryReferenceInvalid("parentId", "A category cannot be its own parent.");
+            }
+
+            if (values.ParentId is { } updateParentCheck
+                && !await db.Categories.AnyAsync(c => c.Id == updateParentCheck && c.Id != id, cancellationToken))
+            {
+                return CategoryReferenceInvalid("parentId", "Parent category does not exist.");
+            }
+
+            if (values.ParentId is { } cycleCheck && await WouldCreateCategoryCycleAsync(db, id, cycleCheck, cancellationToken))
+            {
+                return CategoryReferenceInvalid("parentId", "Invalid parent; a category cannot be its own ancestor.");
+            }
+
+            category.Slug = values.Slug;
             category.Name = values.Name;
             category.Position = values.Position;
             category.IsVisible = values.IsVisible;
             category.IsComingSoon = values.IsComingSoon;
+            category.ShowOnHome = values.ShowOnHome;
+            category.ParentId = values.ParentId;
+            category.ImageMediaAssetId = values.ImageMediaAssetId;
+            category.Description = values.Description;
 
             try
             {
@@ -221,11 +470,14 @@ public static class AdminCatalogEndpoints
         .ProducesProblem(StatusCodes.Status503ServiceUnavailable);
 
         // The data model archives/hides instead of deleting linked records. Deletion is only
-        // allowed when nothing references the category. Any reference becomes a generic 409.
+        // allowed when nothing references the category; any reference becomes a generic 409.
+        // When reassignProducts=true, products in this category are first moved to uncategorized
+        // (CategoryId = null) in the same transaction, preserving all product data and links.
         catalog.MapDelete(CategoryByIdRelativeRoute, async (
             int id,
             KemraDbContext db,
-            CancellationToken cancellationToken) =>
+            CancellationToken cancellationToken,
+            bool reassignProducts = false) =>
         {
             // Preserve Serializable + cancellation; dispose/rollback in finally. Any DB failure
             // during transaction creation, lookup, reference checks, SaveChanges or commit is
@@ -244,19 +496,59 @@ public static class AdminCatalogEndpoints
                     return CategoryNotFound();
                 }
 
-                var hasProducts = await db.Products.AnyAsync(product => product.CategoryId == id, cancellationToken);
-                var hasBanners = await db.Banners.AnyAsync(banner => banner.CategoryId == id, cancellationToken);
-                var hasChildren = await db.Categories.AnyAsync(child => child.ParentId == id, cancellationToken);
+                var allCategories = await db.Categories.AsNoTracking()
+                    .Select(item => new { item.Id, item.ParentId })
+                    .ToListAsync(cancellationToken);
+                var categoryTreeIds = new HashSet<int> { id };
+                var foundDescendant = true;
+                while (foundDescendant)
+                {
+                    foundDescendant = false;
+                    foreach (var item in allCategories)
+                    {
+                        if (item.ParentId is { } parentId
+                            && categoryTreeIds.Contains(parentId)
+                            && categoryTreeIds.Add(item.Id))
+                        {
+                            foundDescendant = true;
+                        }
+                    }
+                }
+
+                var hasProducts = await db.Products.AnyAsync(product => product.CategoryId.HasValue && categoryTreeIds.Contains(product.CategoryId.Value), cancellationToken);
+                var hasBanners = await db.Banners.AnyAsync(banner => banner.CategoryId.HasValue && categoryTreeIds.Contains(banner.CategoryId.Value), cancellationToken);
                 // There is no direct Category-Collection FK; a collection link always goes through
                 // a product, but the check is explicit so the rule survives model changes.
                 var hasCollections = await db.ProductCollections.AnyAsync(
-                    link => link.Product.CategoryId == id, cancellationToken);
+                    link => link.Product.CategoryId.HasValue && categoryTreeIds.Contains(link.Product.CategoryId.Value), cancellationToken);
 
-                if (hasProducts || hasBanners || hasChildren || hasCollections)
+                if (hasBanners)
                 {
-                    return CategoryInUse();
+                    return CategoryInUse("This section or one of its subcategories is linked to a hero banner. Remove that banner link first.");
                 }
 
+                // A category with products can only be removed after reassigning those products to
+                // uncategorized (no data loss, no broken FK, no lost collection links).
+                if ((hasProducts || hasCollections) && !reassignProducts)
+                {
+                    return CategoryInUse("This section or one of its subcategories still has products. Retry and confirm moving them to Uncategorized before deleting the section.");
+                }
+
+                if ((hasProducts || hasCollections) && reassignProducts)
+                {
+                    var productsInTree = await db.Products
+                        .Where(product => product.CategoryId.HasValue && categoryTreeIds.Contains(product.CategoryId.Value))
+                        .ToListAsync(cancellationToken);
+                    foreach (var product in productsInTree)
+                    {
+                        product.CategoryId = null;
+                    }
+                }
+
+                var childCategories = await db.Categories
+                    .Where(item => item.Id != id && categoryTreeIds.Contains(item.Id))
+                    .ToListAsync(cancellationToken);
+                db.Categories.RemoveRange(childCategories);
                 db.Categories.Remove(category);
 
                 await db.SaveChangesAsync(cancellationToken);
@@ -333,7 +625,7 @@ public static class AdminCatalogEndpoints
         })
         .WithName("DeleteAdminCatalogCategory")
         .WithTags("AdminCatalog")
-        .WithSummary("Deletes one unused admin category; linked categories stay archived instead.")
+        .WithSummary("Deletes an admin category and its subcategories; linked products are reassigned only after confirmation.")
         .Produces(StatusCodes.Status204NoContent)
         .ProducesProblem(StatusCodes.Status400BadRequest)
         .ProducesProblem(StatusCodes.Status401Unauthorized)
@@ -348,7 +640,7 @@ public static class AdminCatalogEndpoints
             KemraDbContext db,
             CancellationToken cancellationToken) =>
         {
-            var items = await ProjectCollections(db.Collections.AsNoTracking())
+            var items = await ProjectCollections(db.Collections.AsNoTracking().Include(collection => collection.Image))
                 .ToListAsync(cancellationToken);
 
             return Results.Ok(items);
@@ -370,13 +662,21 @@ public static class AdminCatalogEndpoints
                 return Results.ValidationProblem(errors);
             }
 
+            if (values!.ImageMediaAssetId is { } createCollectionImageId
+                && !await db.MediaAssets.AnyAsync(m => m.Id == createCollectionImageId, cancellationToken))
+            {
+                return CollectionReferenceInvalid("imageMediaAssetId", "Image media asset does not exist.");
+            }
+
             var collection = new Collection
             {
-                Slug = values!.Slug,
+                Slug = values.Slug,
                 Name = values.Name,
+                Description = values.Description,
                 Position = values.Position,
                 NavigationEnabled = values.NavigationEnabled,
-                HomeEnabled = values.HomeEnabled
+                HomeEnabled = values.HomeEnabled,
+                ImageMediaAssetId = values.ImageMediaAssetId
             };
 
             db.Collections.Add(collection);
@@ -426,11 +726,19 @@ public static class AdminCatalogEndpoints
                 return CollectionNotFound();
             }
 
-            collection.Slug = values!.Slug;
+            if (values!.ImageMediaAssetId is { } updateCollectionImageId
+                && !await db.MediaAssets.AnyAsync(m => m.Id == updateCollectionImageId, cancellationToken))
+            {
+                return CollectionReferenceInvalid("imageMediaAssetId", "Image media asset does not exist.");
+            }
+
+            collection.Slug = values.Slug;
             collection.Name = values.Name;
+            collection.Description = values.Description;
             collection.Position = values.Position;
             collection.NavigationEnabled = values.NavigationEnabled;
             collection.HomeEnabled = values.HomeEnabled;
+            collection.ImageMediaAssetId = values.ImageMediaAssetId;
 
             try
             {
@@ -577,60 +885,402 @@ public static class AdminCatalogEndpoints
         .ProducesProblem(StatusCodes.Status409Conflict)
         .ProducesProblem(StatusCodes.Status503ServiceUnavailable);
 
-        // Products: the admin list includes every publication status. Only whitelisted flat
-        // columns are accepted; import identity and EF navigations never enter the payload.
-        catalog.MapGet(ProductsRelativeRoute, async (
+        // Product links for a marketing collection. Read + replace-set; independent of categories.
+        catalog.MapGet(CollectionProductsRelativeRoute, async (
+            int id,
             KemraDbContext db,
             CancellationToken cancellationToken) =>
         {
-            var projected = await ProjectAdminProducts(db.Products.AsNoTracking())
+            if (!await db.Collections.AnyAsync(collection => collection.Id == id, cancellationToken))
+            {
+                return CollectionNotFound();
+            }
+
+            var linked = await db.ProductCollections
+                .AsNoTracking()
+                .Where(link => link.CollectionId == id)
+                .OrderBy(link => link.Product.Title)
+                .ThenBy(link => link.ProductId)
+                .Select(link => new AdminCollectionProductDto(
+                    link.ProductId,
+                    link.Product.Title,
+                    link.Product.PublicationStatus))
+                .ToListAsync(cancellationToken);
+
+            return Results.Ok(linked);
+        })
+        .WithName("GetAdminCatalogCollectionProducts")
+        .WithTags("AdminCatalog")
+        .WithSummary("Lists products linked to a marketing collection.")
+        .Produces<IReadOnlyList<AdminCollectionProductDto>>(StatusCodes.Status200OK)
+        .ProducesProblem(StatusCodes.Status401Unauthorized)
+        .ProducesProblem(StatusCodes.Status403Forbidden)
+        .ProducesProblem(StatusCodes.Status404NotFound);
+
+        catalog.MapPut(CollectionProductsRelativeRoute, async (
+            int id,
+            AdminSetCollectionProductsRequest request,
+            KemraDbContext db,
+            CancellationToken cancellationToken) =>
+        {
+            if (!await db.Collections.AnyAsync(collection => collection.Id == id, cancellationToken))
+            {
+                return CollectionNotFound();
+            }
+
+            var requested = (request?.ProductIds ?? [])
+                .Where(productId => productId > 0)
+                .Distinct()
+                .ToList();
+
+            // Validate every referenced product exists before mutating links.
+            var existingProductIds = await db.Products
+                .Where(product => requested.Contains(product.Id))
+                .Select(product => product.Id)
+                .ToListAsync(cancellationToken);
+            if (existingProductIds.Count != requested.Count)
+            {
+                var missing = requested.Except(existingProductIds).OrderBy(productId => productId).ToList();
+                return Results.ValidationProblem(new Dictionary<string, string[]>(StringComparer.OrdinalIgnoreCase)
+                {
+                    ["productIds"] = [$"Products do not exist: {string.Join(", ", missing)}."]
+                });
+            }
+
+            await using var transaction = await db.Database.BeginTransactionAsync(IsolationLevel.Serializable, cancellationToken);
+            var current = await db.ProductCollections.Where(link => link.CollectionId == id).ToListAsync(cancellationToken);
+            var keep = requested.ToHashSet();
+            db.ProductCollections.RemoveRange(current.Where(link => !keep.Contains(link.ProductId)));
+            var present = current.Select(link => link.ProductId).ToHashSet();
+            foreach (var productId in requested.Where(productId => !present.Contains(productId)))
+            {
+                db.ProductCollections.Add(new ProductCollection { CollectionId = id, ProductId = productId });
+            }
+
+            try
+            {
+                await db.SaveChangesAsync(cancellationToken);
+                await transaction.CommitAsync(cancellationToken);
+            }
+            catch (DbUpdateException)
+            {
+                await transaction.RollbackAsync(cancellationToken);
+                return CollectionSaveUnavailable();
+            }
+
+            var linked = await db.ProductCollections
+                .AsNoTracking()
+                .Where(link => link.CollectionId == id)
+                .OrderBy(link => link.Product.Title)
+                .ThenBy(link => link.ProductId)
+                .Select(link => new AdminCollectionProductDto(link.ProductId, link.Product.Title, link.Product.PublicationStatus))
+                .ToListAsync(cancellationToken);
+            return Results.Ok(linked);
+        })
+        .WithName("SetAdminCatalogCollectionProducts")
+        .WithTags("AdminCatalog")
+        .WithSummary("Replaces the set of products linked to a marketing collection (link/unlink).")
+        .Produces<IReadOnlyList<AdminCollectionProductDto>>(StatusCodes.Status200OK)
+        .ProducesValidationProblem()
+        .ProducesProblem(StatusCodes.Status401Unauthorized)
+        .ProducesProblem(StatusCodes.Status403Forbidden)
+        .ProducesProblem(StatusCodes.Status404NotFound)
+        .ProducesProblem(StatusCodes.Status503ServiceUnavailable);
+
+        // The admin list is server-paged and ordered newest-first. Only the requested page
+        // receives inventory and variant details; product details remain on the single-item route.
+        catalog.MapGet(ProductsRelativeRoute, async (
+            KemraDbContext db,
+            CancellationToken cancellationToken,
+            int page = 1,
+            int pageSize = AdminProductQueries.DefaultPageSize,
+            string? search = null,
+            string? status = null) =>
+        {
+            if (!string.IsNullOrWhiteSpace(status)
+                && !AllowedPublicationStatuses.Contains(status.Trim(), StringComparer.OrdinalIgnoreCase))
+            {
+                return Results.ValidationProblem(new Dictionary<string, string[]>
+                {
+                    ["status"] = ["Status must be draft, published, or archived."]
+                });
+            }
+
+            var (currentPage, size) = AdminProductQueries.NormalizePaging(page, pageSize);
+            var allProducts = db.Products.AsNoTracking();
+            var query = AdminProductQueries.BuildListQuery(allProducts, search, status);
+            var total = await query.CountAsync(cancellationToken);
+
+            var statusCounts = await allProducts
+                .GroupBy(product => product.PublicationStatus)
+                .Select(group => new { Status = group.Key, Count = group.Count() })
+                .ToListAsync(cancellationToken);
+            var countsByStatus = statusCounts.ToDictionary(
+                item => item.Status,
+                item => item.Count,
+                StringComparer.OrdinalIgnoreCase);
+            var counts = new AdminProductStatusCountsDto(
+                countsByStatus.GetValueOrDefault("published"),
+                countsByStatus.GetValueOrDefault("draft"),
+                countsByStatus.GetValueOrDefault("archived"));
+
+            var projected = await ProjectAdminProducts(query)
+                .Skip((currentPage - 1) * size)
+                .Take(size)
                 .ToListAsync(cancellationToken);
 
             // Inventory is a separate row (VariantId = null) and has no Product navigation in
-            // the model. Read only product-level rows in one query and attach them to the DTOs.
+            // the model. Read only product-level rows for this page.
+            var productIds = projected.Select(item => item.Id).ToArray();
+            if (productIds.Length == 0)
+            {
+                return Results.Ok(new AdminProductListPageDto(
+                    [], currentPage, size, total, (int)Math.Ceiling(total / (double)size), counts));
+            }
+
             var stockByProduct = await db.Inventories
                 .AsNoTracking()
-                .Where(stock => stock.VariantId == null)
+                .Where(stock => stock.VariantId == null && productIds.Contains(stock.ProductId))
                 .ToDictionaryAsync(
                     stock => stock.ProductId,
-                    stock => new { stock.OnHand, stock.Reserved },
+                    stock => new { stock.OnHand, stock.Reserved, stock.RowVersion },
                     cancellationToken);
 
-            var items = projected
-                .Select(item => stockByProduct.TryGetValue(item.Id, out var stock)
-                    ? item with
+            var variants = await db.Variants
+                .AsNoTracking()
+                .Where(variant => productIds.Contains(variant.ProductId))
+                .Include(variant => variant.OptionValues)
+                    .ThenInclude(option => option.OptionValue)
+                        .ThenInclude(value => value.Group)
+                .ToListAsync(cancellationToken);
+            var variantStock = await db.Inventories.AsNoTracking()
+                .Where(stock => stock.VariantId != null && productIds.Contains(stock.ProductId))
+                .ToDictionaryAsync(stock => stock.VariantId!.Value, cancellationToken);
+            var variantsByProduct = variants.GroupBy(variant => variant.ProductId)
+                .ToDictionary(group => group.Key, group => (IReadOnlyList<AdminProductVariantInventoryDto>)group
+                    .OrderBy(variant => variant.Id)
+                    .Select(variant =>
                     {
-                        InventoryQuantity = stock.OnHand,
-                        ReservedQuantity = stock.Reserved
-                    }
-                    : item)
+                        variantStock.TryGetValue(variant.Id, out var stock);
+                        return new AdminProductVariantInventoryDto(
+                            variant.Id,
+                            variant.Sku,
+                            variant.Price,
+                            variant.OptionValues.ToDictionary(
+                                option => option.OptionValue.Group.Key,
+                                option => option.OptionValue.Label,
+                                StringComparer.OrdinalIgnoreCase),
+                            stock?.OnHand,
+                            stock?.Reserved,
+                            stock?.RowVersion is { Length: > 0 } rowVersion ? Convert.ToBase64String(rowVersion) : null,
+                            variant.CompareAtPrice,
+                            variant.CostPerItem,
+                            variant.IsActive);
+                    })
+                    .ToList());
+
+            var items = projected
+                .Select(item =>
+                {
+                    stockByProduct.TryGetValue(item.Id, out var productStock);
+                    return item with
+                    {
+                        InventoryQuantity = productStock?.OnHand ?? item.InventoryQuantity,
+                        ReservedQuantity = productStock?.Reserved ?? item.ReservedQuantity,
+                        Variants = variantsByProduct.GetValueOrDefault(item.Id, []),
+                        InventoryETag = productStock?.RowVersion is { Length: > 0 } rowVersion
+                            ? Convert.ToBase64String(rowVersion)
+                            : null
+                    };
+                })
                 .ToList();
 
-            return Results.Ok(items);
+            return Results.Ok(new AdminProductListPageDto(
+                items,
+                currentPage,
+                size,
+                total,
+                (int)Math.Ceiling(total / (double)size),
+                counts));
         })
         .WithName("GetAdminCatalogProducts")
         .WithTags("AdminCatalog")
-        .WithSummary("Lists all admin products, including drafts and archived ones, by Id.")
-        .Produces<IReadOnlyList<AdminProductListItemDto>>(StatusCodes.Status200OK)
+        .WithSummary("Lists admin products in bounded, filterable pages, including drafts and archived ones.")
+        .Produces<AdminProductListPageDto>(StatusCodes.Status200OK)
+        .ProducesValidationProblem()
         .ProducesProblem(StatusCodes.Status401Unauthorized)
         .ProducesProblem(StatusCodes.Status403Forbidden);
+
+        catalog.MapGet("/inventory/movements", async (KemraDbContext db, CancellationToken cancellationToken) =>
+        {
+            var movements = await db.InventoryMovements.AsNoTracking()
+                .OrderByDescending(movement => movement.CreatedAt)
+                .ThenByDescending(movement => movement.Id)
+                .Take(100)
+                .Select(movement => new AdminInventoryMovementDto(
+                    movement.Id,
+                    movement.Inventory.ProductId,
+                    movement.Inventory.VariantId,
+                    movement.Inventory.Product.Title,
+                    movement.Inventory.Variant == null ? null : movement.Inventory.Variant.Sku,
+                    movement.OnHandBefore,
+                    movement.OnHandAfter,
+                    movement.ReservedBefore,
+                    movement.ReservedAfter,
+                    movement.Reason,
+                    movement.Note,
+                    movement.BatchId,
+                    movement.CreatedAt))
+                .ToListAsync(cancellationToken);
+            return Results.Ok(movements);
+        })
+        .WithName("GetAdminInventoryMovements")
+        .WithTags("AdminCatalog")
+        .WithSummary("Lists the latest server-persisted inventory movements.")
+        .Produces<IReadOnlyList<AdminInventoryMovementDto>>(StatusCodes.Status200OK)
+        .ProducesProblem(StatusCodes.Status401Unauthorized)
+        .ProducesProblem(StatusCodes.Status403Forbidden);
+
+        catalog.MapPut("/inventory/adjustments", async (
+            AdminInventoryAdjustmentRequest request,
+            KemraDbContext db,
+            CancellationToken cancellationToken) =>
+        {
+            var changes = request.Changes;
+            if (changes is null || changes.Count == 0 || changes.Count > 100)
+                return Results.ValidationProblem(new Dictionary<string, string[]> { ["changes"] = ["Provide between 1 and 100 inventory changes."] });
+            if (changes.Any(change => change.ProductId <= 0 || change.VariantId is <= 0 || change.OnHand < 0))
+                return Results.ValidationProblem(new Dictionary<string, string[]> { ["changes"] = ["Product and variant ids must be positive and stock cannot be negative."] });
+            if (changes.Select(change => (change.ProductId, change.VariantId)).Distinct().Count() != changes.Count)
+                return Results.ValidationProblem(new Dictionary<string, string[]> { ["changes"] = ["A product inventory row can only appear once in a batch."] });
+            if (changes.Any(change => (change.Reason?.Trim().Length ?? 0) is 0 or > 32 || (change.Note?.Length ?? 0) > 2000))
+                return Results.ValidationProblem(new Dictionary<string, string[]> { ["changes"] = ["Each change needs a reason of up to 32 characters and a note of up to 2000 characters."] });
+
+            await using var transaction = await db.Database.BeginTransactionAsync(cancellationToken);
+            var results = new List<AdminInventoryAdjustmentResult>(changes.Count);
+            var batchId = Guid.NewGuid();
+            foreach (var change in changes)
+            {
+                var product = await db.Products.AsNoTracking()
+                    .Where(item => item.Id == change.ProductId)
+                    .Select(item => new { item.Id, HasVariants = item.Variants.Any() })
+                    .FirstOrDefaultAsync(cancellationToken);
+                if (product is null) return Results.NotFound(new { detail = $"Product {change.ProductId} was not found." });
+                if (change.VariantId is null && product.HasVariants)
+                    return Results.Conflict(new { detail = "Variant products must be adjusted one option at a time." });
+                if (change.VariantId is { } variantId && !await db.Variants.AnyAsync(item => item.Id == variantId && item.ProductId == change.ProductId, cancellationToken))
+                    return Results.NotFound(new { detail = $"Variant {variantId} does not belong to product {change.ProductId}." });
+
+                var inventory = await db.Inventories.FirstOrDefaultAsync(
+                    item => item.ProductId == change.ProductId && item.VariantId == change.VariantId,
+                    cancellationToken);
+                if (inventory is not null && !string.IsNullOrWhiteSpace(change.InventoryETag)
+                    && !string.Equals(Convert.ToBase64String(inventory.RowVersion ?? []), change.InventoryETag, StringComparison.Ordinal))
+                    return Results.Conflict(new { detail = "Inventory changed in another session. Reload and retry." });
+
+                var previousOnHand = inventory?.OnHand ?? 0;
+                var previousReserved = inventory?.Reserved ?? 0;
+                if (change.OnHand < previousReserved)
+                    return Results.Conflict(new { detail = "On-hand stock cannot be lower than reserved stock." });
+                if (inventory is null)
+                {
+                    inventory = new Inventory { ProductId = change.ProductId, VariantId = change.VariantId, OnHand = change.OnHand, Reserved = 0, UpdatedAt = DateTimeOffset.UtcNow };
+                    db.Inventories.Add(inventory);
+                    await db.SaveChangesAsync(cancellationToken);
+                }
+                else
+                {
+                    inventory.OnHand = change.OnHand;
+                    inventory.UpdatedAt = DateTimeOffset.UtcNow;
+                }
+
+                db.InventoryMovements.Add(new InventoryMovement
+                {
+                    InventoryId = inventory.Id,
+                    OnHandBefore = previousOnHand,
+                    OnHandAfter = change.OnHand,
+                    ReservedBefore = previousReserved,
+                    ReservedAfter = previousReserved,
+                    Reason = change.Reason!.Trim(),
+                    Note = string.IsNullOrWhiteSpace(change.Note) ? null : change.Note.Trim(),
+                    BatchId = batchId,
+                    CreatedAt = DateTimeOffset.UtcNow
+                });
+                results.Add(new AdminInventoryAdjustmentResult(change.ProductId, change.VariantId, change.OnHand, previousReserved, ""));
+            }
+
+            try
+            {
+                await db.SaveChangesAsync(cancellationToken);
+                for (var index = 0; index < results.Count; index++)
+                {
+                    var result = results[index];
+                    var inventory = await db.Inventories.AsNoTracking().SingleAsync(
+                        item => item.ProductId == result.ProductId && item.VariantId == result.VariantId,
+                        cancellationToken);
+                    results[index] = result with { InventoryETag = Convert.ToBase64String(inventory.RowVersion ?? []) };
+                }
+                await transaction.CommitAsync(cancellationToken);
+            }
+            catch (DbUpdateConcurrencyException)
+            {
+                return Results.Conflict(new { detail = "Inventory changed in another session. Reload and retry." });
+            }
+
+            return Results.Ok(results);
+        })
+        .WithName("AdjustAdminInventoryBatch")
+        .WithTags("AdminCatalog")
+        .WithSummary("Adjusts product or variant stock in one transaction and records each movement.")
+        .Produces<IReadOnlyList<AdminInventoryAdjustmentResult>>(StatusCodes.Status200OK)
+        .ProducesValidationProblem()
+        .ProducesProblem(StatusCodes.Status401Unauthorized)
+        .ProducesProblem(StatusCodes.Status403Forbidden)
+        .ProducesProblem(StatusCodes.Status404NotFound)
+        .ProducesProblem(StatusCodes.Status409Conflict);
 
         catalog.MapPost(ProductsRelativeRoute, async (
             AdminCreateProductRequest request,
             KemraDbContext db,
+            IConfiguration configuration,
             CancellationToken cancellationToken) =>
         {
-            if (!TryValidateProductCreate(request, out var values, out var errors))
+            if (!TryValidateProductCreate(request, out var values, out var errors, MaxProductImages(configuration)))
             {
                 return Results.ValidationProblem(errors);
             }
 
             var productValues = values!;
-
-            var category = await db.Categories.FindAsync(new object[] { productValues.CategoryId }, cancellationToken);
-            if (category is null)
+            var optionErrors = NewErrors();
+            if (!TryNormalizeProductOptions(request.OptionGroups, request.Variants, optionErrors, out var optionValues))
             {
-                return ProductReferenceInvalid("categoryId", "Category does not exist.");
+                return Results.ValidationProblem(optionErrors);
+            }
+            var variantConfiguration = optionValues;
+            var hasVariants = variantConfiguration is not null;
+            if (hasVariants && string.Equals(productValues.PublicationStatus, "published", StringComparison.Ordinal)
+                && (!variantConfiguration!.Variants.Any(variant => variant.IsActive)
+                    || variantConfiguration.Variants.Any(variant => variant.IsActive && variant.Price <= 0)))
+            {
+                return Results.ValidationProblem(new Dictionary<string, string[]> { ["variants"] = ["A published product needs at least one available combination, and every available combination needs a price greater than zero."] });
+            }
+            var variantStockTotal = hasVariants
+                ? variantConfiguration!.Variants.Where(variant => variant.IsActive).Sum(variant => (long)variant.InventoryQuantity)
+                : (long?)null;
+            if (variantStockTotal > int.MaxValue)
+            {
+                return Results.ValidationProblem(new Dictionary<string, string[]> { ["variants"] = ["Combined variant inventory exceeds the supported quantity."] });
+            }
+
+            // Category is optional; only validate reference integrity when a category is supplied.
+            Category? category = null;
+            if (productValues.CategoryId is { } createCategoryId)
+            {
+                category = await db.Categories.FindAsync(new object[] { createCategoryId }, cancellationToken);
+                if (category is null)
+                {
+                    return ProductReferenceInvalid("categoryId", "Category does not exist.");
+                }
             }
 
             var audience = await db.Audiences.FindAsync(new object[] { productValues.AudienceId }, cancellationToken);
@@ -639,20 +1289,35 @@ public static class AdminCatalogEndpoints
                 return ProductReferenceInvalid("audienceId", "Audience does not exist.");
             }
 
+            var effectiveImages = EffectiveProductImages(productValues) ?? [];
+            var saleValidationValues = hasVariants
+                ? productValues with
+                {
+                    Price = variantConfiguration!.Variants.Where(variant => variant.IsActive)
+                        .Select(variant => variant.Price)
+                        .DefaultIfEmpty(variantConfiguration.Variants.Min(variant => variant.Price))
+                        .Min()
+                }
+                : productValues;
             if (!TryValidateProductSaleReadiness(
-                    productValues,
-                    productValues.Images ?? [],
-                    productValues.InventoryQuantity,
+                    saleValidationValues,
+                    EffectiveImageUrls(effectiveImages),
+                    hasVariants ? (int)variantStockTotal!.Value : productValues.InventoryQuantity,
                     0,
                     out var saleErrors))
             {
                 return Results.ValidationProblem(saleErrors);
             }
 
-            var mediaAssets = await ResolveProductMediaAssetsAsync(
-                db,
-                productValues.Images,
-                cancellationToken);
+            List<ResolvedProductImage> resolvedImages;
+            try
+            {
+                resolvedImages = await ResolveProductImagesAsync(db, effectiveImages, cancellationToken);
+            }
+            catch (ProductImageReferenceException exception)
+            {
+                return ProductReferenceInvalid(exception.Field, exception.Message);
+            }
 
             var product = new Product
             {
@@ -661,7 +1326,9 @@ public static class AdminCatalogEndpoints
                 Category = category,
                 AudienceId = productValues.AudienceId,
                 Audience = audience,
-                Price = productValues.Price,
+                Price = hasVariants
+                    ? variantConfiguration!.Variants.Where(variant => variant.IsActive).Select(variant => variant.Price).DefaultIfEmpty(variantConfiguration.Variants.Min(variant => variant.Price)).Min()
+                    : productValues.Price,
                 CompareAtPrice = productValues.CompareAtPrice,
                 CostPerItem = productValues.CostPerItem,
                 Brand = productValues.Brand,
@@ -671,11 +1338,11 @@ public static class AdminCatalogEndpoints
                 SeoHandle = productValues.SeoHandle,
                 PublicationStatus = productValues.PublicationStatus,
                 Tags = productValues.Tags,
-                Images = BuildProductImages(mediaAssets)
+                Images = BuildProductImages(resolvedImages)
             };
 
             Inventory? inventory = null;
-            if (productValues.InventoryQuantity is { } quantity)
+            if (!hasVariants && productValues.InventoryQuantity is { } quantity)
             {
                 inventory = new Inventory
                 {
@@ -689,14 +1356,99 @@ public static class AdminCatalogEndpoints
             }
 
             db.Products.Add(product);
-
+            await using var transaction = await db.Database.BeginTransactionAsync(cancellationToken);
             try
             {
                 await db.SaveChangesAsync(cancellationToken);
+
+                if (variantConfiguration is not null)
+                {
+                    var groups = variantConfiguration.Groups.Select(group => new ProductOptionGroup
+                    {
+                        ProductId = product.Id,
+                        Key = group.Key!,
+                        Label = group.Label!,
+                        Position = group.Position
+                    }).ToList();
+                    db.ProductOptionGroups.AddRange(groups);
+                    await db.SaveChangesAsync(cancellationToken);
+
+                    var optionValuesByKey = new Dictionary<string, ProductOptionValue>(StringComparer.OrdinalIgnoreCase);
+                    foreach (var (group, inputGroup) in groups.Zip(variantConfiguration.Groups))
+                    {
+                        foreach (var inputValue in inputGroup.Values!)
+                        {
+                            var optionValue = new ProductOptionValue
+                            {
+                                ProductId = product.Id,
+                                GroupId = group.Id,
+                                Value = inputValue.Value!,
+                                Label = inputValue.Label!,
+                                Swatch = inputValue.Swatch,
+                                Position = inputValue.Position
+                            };
+                            group.Values.Add(optionValue);
+                            optionValuesByKey[$"{group.Key}:{optionValue.Value}"] = optionValue;
+                        }
+                    }
+                    await db.SaveChangesAsync(cancellationToken);
+
+                    var createdVariants = new List<(Variant Variant, AdminProductVariantInput Input)>();
+                    foreach (var variantInput in variantConfiguration.Variants)
+                    {
+                        var selections = new List<VariantOptionValue>();
+                        var fingerprintSelections = new List<VariantOptionSelection>();
+                        foreach (var group in groups)
+                        {
+                            var selectedValue = variantInput.Options![group.Key!];
+                            var optionValue = optionValuesByKey[$"{group.Key}:{selectedValue}"];
+                            selections.Add(new VariantOptionValue
+                            {
+                                ProductId = product.Id,
+                                GroupId = group.Id,
+                                OptionValueId = optionValue.Id
+                            });
+                            fingerprintSelections.Add(new VariantOptionSelection(group.Id, optionValue.Id));
+                        }
+
+                        var fingerprint = VariantOptionsFingerprintCalculator.Compute(fingerprintSelections);
+                        var variant = new Variant
+                        {
+                            ProductId = product.Id,
+                            Sku = variantInput.Sku,
+                            Barcode = variantInput.Barcode,
+                            Price = variantInput.Price,
+                            CompareAtPrice = variantInput.CompareAtPrice,
+                            CostPerItem = variantInput.CostPerItem,
+                            IsActive = variantInput.IsActive,
+                            OptionsKey = fingerprint.OptionsKey,
+                            OptionsHash = fingerprint.OptionsHash,
+                            OptionValues = selections
+                        };
+                        product.Variants.Add(variant);
+                        createdVariants.Add((variant, variantInput));
+                    }
+                    await db.SaveChangesAsync(cancellationToken);
+
+                    foreach (var (variant, variantInput) in createdVariants)
+                    {
+                        db.Inventories.Add(new Inventory
+                        {
+                            ProductId = product.Id,
+                            VariantId = variant.Id,
+                            OnHand = variantInput.InventoryQuantity,
+                            Reserved = 0,
+                            UpdatedAt = DateTimeOffset.UtcNow
+                        });
+                    }
+                }
+
+                await db.SaveChangesAsync(cancellationToken);
+                await transaction.CommitAsync(cancellationToken);
             }
             catch (DbUpdateException exception) when (IsUniqueIndexViolation(exception))
             {
-                return ProductSeoHandleConflict();
+                return Results.Conflict(new { detail = "The product URL, SKU, barcode, or option combination conflicts with existing catalog data." });
             }
             catch (DbUpdateException)
             {
@@ -707,7 +1459,7 @@ public static class AdminCatalogEndpoints
         })
         .WithName("CreateAdminCatalogProduct")
         .WithTags("AdminCatalog")
-        .WithSummary("Creates one admin product from a whitelisted payload with a canonical publication status.")
+        .WithSummary("Creates a simple product or a product with real option combinations and per-variant stock.")
         .Produces<AdminProductListItemDto>(StatusCodes.Status201Created)
         .ProducesValidationProblem()
         .ProducesProblem(StatusCodes.Status400BadRequest)
@@ -730,7 +1482,12 @@ public static class AdminCatalogEndpoints
                 .Include(item => item.Audience)
                 .Include(item => item.Images)
                     .ThenInclude(image => image.MediaAsset)
+                .Include(item => item.OptionGroups)
+                    .ThenInclude(group => group.Values)
                 .Include(item => item.Variants)
+                    .ThenInclude(variant => variant.OptionValues)
+                        .ThenInclude(option => option.OptionValue)
+                            .ThenInclude(value => value.Group)
                 .FirstOrDefaultAsync(item => item.Id == id, cancellationToken);
 
             if (product is null)
@@ -743,9 +1500,27 @@ public static class AdminCatalogEndpoints
                 .FirstOrDefaultAsync(
                     stock => stock.ProductId == id && stock.VariantId == null,
                     cancellationToken);
+            var variantStock = await db.Inventories.AsNoTracking()
+                .Where(stock => stock.ProductId == id && stock.VariantId != null)
+                .ToDictionaryAsync(stock => stock.VariantId!.Value, cancellationToken);
+            var variantDtos = product.Variants.OrderBy(variant => variant.Id).Select(variant =>
+            {
+                variantStock.TryGetValue(variant.Id, out var stock);
+                return new AdminProductVariantInventoryDto(
+                    variant.Id,
+                    variant.Sku,
+                    variant.Price,
+                    variant.OptionValues.ToDictionary(option => option.OptionValue.Group.Key, option => option.OptionValue.Value, StringComparer.OrdinalIgnoreCase),
+                    stock?.OnHand,
+                    stock?.Reserved,
+                    stock?.RowVersion is { Length: > 0 } rowVersion ? Convert.ToBase64String(rowVersion) : null,
+                    variant.CompareAtPrice,
+                    variant.CostPerItem,
+                    variant.IsActive);
+            }).ToList();
 
             SetProductTag(httpResponse, product.RowVersion);
-            return Results.Ok(ToProductDetail(product, inventory));
+            return Results.Ok(ToProductDetail(product, inventory, variantDtos));
         })
         .WithName("GetAdminCatalogProductById")
         .WithTags("AdminCatalog")
@@ -755,6 +1530,109 @@ public static class AdminCatalogEndpoints
         .ProducesProblem(StatusCodes.Status403Forbidden)
         .ProducesProblem(StatusCodes.Status404NotFound);
 
+        catalog.MapPut(ProductsRelativeRoute + "/{id:int}/variants", async (
+            int id,
+            AdminUpdateProductVariantsRequest request,
+            HttpRequest httpRequest,
+            HttpResponse httpResponse,
+            KemraDbContext db,
+            CancellationToken cancellationToken) =>
+        {
+            var syntax = ValidateIfMatchSyntax(httpRequest);
+            if (syntax != IfMatchResult.Match) return IfMatchFailure(syntax);
+            var updates = request.Variants;
+            if (updates is null || updates.Count is < 1 or > 500
+                || updates.Any(item => item.Id <= 0 || item.Price < 0 || item.InventoryQuantity < 0
+                    || (item.Sku?.Trim().Length ?? 0) > 128
+                    || item.CompareAtPrice is < 0 || item.CostPerItem is < 0
+                    || (item.CompareAtPrice is { } compareAt && compareAt < item.Price)))
+                return Results.ValidationProblem(new Dictionary<string, string[]> { ["variants"] = ["Each option needs valid non-negative prices, stock and a SKU of up to 128 characters."] });
+            if (updates.Select(item => item.Id).Distinct().Count() != updates.Count)
+                return Results.ValidationProblem(new Dictionary<string, string[]> { ["variants"] = ["A variant can only appear once in the update."] });
+
+            var product = await db.Products.Include(item => item.Variants)
+                .FirstOrDefaultAsync(item => item.Id == id, cancellationToken);
+            if (product is null) return ProductNotFound();
+            var match = CheckIfMatch(httpRequest, product.RowVersion);
+            if (match != IfMatchResult.Match) return IfMatchFailure(match);
+            if (product.Variants.Count == 0 || updates.Count != product.Variants.Count
+                || updates.Any(update => product.Variants.All(variant => variant.Id != update.Id)))
+                return Results.Conflict(new { detail = "Reload this product; its option list changed." });
+
+            var activePrices = updates.Where(item => item.IsActive).Select(item => item.Price).ToList();
+            if (product.PublicationStatus == "published"
+                && (activePrices.Count == 0 || updates.Any(item => item.IsActive && !item.InventoryQuantity.HasValue)))
+                return Results.ValidationProblem(new Dictionary<string, string[]> { ["variants"] = ["A published product must keep an active option with an explicit inventory quantity."] });
+            var batchId = Guid.NewGuid();
+            await using var transaction = await db.Database.BeginTransactionAsync(cancellationToken);
+            foreach (var update in updates)
+            {
+                var variant = product.Variants.Single(item => item.Id == update.Id);
+                var inventory = await db.Inventories.FirstOrDefaultAsync(item => item.ProductId == id && item.VariantId == variant.Id, cancellationToken);
+                if (inventory is not null && update.InventoryQuantity.HasValue && (string.IsNullOrWhiteSpace(update.InventoryETag)
+                    || !string.Equals(Convert.ToBase64String(inventory.RowVersion ?? []), update.InventoryETag, StringComparison.Ordinal)))
+                    return Results.Conflict(new { detail = "An option's inventory changed in another session. Reload and retry." });
+                if (inventory is not null && update.InventoryQuantity is { } requestedQuantity && requestedQuantity < inventory.Reserved)
+                    return Results.Conflict(new { detail = "On-hand stock cannot be lower than reserved stock." });
+
+                variant.Sku = string.IsNullOrWhiteSpace(update.Sku) ? null : update.Sku.Trim();
+                variant.Price = update.Price;
+                variant.CompareAtPrice = update.CompareAtPrice;
+                variant.CostPerItem = update.CostPerItem;
+                variant.IsActive = update.IsActive;
+                if (update.InventoryQuantity is not { } quantity)
+                    continue;
+
+                var before = inventory?.OnHand ?? 0;
+                var reserved = inventory?.Reserved ?? 0;
+                if (inventory is null)
+                {
+                    inventory = new Inventory { ProductId = id, VariantId = variant.Id, OnHand = quantity, Reserved = 0, UpdatedAt = DateTimeOffset.UtcNow };
+                    db.Inventories.Add(inventory);
+                    await db.SaveChangesAsync(cancellationToken);
+                }
+                else
+                {
+                    inventory.OnHand = quantity;
+                    inventory.UpdatedAt = DateTimeOffset.UtcNow;
+                }
+                if (before != quantity) db.InventoryMovements.Add(new InventoryMovement
+                {
+                    Inventory = inventory, OnHandBefore = before, OnHandAfter = quantity,
+                    ReservedBefore = reserved, ReservedAfter = reserved,
+                    Reason = "AdminAdjustment", BatchId = batchId, CreatedAt = DateTimeOffset.UtcNow
+                });
+            }
+            product.Price = activePrices.Count > 0 ? activePrices.Min() : updates.Min(item => item.Price);
+            db.Entry(product).Property(item => item.Price).IsModified = true;
+            try
+            {
+                await db.SaveChangesAsync(cancellationToken);
+                await transaction.CommitAsync(cancellationToken);
+            }
+            catch (DbUpdateConcurrencyException)
+            {
+                return Results.Problem(statusCode: StatusCodes.Status412PreconditionFailed, title: "The product or inventory changed. Reload and retry.");
+            }
+            catch (DbUpdateException)
+            {
+                return Results.Conflict(new { detail = "The product options could not be saved." });
+            }
+            SetProductTag(httpResponse, product.RowVersion);
+            return Results.NoContent();
+        })
+        .WithName("UpdateAdminProductVariants")
+        .WithTags("AdminCatalog")
+        .WithSummary("Updates prices, SKUs, availability and inventory for the product's existing options.")
+        .Produces(StatusCodes.Status204NoContent)
+        .ProducesValidationProblem()
+        .ProducesProblem(StatusCodes.Status401Unauthorized)
+        .ProducesProblem(StatusCodes.Status403Forbidden)
+        .ProducesProblem(StatusCodes.Status404NotFound)
+        .ProducesProblem(StatusCodes.Status409Conflict)
+        .ProducesProblem(StatusCodes.Status412PreconditionFailed)
+        .ProducesProblem(StatusCodes.Status428PreconditionRequired);
+
         // Full replacement. If-Match is checked before any database access, then against the
         // tracked current rowversion, and SaveChanges performs EF concurrency validation.
         catalog.MapPut(ProductByIdRelativeRoute, async (
@@ -763,9 +1641,10 @@ public static class AdminCatalogEndpoints
             HttpRequest httpRequest,
             HttpResponse httpResponse,
             KemraDbContext db,
+            IConfiguration configuration,
             CancellationToken cancellationToken) =>
         {
-            if (!TryValidateProductUpdate(request, out var values, out var errors))
+            if (!TryValidateProductUpdate(request, out var values, out var errors, MaxProductImages(configuration)))
             {
                 return Results.ValidationProblem(errors);
             }
@@ -781,6 +1660,12 @@ public static class AdminCatalogEndpoints
                 .Include(item => item.Audience)
                 .Include(item => item.Images)
                     .ThenInclude(image => image.MediaAsset)
+                .Include(item => item.OptionGroups)
+                    .ThenInclude(group => group.Values)
+                .Include(item => item.Variants)
+                    .ThenInclude(variant => variant.OptionValues)
+                        .ThenInclude(option => option.OptionValue)
+                            .ThenInclude(value => value.Group)
                 .FirstOrDefaultAsync(item => item.Id == id, cancellationToken);
             if (product is null)
             {
@@ -792,18 +1677,104 @@ public static class AdminCatalogEndpoints
                 return IfMatchFailure(CheckIfMatch(httpRequest, product.RowVersion));
             }
 
-            // Variant products keep their variant-level stock and option graph. Editing them
-            // through the simple-product form would duplicate or overwrite variant inventory.
-            if (await db.Variants.AnyAsync(variant => variant.ProductId == id, cancellationToken))
+            var productValues = values!;
+            var productVariants = product.Variants.ToList();
+            var optionSchemaEdit = request.OptionGroups is not null || request.Variants?.Any(item => item.Options is not null) == true;
+            var variantUpdates = request.Variants;
+            if (optionSchemaEdit && (productVariants.Count == 0 || request.OptionGroups is null || variantUpdates is null
+                || variantUpdates.Count is < 1 or > 500 || variantUpdates.Any(item => item.Options is null)))
             {
-                return ProductVariantEditConflict();
+                return Results.ValidationProblem(new Dictionary<string, string[]>
+                {
+                    ["variants"] = ["For a product with options, submit its option groups and every combination together. Products without options cannot be converted while preserving their inventory history."]
+                });
             }
 
-            var productValues = values!;
-            var category = await db.Categories.FindAsync(new object[] { productValues.CategoryId }, cancellationToken);
-            if (category is null)
+            if (!optionSchemaEdit && ((productVariants.Count == 0 && variantUpdates is { Count: > 0 })
+                || (productVariants.Count > 0 && variantUpdates is not null && variantUpdates.Count != productVariants.Count)))
             {
-                return ProductReferenceInvalid("categoryId", "Category does not exist.");
+                return Results.Conflict(new { detail = "Reload this product; its option list changed." });
+            }
+
+            if (productVariants.Count > 0 && productValues.InventoryQuantity is not null)
+            {
+                return Results.ValidationProblem(new Dictionary<string, string[]>
+                {
+                    ["inventoryQuantity"] = ["Products with options must use the stock quantity on each option."]
+                });
+            }
+
+            ValidatedProductOptions? normalizedOptionEdit = null;
+            if (optionSchemaEdit)
+            {
+                var schemaVariantUpdates = variantUpdates!;
+                var optionErrors = NewErrors();
+                var inputsForValidation = schemaVariantUpdates.Select(item => new AdminProductVariantInput(
+                    item.Options,
+                    item.Sku,
+                    item.Barcode,
+                    item.Price,
+                    item.CompareAtPrice,
+                    item.CostPerItem,
+                    item.IsActive,
+                    item.InventoryQuantity ?? 0)).ToList();
+                if (!TryNormalizeProductOptions(request.OptionGroups, inputsForValidation, optionErrors, out normalizedOptionEdit))
+                {
+                    return Results.ValidationProblem(optionErrors);
+                }
+
+                if (schemaVariantUpdates.Any(item => item.Id is <= 0 || item.Price < 0 || item.InventoryQuantity < 0
+                    || (item.Sku?.Trim().Length ?? 0) > 128 || (item.Barcode?.Trim().Length ?? 0) > 128
+                    || item.CompareAtPrice is < 0 || item.CostPerItem is < 0
+                    || (item.CompareAtPrice is { } compareAt && compareAt < item.Price))
+                    || schemaVariantUpdates.Where(item => item.Id.HasValue).Select(item => item.Id).Distinct().Count() != schemaVariantUpdates.Count(item => item.Id.HasValue)
+                    || schemaVariantUpdates.Any(item => item.Id.HasValue && productVariants.All(variant => variant.Id != item.Id.Value)))
+                {
+                    return Results.ValidationProblem(new Dictionary<string, string[]>
+                    {
+                        ["variants"] = ["Each option needs valid pricing, stock, and a unique SKU/barcode. Existing option IDs must belong to this product."]
+                    });
+                }
+            }
+
+            if (variantUpdates is not null)
+            {
+                if (!optionSchemaEdit && (variantUpdates.Any(item => item.Id is null or <= 0 || item.Price < 0 || item.InventoryQuantity < 0
+                    || (item.Sku?.Trim().Length ?? 0) > 128
+                    || item.CompareAtPrice is < 0 || item.CostPerItem is < 0
+                    || (item.CompareAtPrice is { } compareAt && compareAt < item.Price))
+                    || variantUpdates.Select(item => item.Id).Distinct().Count() != variantUpdates.Count
+                    || variantUpdates.Any(update => productVariants.All(variant => variant.Id != update.Id))))
+                {
+                    return Results.ValidationProblem(new Dictionary<string, string[]>
+                    {
+                        ["variants"] = ["Each saved option needs a valid price, stock quantity and SKU."]
+                    });
+                }
+
+                var nonEmptySkus = variantUpdates.Select(item => item.Sku?.Trim())
+                    .Where(sku => !string.IsNullOrEmpty(sku)).ToList();
+                var nonEmptyBarcodes = variantUpdates.Select(item => item.Barcode?.Trim())
+                    .Where(barcode => !string.IsNullOrEmpty(barcode)).ToList();
+                if (nonEmptySkus.Distinct(StringComparer.OrdinalIgnoreCase).Count() != nonEmptySkus.Count
+                    || nonEmptyBarcodes.Distinct(StringComparer.OrdinalIgnoreCase).Count() != nonEmptyBarcodes.Count)
+                {
+                    return Results.ValidationProblem(new Dictionary<string, string[]>
+                    {
+                        ["variants"] = ["SKU values must be unique across the product's options."]
+                    });
+                }
+            }
+
+            // Category is optional; only validate reference integrity when a category is supplied.
+            Category? category = null;
+            if (productValues.CategoryId is { } updateCategoryId)
+            {
+                category = await db.Categories.FindAsync(new object[] { updateCategoryId }, cancellationToken);
+                if (category is null)
+                {
+                    return ProductReferenceInvalid("categoryId", "Category does not exist.");
+                }
             }
 
             var audience = await db.Audiences.FindAsync(new object[] { productValues.AudienceId }, cancellationToken);
@@ -816,13 +1787,133 @@ public static class AdminCatalogEndpoints
                 stock => stock.ProductId == id && stock.VariantId == null,
                 cancellationToken);
 
+            var variantInventory = productVariants.Count == 0
+                ? new Dictionary<int, Inventory>()
+                : await db.Inventories
+                    .Where(stock => stock.ProductId == id && stock.VariantId != null)
+                    .ToDictionaryAsync(stock => stock.VariantId!.Value, cancellationToken);
+
+            Dictionary<int, AdminProductVariantEditInput>? updatesByVariantId = variantUpdates?
+                .Where(item => item.Id.HasValue)
+                .ToDictionary(item => item.Id!.Value);
+            if (variantUpdates is not null)
+            {
+                foreach (var update in variantUpdates)
+                {
+                    if (!update.Id.HasValue) continue;
+                    variantInventory.TryGetValue(update.Id.Value, out var currentInventory);
+                    if (currentInventory is not null && update.InventoryQuantity.HasValue
+                        && (string.IsNullOrWhiteSpace(update.InventoryETag)
+                            || !string.Equals(Convert.ToBase64String(currentInventory.RowVersion ?? []), update.InventoryETag, StringComparison.Ordinal)))
+                    {
+                        return Results.Conflict(new { detail = "An option's inventory changed in another session. Reload and retry." });
+                    }
+
+                    if (currentInventory is not null && update.InventoryQuantity is { } requestedQuantity
+                        && requestedQuantity < currentInventory.Reserved)
+                    {
+                        return Results.Conflict(new { detail = "On-hand stock cannot be lower than reserved stock." });
+                    }
+                }
+            }
+
             var currentImageUrls = product.Images
                 .OrderBy(image => image.Position)
                 .Select(image => image.MediaAsset.Url)
                 .ToList();
-            var effectiveImageUrls = productValues.Images ?? currentImageUrls;
-            var effectiveInventoryQuantity = productValues.InventoryQuantity ?? inventory?.OnHand;
-            var reservedQuantity = inventory?.Reserved ?? 0;
+            var effectiveImages = EffectiveProductImages(productValues);
+            List<ResolvedProductImage>? resolvedImages = null;
+            if (effectiveImages is not null)
+            {
+                try
+                {
+                    resolvedImages = await ResolveProductImagesAsync(db, effectiveImages, cancellationToken);
+                }
+                catch (ProductImageReferenceException exception)
+                {
+                    return ProductReferenceInvalid(exception.Field, exception.Message);
+                }
+            }
+            var effectiveImageUrls = resolvedImages is not null
+                ? resolvedImages.Select(image => image.Asset.Url).ToList()
+                : effectiveImages is not null ? EffectiveImageUrls(effectiveImages) : currentImageUrls;
+
+            IDbContextTransaction? optionTransaction = null;
+            if (optionSchemaEdit)
+            {
+                optionTransaction = await db.Database.BeginTransactionAsync(cancellationToken);
+                try
+                {
+                    variantUpdates = await ReconcileProductOptionsAsync(
+                        db,
+                        product,
+                        normalizedOptionEdit!,
+                        variantUpdates!,
+                        cancellationToken);
+                }
+                catch (InvalidOperationException exception)
+                {
+                    await optionTransaction.RollbackAsync(cancellationToken);
+                    await optionTransaction.DisposeAsync();
+                    optionTransaction = null;
+                    return Results.ValidationProblem(new Dictionary<string, string[]> { ["variants"] = [exception.Message] });
+                }
+                catch (DbUpdateException)
+                {
+                    await optionTransaction.RollbackAsync(cancellationToken);
+                    await optionTransaction.DisposeAsync();
+                    optionTransaction = null;
+                    return Results.Conflict(new { detail = "The option set conflicts with a saved product record. Reload and review its SKU values." });
+                }
+
+                productVariants = product.Variants.ToList();
+                variantInventory = await db.Inventories
+                    .Where(stock => stock.ProductId == id && stock.VariantId != null)
+                    .ToDictionaryAsync(stock => stock.VariantId!.Value, cancellationToken);
+                updatesByVariantId = variantUpdates.ToDictionary(item => item.Id!.Value);
+            }
+
+            var activeVariants = productVariants.Where(variant =>
+                updatesByVariantId is null
+                    ? variant.IsActive
+                    : updatesByVariantId.TryGetValue(variant.Id, out var proposedUpdate)
+                        ? proposedUpdate.IsActive
+                        : variant.IsActive).ToList();
+            if (productVariants.Count > 0 && variantUpdates is not null
+                && string.Equals(productValues.PublicationStatus, "published", StringComparison.Ordinal)
+                && (activeVariants.Count == 0 || activeVariants.Any(variant =>
+                    (updatesByVariantId!.TryGetValue(variant.Id, out var proposedUpdate) ? proposedUpdate.Price : variant.Price) <= 0)))
+            {
+                if (optionTransaction is not null)
+                {
+                    await optionTransaction.RollbackAsync(cancellationToken);
+                    await optionTransaction.DisposeAsync();
+                    optionTransaction = null;
+                }
+                return Results.ValidationProblem(new Dictionary<string, string[]>
+                {
+                    ["variants"] = ["A published product needs at least one available option, and every available option needs a selling price greater than zero."]
+                });
+            }
+
+            var activeStockRows = activeVariants.Select(variant =>
+            {
+                variantInventory.TryGetValue(variant.Id, out var currentInventory);
+                var targetQuantity = updatesByVariantId is null
+                    ? currentInventory?.OnHand
+                    : updatesByVariantId.TryGetValue(variant.Id, out var proposedUpdate)
+                        ? proposedUpdate.InventoryQuantity
+                        : currentInventory?.OnHand;
+                if (updatesByVariantId is not null && !targetQuantity.HasValue)
+                    targetQuantity = currentInventory?.OnHand;
+                return (Inventory: currentInventory, Quantity: targetQuantity);
+            }).ToList();
+            var effectiveInventoryQuantity = productVariants.Count > 0
+                ? activeStockRows.All(row => row.Quantity.HasValue) ? activeStockRows.Sum(row => row.Quantity!.Value) : null
+                : productValues.InventoryQuantity ?? inventory?.OnHand;
+            var reservedQuantity = productVariants.Count > 0
+                ? activeStockRows.Sum(row => row.Inventory?.Reserved ?? 0)
+                : inventory?.Reserved ?? 0;
 
             if (!TryValidateProductSaleReadiness(
                     productValues,
@@ -831,6 +1922,12 @@ public static class AdminCatalogEndpoints
                     reservedQuantity,
                     out var saleErrors))
             {
+                if (optionTransaction is not null)
+                {
+                    await optionTransaction.RollbackAsync(cancellationToken);
+                    await optionTransaction.DisposeAsync();
+                    optionTransaction = null;
+                }
                 return Results.ValidationProblem(saleErrors);
             }
 
@@ -840,7 +1937,13 @@ public static class AdminCatalogEndpoints
             product.Category = category;
             product.AudienceId = productValues.AudienceId;
             product.Audience = audience;
-            product.Price = productValues.Price;
+            var activePrices = variantUpdates?.Where(item => item.IsActive).Select(item => item.Price).ToList();
+            product.Price = activePrices is { Count: > 0 }
+                ? activePrices.Min()
+                : productVariants.Count > 0
+                    ? (variantUpdates?.Select(item => item.Price).DefaultIfEmpty(productValues.Price).Min()
+                        ?? productVariants.Select(item => item.Price).DefaultIfEmpty(productValues.Price).Min())
+                    : productValues.Price;
             product.CompareAtPrice = productValues.CompareAtPrice;
             product.CostPerItem = productValues.CostPerItem;
             product.Brand = productValues.Brand;
@@ -850,14 +1953,72 @@ public static class AdminCatalogEndpoints
             product.SeoHandle = productValues.SeoHandle;
             product.PublicationStatus = productValues.PublicationStatus;
             product.Tags = productValues.Tags;
-
-            if (productValues.Images is not null)
+            if (optionSchemaEdit)
             {
-                var mediaAssets = await ResolveProductMediaAssetsAsync(
-                    db,
-                    productValues.Images,
-                    cancellationToken);
-                ReplaceProductImages(db, product, mediaAssets);
+                // Variant and option changes must invalidate the product ETag even when its
+                // scalar fields happen to remain byte-for-byte identical.
+                db.Entry(product).Property(item => item.Title).IsModified = true;
+            }
+
+            if (effectiveImages is not null)
+            {
+                ReplaceProductImages(db, product, resolvedImages ?? []);
+            }
+
+            if (variantUpdates is not null)
+            {
+                var batchId = Guid.NewGuid();
+                foreach (var update in variantUpdates)
+                {
+                    var variant = productVariants.Single(item => item.Id == update.Id);
+                    variant.Sku = string.IsNullOrWhiteSpace(update.Sku) ? null : update.Sku.Trim();
+                    variant.Price = update.Price;
+                    variant.CompareAtPrice = update.CompareAtPrice;
+                    variant.CostPerItem = update.CostPerItem;
+                    variant.IsActive = update.IsActive;
+
+                    variantInventory.TryGetValue(variant.Id, out var currentInventory);
+                    if (update.InventoryQuantity is not { } requestedQuantity)
+                    {
+                        continue;
+                    }
+
+                    var before = currentInventory?.OnHand ?? 0;
+                    var reserved = currentInventory?.Reserved ?? 0;
+                    if (currentInventory is null)
+                    {
+                        currentInventory = new Inventory
+                        {
+                            ProductId = id,
+                            VariantId = variant.Id,
+                            OnHand = requestedQuantity,
+                            Reserved = 0,
+                            UpdatedAt = DateTimeOffset.UtcNow
+                        };
+                        db.Inventories.Add(currentInventory);
+                        variantInventory[variant.Id] = currentInventory;
+                    }
+                    else
+                    {
+                        currentInventory.OnHand = requestedQuantity;
+                        currentInventory.UpdatedAt = DateTimeOffset.UtcNow;
+                    }
+
+                    if (before != requestedQuantity)
+                    {
+                        db.InventoryMovements.Add(new InventoryMovement
+                        {
+                            Inventory = currentInventory,
+                            OnHandBefore = before,
+                            OnHandAfter = requestedQuantity,
+                            ReservedBefore = reserved,
+                            ReservedAfter = reserved,
+                            Reason = "AdminAdjustment",
+                            BatchId = batchId,
+                            CreatedAt = DateTimeOffset.UtcNow
+                        });
+                    }
+                }
             }
 
             if (productValues.InventoryQuantity is { } quantity)
@@ -884,17 +2045,26 @@ public static class AdminCatalogEndpoints
             try
             {
                 await db.SaveChangesAsync(cancellationToken);
+                if (optionTransaction is not null)
+                {
+                    await optionTransaction.CommitAsync(cancellationToken);
+                    await optionTransaction.DisposeAsync();
+                    optionTransaction = null;
+                }
             }
             catch (DbUpdateConcurrencyException)
             {
+                if (optionTransaction is not null) await optionTransaction.RollbackAsync(cancellationToken);
                 return ProductConcurrencyConflict();
             }
             catch (DbUpdateException exception) when (IsUniqueIndexViolation(exception))
             {
+                if (optionTransaction is not null) await optionTransaction.RollbackAsync(cancellationToken);
                 return ProductSeoHandleConflict();
             }
             catch (DbUpdateException)
             {
+                if (optionTransaction is not null) await optionTransaction.RollbackAsync(cancellationToken);
                 return ProductUpdateUnavailable();
             }
 
@@ -903,7 +2073,7 @@ public static class AdminCatalogEndpoints
         })
         .WithName("UpdateAdminCatalogProduct")
         .WithTags("AdminCatalog")
-        .WithSummary("Replaces one admin product with optimistic concurrency and CSRF protection.")
+        .WithSummary("Updates an admin product and atomically reconciles its option groups, combinations, and inventory without deleting historical variants.")
         .Produces<AdminProductDetailDto>(StatusCodes.Status200OK)
         .ProducesValidationProblem()
         .ProducesProblem(StatusCodes.Status400BadRequest)
@@ -967,7 +2137,8 @@ public static class AdminCatalogEndpoints
 
             // Validate Category/Audience references when those fields change, reusing existing rules.
             if (patch.CategoryId.IsPresent
-                && !await db.Categories.AnyAsync(category => category.Id == productValues.CategoryId, cancellationToken))
+                && productValues.CategoryId is { } patchCategoryId
+                && !await db.Categories.AnyAsync(category => category.Id == patchCategoryId, cancellationToken))
             {
                 return ProductReferenceInvalid("categoryId", "Category does not exist.");
             }
@@ -987,13 +2158,37 @@ public static class AdminCatalogEndpoints
                 .Select(image => image.MediaAsset.Url)
                 .ToList();
 
+            int? readinessInventoryQuantity = inventory?.OnHand;
+            var readinessReservedQuantity = inventory?.Reserved ?? 0;
+            if (product.Variants.Count > 0)
+            {
+                var activeVariants = product.Variants.Where(variant => variant.IsActive).ToList();
+                if (string.Equals(productValues.PublicationStatus, "published", StringComparison.Ordinal)
+                    && (activeVariants.Count == 0 || activeVariants.Any(variant => variant.Price <= 0)))
+                {
+                    return Results.ValidationProblem(new Dictionary<string, string[]>
+                    {
+                        ["variants"] = ["A published product needs at least one available option, and every available option needs a selling price greater than zero."]
+                    });
+                }
+
+                var activeVariantIds = activeVariants.Select(variant => variant.Id).ToList();
+                var activeStock = await db.Inventories
+                    .Where(stock => stock.ProductId == id && stock.VariantId != null && activeVariantIds.Contains(stock.VariantId.Value))
+                    .ToListAsync(cancellationToken);
+                readinessInventoryQuantity = activeVariants.Count > 0 && activeStock.Count == activeVariants.Count
+                    ? activeStock.Sum(stock => stock.OnHand)
+                    : null;
+                readinessReservedQuantity = activeStock.Sum(stock => stock.Reserved);
+            }
+
             // PATCH does not edit images or inventory. Sale-readiness for a published product is
             // checked against the current rows, so archiving and draft edits keep working.
             if (!TryValidateProductSaleReadiness(
                     productValues,
                     currentImageUrls,
-                    inventory?.OnHand,
-                    inventory?.Reserved ?? 0,
+                    readinessInventoryQuantity,
+                    readinessReservedQuantity,
                     out var saleErrors))
             {
                 return Results.ValidationProblem(saleErrors);
@@ -1201,12 +2396,33 @@ public static class AdminCatalogEndpoints
             return false;
         }
 
+        if (request.ImageMediaAssetId is <= 0)
+        {
+            errors["imageMediaAssetId"] = ["ImageMediaAssetId, when supplied, must be a positive id."];
+            return false;
+        }
+
+        var description = request.Description?.Trim();
+        if (description?.Length > KemraDbContext.CategoryDescriptionMaxLength)
+        {
+            errors["description"] = [$"Description must be at most {KemraDbContext.CategoryDescriptionMaxLength} characters."];
+        }
+
+        if (errors.Count > 0)
+        {
+            return false;
+        }
+
         values = new AdminCategoryCreateValues(
             slug,
             name,
             request.Position,
             request.IsVisible ?? true,
-            request.IsComingSoon ?? false);
+            request.IsComingSoon ?? false,
+            request.ShowOnHome ?? true,
+            request.ParentId,
+            request.ImageMediaAssetId,
+            string.IsNullOrWhiteSpace(description) ? null : description);
         return true;
     }
 
@@ -1245,6 +2461,17 @@ public static class AdminCatalogEndpoints
             errors["isComingSoon"] = ["IsComingSoon is required."];
         }
 
+        if (request.ImageMediaAssetId is <= 0)
+        {
+            errors["imageMediaAssetId"] = ["ImageMediaAssetId, when supplied, must be a positive id."];
+        }
+
+        var description = request.Description?.Trim();
+        if (description?.Length > KemraDbContext.CategoryDescriptionMaxLength)
+        {
+            errors["description"] = [$"Description must be at most {KemraDbContext.CategoryDescriptionMaxLength} characters."];
+        }
+
         if (errors.Count > 0)
         {
             return false;
@@ -1255,7 +2482,11 @@ public static class AdminCatalogEndpoints
             name,
             request.Position,
             request.IsVisible!.Value,
-            request.IsComingSoon!.Value);
+            request.IsComingSoon!.Value,
+            request.ShowOnHome ?? true,
+            request.ParentId,
+            request.ImageMediaAssetId,
+            string.IsNullOrWhiteSpace(description) ? null : description);
         return true;
     }
 
@@ -1304,7 +2535,8 @@ public static class AdminCatalogEndpoints
     }
 
     private static AdminCategoryListItemDto ToListItem(Category category) =>
-        new(category.Id, category.Slug, category.Name, category.Position, category.IsVisible, category.IsComingSoon);
+        new(category.Id, category.Slug, category.Name, category.Position, category.IsVisible, category.IsComingSoon,
+            category.ShowOnHome, category.ParentId, category.ImageMediaAssetId, category.Image?.Url, category.Description);
 
     private static IResult SlugConflict() =>
         Results.Problem(
@@ -1318,17 +2550,34 @@ public static class AdminCatalogEndpoints
             title: "Category could not be saved.",
             detail: "The category store is unavailable.");
 
+    /// <summary>True if assigning parentId to categoryId would create a cycle.</summary>
+    private static async Task<bool> WouldCreateCategoryCycleAsync(KemraDbContext db, int categoryId, int parentId, CancellationToken cancellationToken)
+    {
+        var all = await db.Categories.AsNoTracking().Select(c => new { c.Id, c.ParentId }).ToListAsync(cancellationToken);
+        var current = (int?)parentId;
+        var guard = 0;
+        while (current is { } cur && guard++ < all.Count + 1)
+        {
+            if (cur == categoryId) return true;
+            current = all.FirstOrDefault(c => c.Id == cur)?.ParentId;
+        }
+        return false;
+    }
+
+    private static IResult CategoryReferenceInvalid(string field, string message) =>
+        Results.ValidationProblem(new Dictionary<string, string[]>(StringComparer.OrdinalIgnoreCase) { [field] = [message] });
+
     private static IResult CategoryNotFound() =>
         Results.Problem(
             statusCode: StatusCodes.Status404NotFound,
             title: "Category not found.",
             detail: "The category does not exist.");
 
-    private static IResult CategoryInUse() =>
+    private static IResult CategoryInUse(string? detail = null) =>
         Results.Problem(
             statusCode: StatusCodes.Status409Conflict,
             title: "Category is in use.",
-            detail: "The category is referenced by other records and cannot be deleted.");
+            detail: detail ?? "The category is referenced by other records and cannot be deleted.");
 
     private static IResult CategoryConcurrencyConflict() =>
         Results.Problem(
@@ -1366,7 +2615,12 @@ public static class AdminCatalogEndpoints
                 category.Name,
                 category.Position,
                 category.IsVisible,
-                category.IsComingSoon));
+                category.IsComingSoon,
+                category.ShowOnHome,
+                category.ParentId,
+                category.ImageMediaAssetId,
+                category.Image == null ? null : category.Image.Url,
+                category.Description));
 
     /// <summary>
     /// Pure validation and normalisation for collection POST. No database access and no EF entity.
@@ -1392,12 +2646,27 @@ public static class AdminCatalogEndpoints
             return false;
         }
 
+        if (request.ImageMediaAssetId is <= 0)
+        {
+            errors["imageMediaAssetId"] = ["ImageMediaAssetId, when supplied, must be a positive id."];
+            return false;
+        }
+
+        var description = TrimToNull(request.Description);
+        if (description is { Length: > KemraDbContext.CollectionDescriptionMaxLength })
+        {
+            errors["description"] = [$"Description must be at most {KemraDbContext.CollectionDescriptionMaxLength} characters."];
+            return false;
+        }
+
         values = new AdminCollectionValues(
             slug,
             name,
             request.Position,
             request.NavigationEnabled ?? true,
-            request.HomeEnabled ?? true);
+            request.HomeEnabled ?? true,
+            description,
+            request.ImageMediaAssetId);
         return true;
     }
 
@@ -1436,6 +2705,17 @@ public static class AdminCatalogEndpoints
             errors["homeEnabled"] = ["HomeEnabled is required."];
         }
 
+        if (request.ImageMediaAssetId is <= 0)
+        {
+            errors["imageMediaAssetId"] = ["ImageMediaAssetId, when supplied, must be a positive id."];
+        }
+
+        var description = TrimToNull(request.Description);
+        if (description is { Length: > KemraDbContext.CollectionDescriptionMaxLength })
+        {
+            errors["description"] = [$"Description must be at most {KemraDbContext.CollectionDescriptionMaxLength} characters."];
+        }
+
         if (errors.Count > 0)
         {
             return false;
@@ -1446,7 +2726,9 @@ public static class AdminCatalogEndpoints
             name,
             request.Position,
             request.NavigationEnabled!.Value,
-            request.HomeEnabled!.Value);
+            request.HomeEnabled!.Value,
+            description,
+            request.ImageMediaAssetId);
         return true;
     }
 
@@ -1492,8 +2774,9 @@ public static class AdminCatalogEndpoints
     }
 
     private static AdminCollectionListItemDto ToListItem(Collection collection) =>
-        new(collection.Id, collection.Slug, collection.Name, collection.NavigationEnabled,
-            collection.HomeEnabled, collection.Position);
+        new(collection.Id, collection.Slug, collection.Name, collection.Description,
+            collection.NavigationEnabled, collection.HomeEnabled, collection.Position,
+            collection.ImageMediaAssetId, collection.Image?.Url);
 
     private static IResult CollectionSlugConflict() =>
         Results.Problem(
@@ -1506,6 +2789,9 @@ public static class AdminCatalogEndpoints
             statusCode: StatusCodes.Status503ServiceUnavailable,
             title: "Collection could not be saved.",
             detail: "The collection store is unavailable.");
+
+    private static IResult CollectionReferenceInvalid(string field, string message) =>
+        Results.ValidationProblem(new Dictionary<string, string[]>(StringComparer.OrdinalIgnoreCase) { [field] = [message] });
 
     private static IResult CollectionNotFound() =>
         Results.Problem(
@@ -1537,9 +2823,12 @@ public static class AdminCatalogEndpoints
                 collection.Id,
                 collection.Slug,
                 collection.Name,
+                collection.Description,
                 collection.NavigationEnabled,
                 collection.HomeEnabled,
-                collection.Position));
+                collection.Position,
+                collection.ImageMediaAssetId,
+                collection.Image == null ? null : collection.Image.Url));
 
     /// <summary>
     /// Pure validation and normalisation for product POST. No database access, no EF entity and
@@ -1549,7 +2838,8 @@ public static class AdminCatalogEndpoints
     public static bool TryValidateProductCreate(
         AdminCreateProductRequest? request,
         out AdminProductCreateValues? values,
-        out Dictionary<string, string[]> errors)
+        out Dictionary<string, string[]> errors,
+        int maxProductImages = ProductImageMaxCount)
     {
         values = null;
         errors = NewErrors();
@@ -1570,9 +2860,11 @@ public static class AdminCatalogEndpoints
             errors["title"] = [$"Title must be at most {ProductTitleMaxLength} characters."];
         }
 
-        if (request.CategoryId <= 0)
+        // Category is optional: a simple product is valid without a category.
+        // When a CategoryId is supplied it must be a positive reference to an existing category.
+        if (request.CategoryId is <= 0)
         {
-            errors["categoryId"] = ["CategoryId is required."];
+            errors["categoryId"] = ["CategoryId, when supplied, must be a positive category id."];
         }
 
         var audienceId = request.AudienceId ?? AudienceIds.NotSpecified;
@@ -1612,7 +2904,12 @@ public static class AdminCatalogEndpoints
             errors["description"] = [$"Description must be at most {ProductDescriptionMaxLength} characters."];
         }
 
-        if (!TryNormalizeProductImages(request.Images, errors, out var images))
+        if (!TryNormalizeProductImages(request.Images, errors, out var images, maxProductImages))
+        {
+            // Individual image errors are already recorded by the helper.
+        }
+
+        if (!TryNormalizeProductImageObjects(request.ProductImages, errors, out var productImages, maxProductImages))
         {
             // Individual image errors are already recorded by the helper.
         }
@@ -1677,7 +2974,8 @@ public static class AdminCatalogEndpoints
             publicationStatus,
             tags,
             images,
-            request.InventoryQuantity);
+            request.InventoryQuantity,
+            productImages);
         return true;
     }
 
@@ -1685,7 +2983,8 @@ public static class AdminCatalogEndpoints
     public static bool TryValidateProductUpdate(
         AdminUpdateProductRequest? request,
         out AdminProductCreateValues? values,
-        out Dictionary<string, string[]> errors)
+        out Dictionary<string, string[]> errors,
+        int maxProductImages = ProductImageMaxCount)
     {
         values = null;
         errors = NewErrors();
@@ -1712,9 +3011,11 @@ public static class AdminCatalogEndpoints
                 request.PublicationStatus,
                 request.Tags,
                 request.Images,
-                request.InventoryQuantity),
+                request.InventoryQuantity,
+                request.ProductImages),
             out values,
-            out errors);
+            out errors,
+            maxProductImages);
     }
 
     /// <summary>
@@ -1908,7 +3209,8 @@ public static class AdminCatalogEndpoints
     private static bool TryNormalizeProductImages(
         IReadOnlyList<string>? input,
         Dictionary<string, string[]> errors,
-        out IReadOnlyList<string>? images)
+        out IReadOnlyList<string>? images,
+        int maxProductImages = ProductImageMaxCount)
     {
         images = null;
         if (input is null)
@@ -1916,9 +3218,9 @@ public static class AdminCatalogEndpoints
             return true;
         }
 
-        if (input.Count > ProductImageMaxCount)
+        if (input.Count > maxProductImages)
         {
-            errors["images"] = [$"A product can have at most {ProductImageMaxCount} images."];
+            errors["images"] = [$"A product can have at most {maxProductImages} images."];
             return false;
         }
 
@@ -1939,14 +3241,21 @@ public static class AdminCatalogEndpoints
                 continue;
             }
 
-            if (!Uri.TryCreate(url, UriKind.Absolute, out var uri)
-                || (uri.Scheme != Uri.UriSchemeHttp && uri.Scheme != Uri.UriSchemeHttps))
+            // Internally managed media allowed: safe server-generated /api/v1/media/content/{key}
+            // (no external http(s) required). External images remain absolute http(s).
+            var isInternalMedia = url.StartsWith("/api/v1/media/content/", StringComparison.Ordinal)
+                && !url.Contains("..", StringComparison.Ordinal)
+                && !url.Contains('\\', StringComparison.Ordinal);
+            Uri? uri = null;
+            if (!isInternalMedia
+                && (!Uri.TryCreate(url, UriKind.Absolute, out uri)
+                    || (uri!.Scheme != Uri.UriSchemeHttp && uri.Scheme != Uri.UriSchemeHttps)))
             {
-                errors["images"] = ["Each image must be an absolute http or https URL."];
+                errors["images"] = ["Each image must be an absolute http(s) URL or an internal /api/v1/media/content/{key} reference."];
                 continue;
             }
 
-            if (!string.IsNullOrEmpty(uri.UserInfo))
+            if (uri is not null && !string.IsNullOrEmpty(uri.UserInfo))
             {
                 errors["images"] = ["Image URLs cannot contain credentials."];
                 continue;
@@ -1965,30 +3274,512 @@ public static class AdminCatalogEndpoints
         return errors.Count == 0;
     }
 
-    private static async Task<List<MediaAsset>> ResolveProductMediaAssetsAsync(
+    private static int MaxProductImages(IConfiguration configuration)
+    {
+        var configured = configuration[MaxProductImagesConfigKey];
+        return int.TryParse(configured, out var value) && value > 0 ? value : ProductImageMaxCount;
+    }
+
+    /// <summary>Per-image alternative text maximum length (matches ProductImage.AltText).</summary>
+    public const int ProductImageAltMaxLength = 256;
+
+    private sealed record ValidatedProductOptions(
+        IReadOnlyList<AdminProductOptionGroupInput> Groups,
+        IReadOnlyList<AdminProductVariantInput> Variants);
+
+    private static async Task<IReadOnlyList<AdminProductVariantEditInput>> ReconcileProductOptionsAsync(
         KemraDbContext db,
-        IReadOnlyList<string>? urls,
+        Product product,
+        ValidatedProductOptions normalized,
+        IReadOnlyList<AdminProductVariantEditInput> requested,
         CancellationToken cancellationToken)
     {
-        var assets = new List<MediaAsset>();
-        if (urls is null || urls.Count == 0)
+        var groupsByKey = product.OptionGroups.ToDictionary(group => group.Key, StringComparer.OrdinalIgnoreCase);
+        foreach (var inputGroup in normalized.Groups)
         {
-            return assets;
+            if (!groupsByKey.TryGetValue(inputGroup.Key!, out var group))
+            {
+                group = new ProductOptionGroup { ProductId = product.Id, Product = product, Key = inputGroup.Key! };
+                product.OptionGroups.Add(group);
+                db.ProductOptionGroups.Add(group);
+                groupsByKey.Add(group.Key, group);
+            }
+
+            group.Label = inputGroup.Label!;
+            group.Position = inputGroup.Position;
         }
 
-        var keys = urls.Select(HashExternalMediaKey).Distinct(StringComparer.Ordinal).ToList();
-        var existing = await db.MediaAssets
-            .Where(media => media.StorageProvider == ExternalMediaStorageProvider
-                && keys.Contains(media.StorageKey))
-            .ToListAsync(cancellationToken);
+        await db.SaveChangesAsync(cancellationToken);
 
-        var byKey = existing.ToDictionary(media => media.StorageKey, StringComparer.Ordinal);
-        foreach (var url in urls)
+        foreach (var inputGroup in normalized.Groups)
         {
-            var key = HashExternalMediaKey(url);
-            if (!byKey.TryGetValue(key, out var asset))
+            var group = groupsByKey[inputGroup.Key!];
+            var valuesByKey = group.Values.ToDictionary(value => value.Value, StringComparer.OrdinalIgnoreCase);
+            foreach (var inputValue in inputGroup.Values!)
             {
-                asset = new MediaAsset
+                if (!valuesByKey.TryGetValue(inputValue.Value!, out var value))
+                {
+                    value = new ProductOptionValue
+                    {
+                        ProductId = product.Id,
+                        GroupId = group.Id,
+                        Group = group,
+                        Value = inputValue.Value!
+                    };
+                    group.Values.Add(value);
+                    db.ProductOptionValues.Add(value);
+                    valuesByKey.Add(value.Value, value);
+                }
+
+                value.Label = inputValue.Label!;
+                value.Swatch = inputValue.Swatch;
+                value.Position = inputValue.Position;
+            }
+        }
+
+        await db.SaveChangesAsync(cancellationToken);
+
+        var oldVariantsByHash = product.Variants.ToDictionary(variant => variant.OptionsHash, StringComparer.OrdinalIgnoreCase);
+        var oldVariantsById = product.Variants.ToDictionary(variant => variant.Id);
+        var selectedHashes = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        var resolved = new List<AdminProductVariantEditInput>(requested.Count);
+        foreach (var (request, normalizedVariant) in requested.Zip(normalized.Variants))
+        {
+            var selections = normalized.Groups.Select(inputGroup =>
+            {
+                var group = groupsByKey[inputGroup.Key!];
+                var selectedValue = normalizedVariant.Options![inputGroup.Key!];
+                var value = group.Values.Single(item => string.Equals(item.Value, selectedValue, StringComparison.OrdinalIgnoreCase));
+                return (Group: group, Value: value);
+            }).ToList();
+            var fingerprint = VariantOptionsFingerprintCalculator.Compute(selections.Select(item =>
+                new VariantOptionSelection(item.Group.Id, item.Value.Id)));
+
+            Variant variant;
+            if (request.Id is { } explicitId)
+            {
+                if (!oldVariantsById.TryGetValue(explicitId, out var existingVariant)
+                    || !string.Equals(existingVariant.OptionsHash, fingerprint.OptionsHash, StringComparison.OrdinalIgnoreCase))
+                {
+                    throw new InvalidOperationException("An existing combination cannot be reassigned to different option values. Remove its ID and save it as a new combination.");
+                }
+                variant = existingVariant;
+            }
+            else if (!oldVariantsByHash.TryGetValue(fingerprint.OptionsHash, out var existingVariant))
+            {
+                variant = new Variant
+                {
+                    ProductId = product.Id,
+                    Product = product,
+                    OptionsKey = fingerprint.OptionsKey,
+                    OptionsHash = fingerprint.OptionsHash
+                };
+                foreach (var selection in selections)
+                {
+                    variant.OptionValues.Add(new VariantOptionValue
+                    {
+                        ProductId = product.Id,
+                        Variant = variant,
+                        GroupId = selection.Group.Id,
+                        OptionValueId = selection.Value.Id,
+                        OptionValue = selection.Value
+                    });
+                }
+                db.Variants.Add(variant);
+                product.Variants.Add(variant);
+            }
+            else
+            {
+                variant = existingVariant;
+            }
+
+            if (!selectedHashes.Add(fingerprint.OptionsHash))
+            {
+                throw new InvalidOperationException("Each option combination may appear only once.");
+            }
+
+            variant.OptionsKey = fingerprint.OptionsKey;
+            variant.OptionsHash = fingerprint.OptionsHash;
+            variant.Sku = string.IsNullOrWhiteSpace(request.Sku) ? null : request.Sku.Trim();
+            if (!string.IsNullOrWhiteSpace(request.Barcode)) variant.Barcode = request.Barcode.Trim();
+            variant.Price = request.Price;
+            variant.CompareAtPrice = request.CompareAtPrice;
+            variant.CostPerItem = request.CostPerItem;
+            variant.IsActive = request.IsActive;
+            resolved.Add(request with { Id = variant.Id == 0 ? null : variant.Id, Options = normalizedVariant.Options });
+        }
+
+        await db.SaveChangesAsync(cancellationToken);
+
+        // New rows now have IDs; re-resolve each result from the stored canonical hash.
+        var requestedHashes = resolved.Select((input, index) =>
+        {
+            var fingerprint = VariantOptionsFingerprintCalculator.Compute(normalized.Groups.Select(group =>
+            {
+                var optionValue = normalized.Variants[index].Options![group.Key!];
+                var entityGroup = groupsByKey[group.Key!];
+                var entityValue = entityGroup.Values.Single(value => string.Equals(value.Value, optionValue, StringComparison.OrdinalIgnoreCase));
+                return new VariantOptionSelection(entityGroup.Id, entityValue.Id);
+            }));
+            return (input, fingerprint);
+        }).ToList();
+        for (var index = 0; index < resolved.Count; index++)
+        {
+            var hash = requestedHashes[index].fingerprint.OptionsHash;
+            var variant = product.Variants.Single(item => string.Equals(item.OptionsHash, hash, StringComparison.OrdinalIgnoreCase));
+            resolved[index] = resolved[index] with { Id = variant.Id };
+        }
+
+        foreach (var variant in product.Variants.Where(variant => !selectedHashes.Contains(variant.OptionsHash)))
+        {
+            variant.IsActive = false;
+        }
+
+        return resolved;
+    }
+
+    private static bool TryNormalizeProductOptions(
+        IReadOnlyList<AdminProductOptionGroupInput>? groups,
+        IReadOnlyList<AdminProductVariantInput>? variants,
+        Dictionary<string, string[]> errors,
+        out ValidatedProductOptions? normalized)
+    {
+        normalized = null;
+        if (groups is null && variants is null) return true;
+        if (groups is null || variants is null || groups.Count is < 1 or > 3 || variants.Count is < 1 or > 500)
+        {
+            errors["variants"] = ["Choose 1–3 option groups and provide between 1 and 500 sellable combinations."];
+            return false;
+        }
+
+        var seenKeys = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        var cleanGroups = new List<AdminProductOptionGroupInput>(groups.Count);
+        foreach (var group in groups.OrderBy(group => group.Position))
+        {
+            var key = group.Key?.Trim() ?? string.Empty;
+            var label = group.Label?.Trim() ?? string.Empty;
+            if (!ProductOptionKeyPattern.IsMatch(key) || !seenKeys.Add(key)
+                || label.Length is < 1 or > 64 || group.Position < 0
+                || group.Values is null || group.Values.Count is < 1 or > 100)
+            {
+                errors["optionGroups"] = ["Each option needs a unique stable key, a label, and 1–100 values."];
+                continue;
+            }
+
+            var seenValues = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            var cleanValues = new List<AdminProductOptionValueInput>(group.Values.Count);
+            foreach (var value in group.Values.OrderBy(value => value.Position))
+            {
+                var stableValue = value.Value?.Trim() ?? string.Empty;
+                var valueLabel = value.Label?.Trim() ?? string.Empty;
+                var swatch = string.IsNullOrWhiteSpace(value.Swatch) ? null : value.Swatch.Trim();
+                if (stableValue.Length is < 1 or > 128 || valueLabel.Length is < 1 or > 128
+                    || !seenValues.Add(stableValue) || value.Position < 0
+                    || (swatch is not null && !Regex.IsMatch(swatch, "^#[0-9a-fA-F]{3,8}$", RegexOptions.CultureInvariant)))
+                {
+                    errors["optionGroups"] = ["Option values need unique labels and stable values; color swatches must be hex colors."];
+                    continue;
+                }
+                cleanValues.Add(new AdminProductOptionValueInput(stableValue, valueLabel, swatch, cleanValues.Count));
+            }
+            cleanGroups.Add(new AdminProductOptionGroupInput(key, label, cleanValues, cleanGroups.Count));
+        }
+
+        if (errors.ContainsKey("optionGroups")) return false;
+
+        var groupsByKey = cleanGroups.ToDictionary(group => group.Key!, StringComparer.OrdinalIgnoreCase);
+        var seenCombinations = new HashSet<string>(StringComparer.Ordinal);
+        var cleanVariants = new List<AdminProductVariantInput>(variants.Count);
+        foreach (var variant in variants)
+        {
+            var options = variant.Options;
+            if (options is null || options.Count != cleanGroups.Count
+                || options.Keys.Any(key => !groupsByKey.ContainsKey(key)))
+            {
+                errors["variants"] = ["Every combination must select exactly one value from each option group."];
+                continue;
+            }
+
+            var optionsByKey = options.ToDictionary(pair => pair.Key, pair => pair.Value, StringComparer.OrdinalIgnoreCase);
+            var selected = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+            foreach (var group in cleanGroups)
+            {
+                if (!optionsByKey.TryGetValue(group.Key!, out var rawValue))
+                {
+                    errors["variants"] = ["Every combination must select exactly one value from each option group."];
+                    break;
+                }
+                var value = rawValue?.Trim() ?? string.Empty;
+                if (group.Values!.All(item => !string.Equals(item.Value, value, StringComparison.OrdinalIgnoreCase)))
+                {
+                    errors["variants"] = ["A combination refers to a value that is not in its option group."];
+                    break;
+                }
+                selected[group.Key!] = value;
+            }
+            if (errors.ContainsKey("variants")) continue;
+
+            var combination = string.Concat(cleanGroups.Select(group => $"{group.Key!.Length}:{group.Key}{selected[group.Key!].Length}:{selected[group.Key!]}"));
+            if (!seenCombinations.Add(combination))
+            {
+                errors["variants"] = ["Each option combination may appear only once."];
+                continue;
+            }
+            if (variant.Price < 0 || variant.CompareAtPrice is < 0 || variant.CostPerItem is < 0
+                || variant.InventoryQuantity < 0
+                || (variant.CompareAtPrice is { } compareAt && compareAt <= variant.Price)
+                || (variant.Sku?.Trim().Length ?? 0) > 128
+                || (variant.Barcode?.Trim().Length ?? 0) > 128)
+            {
+                errors["variants"] = ["Each combination needs non-negative price and stock values, valid compare-at/cost values, and a SKU/barcode up to 128 characters."];
+                continue;
+            }
+            cleanVariants.Add(variant with
+            {
+                Options = selected,
+                Sku = TrimToNull(variant.Sku),
+                Barcode = TrimToNull(variant.Barcode)
+            });
+        }
+
+        if (cleanVariants.Sum(variant => (long)variant.InventoryQuantity) > int.MaxValue)
+        {
+            errors["variants"] = ["Combined variant inventory exceeds the supported quantity."];
+        }
+        if (cleanVariants.Where(variant => variant.Sku is not null).GroupBy(variant => variant.Sku, StringComparer.OrdinalIgnoreCase).Any(group => group.Count() > 1)
+            || cleanVariants.Where(variant => variant.Barcode is not null).GroupBy(variant => variant.Barcode, StringComparer.OrdinalIgnoreCase).Any(group => group.Count() > 1))
+        {
+            errors["variants"] = ["SKU and barcode values must be unique across this product's combinations."];
+        }
+
+        if (errors.Count > 0) return false;
+        normalized = new ValidatedProductOptions(cleanGroups, cleanVariants);
+        return true;
+    }
+
+    /// <summary>
+    /// Normalize the rich product-image contract. Ordering uses explicit Position then original
+    /// order; at most one IsPrimary is honored and placed first; duplicate media assets / URLs and
+    /// empty entries are rejected; alt text is trimmed and length-limited.
+    /// </summary>
+    private static bool TryNormalizeProductImageObjects(
+        IReadOnlyList<AdminProductImageInput>? input,
+        Dictionary<string, string[]> errors,
+        out IReadOnlyList<AdminProductImageValue>? images,
+        int maxProductImages = ProductImageMaxCount)
+    {
+        images = null;
+        if (input is null)
+        {
+            return true;
+        }
+
+        if (input.Count > maxProductImages)
+        {
+            errors["productImages"] = [$"A product can have at most {maxProductImages} images."];
+            return false;
+        }
+
+        var key = "productImages";
+        var ordered = input
+            .Select((item, index) => (item, index))
+            .OrderBy(entry => entry.item?.Position ?? entry.index)
+            .ThenBy(entry => entry.index)
+            .ToList();
+
+        var primaryCount = ordered.Count(entry => entry.item?.IsPrimary == true);
+        if (primaryCount > 1)
+        {
+            errors[key] = ["Only one image can be marked primary."];
+            return false;
+        }
+
+        var seenAssets = new HashSet<int>();
+        var seenUrls = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        var normalized = new List<AdminProductImageValue>(ordered.Count);
+        foreach (var (item, _) in ordered)
+        {
+            if (item is null)
+            {
+                errors[key] = ["Image entries cannot be null."];
+                continue;
+            }
+
+            var url = item.Url?.Trim();
+            var hasAsset = item.MediaAssetId is > 0;
+            var hasUrl = !string.IsNullOrEmpty(url);
+
+            if (item.MediaAssetId is <= 0)
+            {
+                errors[key] = ["MediaAssetId, when supplied, must be a positive id."];
+                continue;
+            }
+
+            if (!hasAsset && !hasUrl)
+            {
+                errors[key] = ["Each image needs a MediaAssetId or an http(s) URL."];
+                continue;
+            }
+
+            if (hasAsset && !seenAssets.Add(item.MediaAssetId!.Value))
+            {
+                errors[key] = ["The same media asset cannot be added more than once."];
+                continue;
+            }
+
+            if (hasUrl)
+            {
+                if (url!.Length > ProductImageUrlMaxLength)
+                {
+                    errors[key] = [$"Each image URL must be at most {ProductImageUrlMaxLength} characters."];
+                    continue;
+                }
+
+                var isInternalMedia = url.StartsWith("/api/v1/media/content/", StringComparison.Ordinal)
+                    && !url.Contains("..", StringComparison.Ordinal)
+                    && !url.Contains('\\', StringComparison.Ordinal);
+                Uri? uri = null;
+                if (!isInternalMedia
+                    && (!Uri.TryCreate(url, UriKind.Absolute, out uri)
+                        || (uri!.Scheme != Uri.UriSchemeHttp && uri.Scheme != Uri.UriSchemeHttps)))
+                {
+                    errors[key] = ["Each image must be an absolute http(s) URL or an internal /api/v1/media/content/{key} reference."];
+                    continue;
+                }
+
+                if (uri is not null && !string.IsNullOrEmpty(uri.UserInfo))
+                {
+                    errors[key] = ["Image URLs cannot contain credentials."];
+                    continue;
+                }
+
+                if (!seenUrls.Add(url))
+                {
+                    errors[key] = ["The same image URL cannot be added more than once."];
+                    continue;
+                }
+            }
+
+            var alt = item.AltText?.Trim();
+            if (alt is { Length: > ProductImageAltMaxLength })
+            {
+                errors[key] = [$"Alt text must be at most {ProductImageAltMaxLength} characters."];
+                continue;
+            }
+
+            normalized.Add(new AdminProductImageValue(
+                hasAsset ? item.MediaAssetId : null,
+                hasUrl ? url : null,
+                string.IsNullOrEmpty(alt) ? null : alt,
+                normalized.Count,
+                item.IsPrimary == true));
+        }
+
+        // Stable ordering: a single explicit primary first, then resolved order.
+        var orderedFinal = normalized
+            .OrderByDescending(value => value.IsPrimary)
+            .ToList();
+
+        images = orderedFinal
+            .Select((value, index) => value with { Position = index, IsPrimary = index == 0 })
+            .ToList();
+        return errors.Count == 0;
+    }
+
+    /// <summary>Effective ordered image set: rich productImages wins; otherwise legacy images strings.</summary>
+    private static IReadOnlyList<AdminProductImageValue>? EffectiveProductImages(AdminProductCreateValues values)
+    {
+        if (values.ProductImages is not null)
+        {
+            return values.ProductImages;
+        }
+
+        if (values.Images is not null)
+        {
+            return values.Images
+                .Select((url, index) => new AdminProductImageValue(null, url, null, index, index == 0))
+                .ToList();
+        }
+
+        return null;
+    }
+
+    /// <summary>One resolved gallery image: reusable asset plus per-image alt text.</summary>
+    public sealed record ResolvedProductImage(MediaAsset Asset, string? AltText);
+
+    /// <summary>
+    /// Resolve ordered image references to reusable MediaAssets. mediaAssetId references must
+    /// exist and be an image; internal /api/v1/media/content keys reuse the exact asset (never
+    /// duplicated); bare external http(s) URLs reuse or create an external-url asset. Unknown
+    /// media ids and unknown internal keys are rejected. No asset is ever duplicated.
+    /// </summary>
+    public sealed class ProductImageReferenceException : Exception
+    {
+        public string Field { get; }
+        public ProductImageReferenceException(string field, string message) : base(message) => Field = field;
+    }
+
+    private static async Task<List<ResolvedProductImage>> ResolveProductImagesAsync(
+        KemraDbContext db,
+        IReadOnlyList<AdminProductImageValue> images,
+        CancellationToken cancellationToken)
+    {
+        var resolved = new List<ResolvedProductImage>(images.Count);
+        if (images.Count == 0)
+        {
+            return resolved;
+        }
+
+        // Preload referenced asset ids + internal keys + external keys in minimal queries.
+        var assetIds = images.Where(i => i.MediaAssetId is > 0).Select(i => i.MediaAssetId!.Value).Distinct().ToList();
+        var assetsById = assetIds.Count == 0
+            ? new Dictionary<int, MediaAsset>()
+            : await db.MediaAssets.Where(m => assetIds.Contains(m.Id)).ToDictionaryAsync(m => m.Id, cancellationToken);
+
+        var internalKeys = images
+            .Where(i => i.Url is not null && i.Url.StartsWith("/api/v1/media/content/", StringComparison.Ordinal))
+            .Select(i => i.Url!["/api/v1/media/content/".Length..]).Distinct(StringComparer.Ordinal).ToList();
+        var assetsByKey = internalKeys.Count == 0
+            ? new Dictionary<string, MediaAsset>(StringComparer.Ordinal)
+            : await db.MediaAssets.Where(m => internalKeys.Contains(m.StorageKey)).ToDictionaryAsync(m => m.StorageKey, StringComparer.Ordinal, cancellationToken);
+
+        var externalUrls = images
+            .Where(i => i.MediaAssetId is null && i.Url is not null && !i.Url.StartsWith("/api/v1/media/content/", StringComparison.Ordinal))
+            .Select(i => i.Url!).ToList();
+        var externalKeys = externalUrls.Select(HashExternalMediaKey).Distinct(StringComparer.Ordinal).ToList();
+        var existingExternal = externalKeys.Count == 0
+            ? new List<MediaAsset>()
+            : await db.MediaAssets.Where(m => m.StorageProvider == ExternalMediaStorageProvider && externalKeys.Contains(m.StorageKey)).ToListAsync(cancellationToken);
+        var externalByKey = existingExternal.ToDictionary(m => m.StorageKey, StringComparer.Ordinal);
+
+        foreach (var image in images)
+        {
+            string? alt = image.AltText;
+
+            if (image.MediaAssetId is { } assetId)
+            {
+                if (!assetsById.TryGetValue(assetId, out var asset))
+                    throw new ProductImageReferenceException("productImages", $"Media asset {assetId} does not exist.");
+                if (!string.Equals(asset.Kind, "Image", StringComparison.OrdinalIgnoreCase))
+                    throw new ProductImageReferenceException("productImages", $"Media asset {assetId} is not an image.");
+                resolved.Add(new ResolvedProductImage(asset, alt));
+                continue;
+            }
+
+            var url = image.Url!;
+            if (url.StartsWith("/api/v1/media/content/", StringComparison.Ordinal))
+            {
+                var mediaKey = url["/api/v1/media/content/".Length..];
+                if (!assetsByKey.TryGetValue(mediaKey, out var internalAsset))
+                    throw new ProductImageReferenceException("productImages", "Internal media reference does not exist.");
+                resolved.Add(new ResolvedProductImage(internalAsset, alt));
+                continue;
+            }
+
+            var key = HashExternalMediaKey(url);
+            if (!externalByKey.TryGetValue(key, out var externalAsset))
+            {
+                externalAsset = new MediaAsset
                 {
                     StorageProvider = ExternalMediaStorageProvider,
                     StorageKey = key,
@@ -1999,21 +3790,26 @@ public static class AdminCatalogEndpoints
                     Checksum = key,
                     CreatedAt = DateTimeOffset.UtcNow
                 };
-                db.MediaAssets.Add(asset);
-                byKey[key] = asset;
+                db.MediaAssets.Add(externalAsset);
+                externalByKey[key] = externalAsset;
             }
 
-            assets.Add(asset);
+            resolved.Add(new ResolvedProductImage(externalAsset, alt));
         }
 
-        return assets;
+        return resolved;
     }
 
-    private static List<ProductImage> BuildProductImages(IReadOnlyList<MediaAsset> assets) =>
-        assets
-            .Select((asset, index) => new ProductImage
+    /// <summary>Ordered effective image URLs for sale-readiness; media-id-only entries count as images.</summary>
+    private static List<string> EffectiveImageUrls(IReadOnlyList<AdminProductImageValue>? images) =>
+        images is null ? [] : images.Select(image => image.Url ?? string.Empty).ToList();
+
+    private static List<ProductImage> BuildProductImages(IReadOnlyList<ResolvedProductImage> images) =>
+        images
+            .Select((image, index) => new ProductImage
             {
-                MediaAsset = asset,
+                MediaAsset = image.Asset,
+                AltText = image.AltText,
                 Position = index
             })
             .ToList();
@@ -2021,7 +3817,7 @@ public static class AdminCatalogEndpoints
     private static void ReplaceProductImages(
         KemraDbContext db,
         Product product,
-        IReadOnlyList<MediaAsset> assets)
+        IReadOnlyList<ResolvedProductImage> images)
     {
         var existing = product.Images.OrderBy(image => image.Position).ToList();
         var existingByAsset = new Dictionary<int, ProductImage>();
@@ -2033,22 +3829,24 @@ public static class AdminCatalogEndpoints
         // New positions start after every existing position so inserts/updates cannot collide
         // with the unique (ProductId, Position) index while the old rows are being removed.
         var nextPosition = existing.Count == 0 ? 0 : existing.Max(image => image.Position) + 1;
-        var retained = new List<ProductImage>(assets.Count);
+        var retained = new List<ProductImage>(images.Count);
 
-        for (var index = 0; index < assets.Count; index++)
+        for (var index = 0; index < images.Count; index++)
         {
-            var asset = assets[index];
-            if (asset.Id != 0 && existingByAsset.Remove(asset.Id, out var image))
+            var image = images[index];
+            if (image.Asset.Id != 0 && existingByAsset.Remove(image.Asset.Id, out var existingImage))
             {
-                image.Position = nextPosition + index;
-                retained.Add(image);
+                existingImage.Position = nextPosition + index;
+                existingImage.AltText = image.AltText;
+                retained.Add(existingImage);
             }
             else
             {
                 retained.Add(new ProductImage
                 {
                     Product = product,
-                    MediaAsset = asset,
+                    MediaAsset = image.Asset,
+                    AltText = image.AltText,
                     Position = nextPosition + index
                 });
             }
@@ -2114,12 +3912,31 @@ public static class AdminCatalogEndpoints
             inventory?.Reserved,
             product.Variants.Count > 0);
 
-    private static AdminProductDetailDto ToProductDetail(Product product, Inventory? inventory)
+    private static AdminProductDetailDto ToProductDetail(Product product, Inventory? inventory, IReadOnlyList<AdminProductVariantInventoryDto>? variants = null)
     {
-        var images = product.Images
-            .OrderBy(image => image.Position)
-            .Select(image => image.MediaAsset.Url)
+        var ordered = product.Images.OrderBy(image => image.Position).ThenBy(image => image.Id).ToList();
+        var images = ordered.Select(image => image.MediaAsset.Url).ToList();
+        var productImages = ordered
+            .Select((image, index) => new AdminProductImageDto(
+                image.Id,
+                image.ProductId,
+                image.MediaAssetId,
+                image.MediaAsset.Url,
+                image.AltText ?? image.MediaAsset.AltText,
+                image.Position,
+                index == 0))
             .ToList();
+
+        var activeVariants = product.Variants.Where(variant => variant.IsActive).ToList();
+        var activeValueIds = activeVariants
+            .SelectMany(variant => variant.OptionValues)
+            .GroupBy(option => option.GroupId)
+            .ToDictionary(group => group.Key, group => group.Select(option => option.OptionValueId).ToHashSet());
+        var hasActiveVariants = activeVariants.Count > 0;
+        var latestVariant = product.Variants.OrderByDescending(variant => variant.Id).FirstOrDefault();
+        var currentOptionGroupIds = hasActiveVariants
+            ? activeValueIds.Keys.ToHashSet()
+            : latestVariant?.OptionValues.Select(option => option.GroupId).ToHashSet() ?? new HashSet<int>();
 
         return new(
             product.Id,
@@ -2143,25 +3960,106 @@ public static class AdminCatalogEndpoints
             images.FirstOrDefault(),
             inventory?.OnHand,
             inventory?.Reserved,
-            product.Variants.Count > 0);
+            product.Variants.Count > 0,
+            productImages,
+            variants,
+            product.OptionGroups
+                .Where(group => product.Variants.Count == 0 || currentOptionGroupIds.Contains(group.Id))
+                .OrderBy(group => group.Position)
+                .Select(group => new AdminProductOptionGroupDto(
+                    group.Key,
+                    group.Label,
+                    group.Position,
+                    group.Values
+                        .Where(value => !hasActiveVariants
+                            || !activeValueIds.TryGetValue(group.Id, out var usedValues)
+                            || usedValues.Contains(value.Id))
+                        .OrderBy(value => value.Position)
+                        .Select(value => new AdminProductOptionValueDto(value.Value, value.Label, value.Swatch, value.Position))
+                        .ToList()))
+                .ToList());
+    }
+
+    private static AdminOrderDto ToAdminOrderDto(Order order)
+    {
+        var customer = order.CustomerSnapshot;
+        return new AdminOrderDto(
+            order.Id,
+            order.OrderNumber,
+            order.CurrencyCode,
+            order.Subtotal,
+            order.DiscountAmount,
+            order.DiscountCodeSnapshot,
+            order.ShippingAmount,
+            order.TaxAmount,
+            order.TotalAmount,
+            order.OrderStatus,
+            order.PaymentStatus,
+            order.FulfillmentStatus,
+            order.CreatedAt,
+            order.UpdatedAt,
+            order.RowVersion is { Length: > 0 } rowVersion ? FormatProductTag(rowVersion) : "",
+            new OrderCustomerSnapshotDto(
+                customer?.FullName ?? "Guest",
+                customer?.Phone ?? "",
+                customer?.Email,
+                customer?.AddressLine1 ?? "",
+                customer?.City ?? "",
+                customer?.Region,
+                customer?.Country ?? "Egypt",
+                customer?.Notes),
+            order.Items.OrderBy(item => item.Id).Select(item => new OrderLineSnapshotDto(
+                item.ProductId,
+                item.VariantId,
+                item.ProductNameSnapshot,
+                item.SkuSnapshot,
+                System.Text.Json.JsonSerializer.Deserialize<Dictionary<string, string>>(item.OptionsSnapshot) ?? new(),
+                item.ImageUrlSnapshot,
+                item.UnitPriceSnapshot,
+                item.Quantity,
+                item.LineTotalSnapshot)).ToList());
+    }
+
+    private static AdminDiscountDto ToAdminDiscountDto(Discount discount) =>
+        new(discount.Id, discount.Code, discount.DiscountType, discount.Value, discount.MinimumSubtotal, discount.StartsAt, discount.EndsAt, discount.IsActive);
+
+    private static bool TryValidateDiscount(
+        AdminSaveDiscountRequest request,
+        out string code,
+        out string type,
+        out Dictionary<string, string[]> errors)
+    {
+        errors = new Dictionary<string, string[]>();
+        code = (request.Code ?? string.Empty).Trim().ToUpperInvariant();
+        type = (request.DiscountType ?? string.Empty).Trim().ToLowerInvariant();
+        if (code.Length is < 3 or > 20 || !Regex.IsMatch(code, "^[A-Z0-9_-]+$", RegexOptions.CultureInvariant))
+            errors["code"] = ["Use 3–20 letters, numbers, hyphens or underscores for a discount code."];
+        if (type is not ("percentage" or "fixed"))
+            errors["discountType"] = ["Choose percentage or fixed amount."];
+        if (request.Value <= 0 || (type == "percentage" && request.Value > 100))
+            errors["value"] = ["Enter a positive amount; percentage discounts cannot exceed 100."];
+        if (request.MinimumSubtotal < 0)
+            errors["minimumSubtotal"] = ["Minimum subtotal cannot be negative."];
+        if (request.StartsAt is { } starts && request.EndsAt is { } ends && ends < starts)
+            errors["endsAt"] = ["The end date must be on or after the start date."];
+        return errors.Count == 0;
     }
 
     /// <summary>
-    /// Stable admin projection: all products by Id, including drafts and archived ones.
+    /// Flat admin product projection. Callers control ordering and paging before executing it.
     /// Product-level inventory is attached by the list handler because Inventory has no
     /// inverse Product navigation in the current model. Exposed so tests can inspect the
     /// query shape without opening a connection.
     /// </summary>
     public static IQueryable<AdminProductListItemDto> ProjectAdminProducts(IQueryable<Product> products) =>
         products
-            .OrderBy(product => product.Id)
             .Select(product => new AdminProductListItemDto(
                 product.Id,
                 product.Title,
                 product.Brand,
                 product.CategoryId,
-                product.Category.Slug,
-                product.Category.Name,
+                product.Category == null ? null : product.Category.Slug,
+                product.Category == null ? null : product.Category.Name,
                 product.AudienceId,
                 product.Audience.Code,
                 product.Price,

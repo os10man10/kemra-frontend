@@ -7,8 +7,11 @@ using Microsoft.AspNetCore.Identity;
 namespace Kemra.Api;
 
 /// <summary>
-/// Per-request Owner session validation. Cookie role claims are not trusted; user existence,
-/// lockout/disabled state, current Owner role, and security stamp are rechecked without exposing details.
+/// Per-request session validation. Cookie role claims are not trusted; user existence,
+/// lockout/disabled state and security stamp are rechecked in the database. Cookie validation
+/// does not reject a valid non-Owner; Owner-only access is enforced by the OwnerOnly
+/// authorization policy (403). Invalid/unknown/locked-out/stale sessions are rejected (401).
+/// Nothing is exposed.
 /// </summary>
 public static class AdminOwnerSessionValidator
 {
@@ -21,18 +24,22 @@ public static class AdminOwnerSessionValidator
             var services = context.HttpContext.RequestServices;
             var userManager = services.GetRequiredService<UserManager<ApplicationUser>>();
 
-            var authorized = await TryAuthorizeOwnerAsync(context.Principal, userManager);
-            if (!authorized.Success || authorized.User is null)
+            // Cookie validation verifies a real, non-locked-out user with a matching security
+            // stamp. A valid authenticated NON-Owner is NOT rejected here; Owner-only endpoints
+            // are enforced separately by the OwnerOnly authorization policy, which yields 403
+            // for authenticated non-Owners (and 401 only for invalid/unknown/stale sessions).
+            var session = await TryValidateSessionAsync(context.Principal, userManager);
+            if (!session.Success || session.User is null)
             {
                 await RejectAsync(context);
                 return;
             }
 
             // Rebuild a fresh principal from current server-side state using the supported
-            // IUserClaimsPrincipalFactory; Owner is rechecked in DB. Renew the protected cookie.
+            // IUserClaimsPrincipalFactory; roles are rechecked in DB. Renew the protected cookie.
             // If reconstruction fails, the catch below rejects the principal (fail closed).
             var principalFactory = services.GetRequiredService<IUserClaimsPrincipalFactory<ApplicationUser>>();
-            var refreshedPrincipal = await principalFactory.CreateAsync(authorized.User);
+            var refreshedPrincipal = await principalFactory.CreateAsync(session.User);
             context.ReplacePrincipal(refreshedPrincipal);
             context.ShouldRenew = true;
         }
@@ -51,6 +58,31 @@ public static class AdminOwnerSessionValidator
     }
 
     public static async Task<(bool Success, ApplicationUser? User)> TryAuthorizeOwnerAsync(
+        ClaimsPrincipal? principal,
+        UserManager<ApplicationUser> userManager)
+    {
+        // Full Owner check: valid session AND current database Owner role. Used for Owner-only
+        // operations; non-Owners are still rejected here. Session-only validation is separate.
+        var session = await TryValidateSessionAsync(principal, userManager);
+        if (!session.Success || session.User is null)
+        {
+            return (false, null);
+        }
+
+        // Recheck current database role membership; a stale Owner cookie role is insufficient.
+        if (!await userManager.IsInRoleAsync(session.User, AdminRoles.Owner))
+        {
+            return (false, null);
+        }
+
+        return (true, session.User);
+    }
+
+    /// <summary>
+    /// Session-only validation (NO Owner-role check): authenticated + known user + not locked
+    /// out + matching security stamp. Owner enforcement is left to the authorization policy.
+    /// </summary>
+    public static async Task<(bool Success, ApplicationUser? User)> TryValidateSessionAsync(
         ClaimsPrincipal? principal,
         UserManager<ApplicationUser> userManager)
     {
@@ -84,12 +116,6 @@ public static class AdminOwnerSessionValidator
         if (string.IsNullOrEmpty(cookieSecurityStamp)
             || string.IsNullOrEmpty(currentSecurityStamp)
             || !string.Equals(cookieSecurityStamp, currentSecurityStamp, StringComparison.Ordinal))
-        {
-            return (false, null);
-        }
-
-        // Recheck current database role membership; a stale Owner cookie role is insufficient.
-        if (!await userManager.IsInRoleAsync(user, AdminRoles.Owner))
         {
             return (false, null);
         }

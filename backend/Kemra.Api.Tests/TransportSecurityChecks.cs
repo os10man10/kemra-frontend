@@ -49,10 +49,11 @@ public static class TransportSecurityChecks
 
         await withAppAsync("Production", async (app, client) =>
         {
-            await checkAsync("Production emits HSTS header on HTTPS responses for non-loopback hosts", async () =>
+            await checkAsync("Production emits HSTS for HTTPS forwarded by a trusted proxy", async () =>
             {
                 using var request = new HttpRequestMessage(HttpMethod.Get, HealthEndpoints.Route);
                 request.Headers.Host = "example.test";
+                request.Headers.TryAddWithoutValidation("X-Forwarded-Proto", "https");
                 using var response = await client.SendAsync(request);
                 return response.StatusCode == HttpStatusCode.OK
                     && response.Headers.TryGetValues("Strict-Transport-Security", out var values)

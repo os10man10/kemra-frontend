@@ -25,3 +25,10 @@ dist-ssr
 *.njsproj
 *.sln
 *.sw?
+
+# Local build and diagnostic outputs
+/.build-check/
+/output/
+/backend/.audit-*/
+/backend/Kemra.Api/output/
+/backend/Kemra.Api.Tests/output/

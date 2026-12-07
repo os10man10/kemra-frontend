@@ -7,6 +7,7 @@ using Kemra.Api.Tests;
 using Microsoft.AspNetCore.Builder;
 using Microsoft.AspNetCore.Hosting.Server;
 using Microsoft.AspNetCore.Hosting.Server.Features;
+using Microsoft.AspNetCore.HttpsPolicy;
 using Microsoft.Extensions.DependencyInjection;
 
 // Dependency-free smoke test: no test framework packages are available in the local
@@ -16,6 +17,7 @@ var failures = new List<string>();
 // Optional individual suite selection. Validate before starting any app or accessing a database.
 const string P2SqlSuite = "admin-product-p2-sql";
 const string P2DeleteSqlSuite = "admin-product-delete-sql";
+const string Phase2FinalSuite = "phase2-final";
 const string P1UnitSuite = "admin-product-p1-unit";
 const string P2UnitSuite = "admin-product-p2-unit";
 const string CategorySqlSuite = "admin-category-sql";
@@ -29,6 +31,7 @@ const string AdminOwnerSessionSuite = "admin-owner-session";
 const string AdminReadinessSuite = "admin-readiness";
 const string AdminCatalogIntegritySuite = "admin-catalog-integrity";
 const string SmokeIsolationSuite = "admin-smoke-isolation";
+const string DisposableOwnerCsrfSuite = "disposable-owner-csrf";
 const string TestSelectorDispatchSuite = "test-selector-dispatch";
 const string KemraHttpE2ESuite = "admin-kemra-http-e2e";
 string? selectedSuite = null;
@@ -81,8 +84,10 @@ if (selectedSuite is not null
     && !string.Equals(selectedSuite, AdminReadinessSuite, StringComparison.Ordinal)
     && !string.Equals(selectedSuite, AdminCatalogIntegritySuite, StringComparison.Ordinal)
     && !string.Equals(selectedSuite, SmokeIsolationSuite, StringComparison.Ordinal)
+    && !string.Equals(selectedSuite, DisposableOwnerCsrfSuite, StringComparison.Ordinal)
     && !string.Equals(selectedSuite, TestSelectorDispatchSuite, StringComparison.Ordinal)
-    && !string.Equals(selectedSuite, KemraHttpE2ESuite, StringComparison.Ordinal))
+    && !string.Equals(selectedSuite, KemraHttpE2ESuite, StringComparison.Ordinal)
+    && !string.Equals(selectedSuite, Phase2FinalSuite, StringComparison.Ordinal))
 {
     Console.Error.WriteLine("Unknown test suite. Supported suites: admin-product-p2-sql, admin-product-delete-sql, admin-product-p1-unit, admin-product-p2-unit, admin-category-sql, admin-collection-sql, admin-sql-gate-policy, admin-catalog-phase-1-4c-sql, transport-security, admin-catalog-http-contract, admin-catalog-public-sql, admin-owner-session, admin-readiness, admin-catalog-integrity, admin-smoke-isolation.");
     return 1;
@@ -128,13 +133,15 @@ async Task WithAppAsync(
     Action<WebApplication>? configure = null,
     string[]? extraArgs = null)
 {
+    // API behavior suites use HTTP; only the dedicated transport suite exercises HTTPS.
+    // This keeps ordinary endpoint tests independent of machine certificate setup.
+    var keyDirectory = Path.Combine(Path.GetTempPath(), $"kemra-smoke-dp-{Guid.NewGuid():N}");
+    Directory.CreateDirectory(keyDirectory);
+
     var args = new List<string>
     {
         "--environment", environment,
-        // Secure cookies are never sent over plain http by the .NET cookie jar. Test apps
-        // therefore use the local development certificate over https. Kestrel rejects
-        // dynamic ports with the "localhost" host name, so bind the loopback IP directly.
-        "--urls", "https://127.0.0.1:0",
+        "--urls", "http://127.0.0.1:0",
         "--contentRoot", apiContentRoot,
         // Test process only: even the default provider configuration must not depend on
         // Windows Event Log access. SmokeIsolationChecks also clears the provider list.
@@ -168,11 +175,6 @@ async Task WithAppAsync(
 
     // Per-app temporary key directory. The hosting startup below reads these values while
     // WebApplication.CreateBuilder is still running, before KemraApi.CreateApp calls Build.
-    var keyDirectory = Path.Combine(
-        Path.GetTempPath(),
-        $"kemra-smoke-dp-{Guid.NewGuid():N}");
-    Directory.CreateDirectory(keyDirectory);
-
     Environment.SetEnvironmentVariable(
         SmokeDataProtectionStartup.HostingStartupSetting,
         SmokeDataProtectionStartup.TestAssemblyName);
@@ -195,16 +197,19 @@ async Task WithAppAsync(
             throw new InvalidOperationException("Kestrel did not report a bound address.");
         }
 
-        // Test-only certificate acceptance: the harness never changes the machine trust
-        // store and never writes a certificate or secret into the repository.
-        using var client = new HttpClient(new HttpClientHandler
-        {
-            ServerCertificateCustomValidationCallback = (_, _, _, _) => true
-        })
+        using var client = new HttpClient()
         {
             BaseAddress = new Uri(boundAddress)
         };
-        await runChecks(app, client);
+        try
+        {
+            await runChecks(app, client);
+        }
+        catch (Exception exception)
+        {
+            failures.Add($"{environment} smoke request: {exception.GetType().Name}: {exception.Message}");
+            Console.WriteLine($"FAIL  {environment} smoke request: {exception}");
+        }
     }
     finally
     {
@@ -260,7 +265,7 @@ async Task WithHttpAndHttpsAppAsync(
     var args = new List<string>
     {
         "--environment", environment,
-        "--urls", $"http://127.0.0.1:0;https://127.0.0.1:{httpsPort}",
+        "--urls", "http://127.0.0.1:0",
         "--HttpsRedirection:HttpsPort", httpsPort.ToString(),
         "--contentRoot", apiContentRoot,
         "--Logging:EventLog:LogLevel:Default=None"
@@ -292,23 +297,24 @@ async Task WithHttpAndHttpsAppAsync(
     WebApplication? app = null;
     try
     {
-        app = KemraApi.CreateApp(args.ToArray());
+        app = KemraApi.CreateApp(
+            args.ToArray(),
+            services => services.AddHttpsRedirection(options => options.HttpsPort = httpsPort));
         await app.StartAsync();
 
         var addresses = app.Services.GetRequiredService<IServer>()
             .Features.Get<IServerAddressesFeature>()?.Addresses.ToArray() ?? [];
         var httpAddress = addresses.FirstOrDefault(a => a.StartsWith("http://", StringComparison.OrdinalIgnoreCase));
-        var httpsAddress = addresses.FirstOrDefault(a => a.StartsWith("https://", StringComparison.OrdinalIgnoreCase));
-        if (string.IsNullOrWhiteSpace(httpAddress) || string.IsNullOrWhiteSpace(httpsAddress))
+        if (string.IsNullOrWhiteSpace(httpAddress))
         {
-            throw new InvalidOperationException("Kestrel did not report both HTTP and HTTPS addresses.");
+            throw new InvalidOperationException("Kestrel did not report an HTTP address.");
         }
 
-        using var httpsClient = new HttpClient(new HttpClientHandler
-        {
-            ServerCertificateCustomValidationCallback = (_, _, _, _) => true
-        })
-        { BaseAddress = new Uri(httpsAddress) };
+        // The app sits behind a TLS-terminating proxy in deployment. Exercise the app's
+        // trusted forwarded-scheme handling without requiring an OS-installed test cert.
+        using var httpsClient = new HttpClient(new HttpClientHandler { AllowAutoRedirect = false })
+        { BaseAddress = new Uri(httpAddress) };
+        httpsClient.DefaultRequestHeaders.TryAddWithoutValidation("X-Forwarded-Proto", "https");
 
         using var httpClient = new HttpClient(new HttpClientHandler
         {
@@ -316,7 +322,15 @@ async Task WithHttpAndHttpsAppAsync(
         })
         { BaseAddress = new Uri(httpAddress) };
 
-        await runChecks(httpClient, httpsClient);
+        try
+        {
+            await runChecks(httpClient, httpsClient);
+        }
+        catch (Exception exception)
+        {
+            failures.Add($"{environment} HTTP/forwarded-scheme smoke request: {exception.GetType().Name}: {exception.Message}");
+            Console.WriteLine($"FAIL  {environment} HTTP/forwarded-scheme smoke request: {exception.GetType().Name}: {exception.Message}");
+        }
     }
     finally
     {
@@ -469,6 +483,20 @@ if (string.Equals(selectedSuite, SmokeIsolationSuite, StringComparison.Ordinal))
     return Complete();
 }
 
+if (string.Equals(selectedSuite, DisposableOwnerCsrfSuite, StringComparison.Ordinal))
+{
+    // Explicit test-only disposable connection; never a fallback; never printed.
+    var disposable = Environment.GetEnvironmentVariable(SqlTestConnectionGate.DisposableTestConnectionSetting);
+    await DisposableOwnerCsrfChecks.RunAsync(CheckAsync, disposable);
+    return Complete();
+}
+
+if (string.Equals(selectedSuite, Phase2FinalSuite, StringComparison.Ordinal))
+{
+    var disposable = Environment.GetEnvironmentVariable(SqlTestConnectionGate.DisposableTestConnectionSetting);
+    await Phase2FinalChecks.RunAsync(CheckAsync, disposable);
+    return Complete();
+}
 if (string.Equals(selectedSuite, CatalogSqlSuite, StringComparison.Ordinal))
 {
     // Explicit read-only SQL selector; never part of default non-SQL execution. Isolated:
@@ -480,12 +508,15 @@ if (string.Equals(selectedSuite, CatalogSqlSuite, StringComparison.Ordinal))
 
 // Default full-suite mode retains the original order: pure model checks run first.
 await CatalogModelChecks.RunAsync(CheckAsync);
+await CatalogModelChecks.RunHierarchyAsync(CheckAsync);
 await InventoryModelChecks.RunAsync(CheckAsync);
 await OrderModelChecks.RunAsync(CheckAsync);
 await IdentityModelChecks.RunAsync(CheckAsync);
 await BannerModelChecks.RunAsync(CheckAsync);
 await StoreSettingsModelChecks.RunAsync(CheckAsync);
 await DiscountModelChecks.RunAsync(CheckAsync);
+await MediaUploadValidatorChecks.RunAsync(CheckAsync);
+await LocalMediaStorageChecks.RunAsync(CheckAsync);
 await OwnerProvisioningChecks.RunAsync(CheckAsync);
 
 // Harness-only auth checks add a test scheme and probe endpoint to a test app instance.

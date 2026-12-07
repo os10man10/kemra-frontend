@@ -241,7 +241,8 @@ public static class CatalogModelChecks
                     typeof(Category),
                     new[] { "CategoryId" },
                     new[] { "Id" },
-                    required: true,
+                    // Category is optional; when set, the FK still restricts category deletion.
+                    required: false,
                     deleteBehavior: DeleteBehavior.Restrict)
                 && HasForeignKey(
                     product,
@@ -425,6 +426,32 @@ public static class CatalogModelChecks
         });
     }
 
+    /// <summary>Department hierarchy: products in descendants appear on main; division-only listing; visibility inheritance.</summary>
+    public static async Task RunHierarchyAsync(Func<string, Func<Task<bool>>, Task> checkAsync)
+    {
+        await checkAsync("PublishedProducts applies CategorySlugs for descendant matching", () =>
+        {
+            using var ctx = CreateContext();
+            var sql = CatalogQueries.PublishedProducts(ctx, new CatalogProductFilter(CategorySlugs: new[] { "main", "child" })).ToQueryString();
+            return Task.FromResult(sql.Contains("child", StringComparison.OrdinalIgnoreCase));
+        });
+        await checkAsync("hierarchy-aware category filter does not intersect descendants with the root slug", () =>
+        {
+            using var ctx = CreateContext();
+            var sql = CatalogQueries.PublishedProducts(ctx, new CatalogProductFilter(
+                CategorySlug: "main",
+                CategorySlugs: new[] { "main", "child" })).ToQueryString();
+            var whereClause = sql.Split("WHERE", StringSplitOptions.None).Last();
+            return Task.FromResult(
+                sql.Contains("child", StringComparison.OrdinalIgnoreCase)
+                && !whereClause.Contains("= N'main'", StringComparison.OrdinalIgnoreCase));
+        });
+        await checkAsync("VisiblePublishedProduct checks parent visibility", () =>
+        {
+            var expr = CatalogQueries.VisiblePublishedProduct.ToString();
+            return Task.FromResult(expr.Contains("Parent", StringComparison.Ordinal) && expr.Contains("IsVisible", StringComparison.Ordinal));
+        });
+    }
     private static KemraDbContext CreateContext()
     {
         var options = new DbContextOptionsBuilder<KemraDbContext>()
@@ -445,7 +472,11 @@ public static class CatalogModelChecks
             .OrderBy(signature => signature, StringComparer.Ordinal)
             .ToArray();
 
-        return actual.SequenceEqual(wanted);
+        // Required checks must ALL be present with exact name + expression, but the entity may
+        // legitimately carry additional checks (e.g. CK_Categories_ParentId_NotSelf,
+        // CK_Products_PublicationStatus). Assert precise subset/containment, not exact-set equality;
+        // do not weaken to "some check exists". No production model/migration change.
+        return wanted.All(expectedCheck => actual.Contains(expectedCheck, StringComparer.Ordinal));
     }
 
     private static string CheckSignature(string name, string sql) => $"{name}|{sql}";

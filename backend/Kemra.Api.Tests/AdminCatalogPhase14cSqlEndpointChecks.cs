@@ -363,32 +363,38 @@ public static class AdminCatalogPhase14cSqlEndpointChecks
                         productIds.Add(p2.Id);
                     }
 
-                    using var request = new HttpRequestMessage(HttpMethod.Get, AdminCatalogEndpoints.ProductsRoute);
+                    using var request = new HttpRequestMessage(
+                        HttpMethod.Get,
+                        AdminCatalogEndpoints.ProductsRoute + "?page=1&pageSize=50");
                     request.Headers.Add(TestAuthHandler.RoleHeader, AdminRoles.Owner);
                     using var response = await client.SendAsync(request);
 
                     testPassed = response.StatusCode == HttpStatusCode.OK;
                     if (testPassed)
                     {
-                        var list = await response.Content.ReadFromJsonAsync<List<AdminProductListItemDto>>();
-                        if (list is null)
+                        var page = await response.Content.ReadFromJsonAsync<AdminProductListPageDto>();
+                        if (page is null)
                         {
                             testPassed = false;
                         }
                         else
                         {
-                            var ours = list.Where(p => productIds.Contains(p.Id)).OrderBy(p => p.Id).ToList();
+                            var list = page.Items;
+                            var ours = list.Where(p => productIds.Contains(p.Id)).OrderByDescending(p => p.Id).ToList();
                             testPassed = ours.Count == 2
-                                && ours[0].Id == productIds.Min()
-                                && ours[1].Id == productIds.Max()
+                                && ours[0].Id == productIds.Max()
+                                && ours[1].Id == productIds.Min()
                                 && ours.Any(p => p.PublicationStatus == "draft")
                                 && ours.Any(p => p.PublicationStatus == "archived")
                                 && ours.All(p => p.CategoryId == categoryId!.Value)
-                                && ours.All(p => p.AudienceId == AudienceIds.NotSpecified);
+                                && ours.All(p => p.AudienceId == AudienceIds.NotSpecified)
+                                && page.Page == 1
+                                && page.PageSize == 50
+                                && page.Total >= ours.Count;
 
-                            // Verify overall list is ordered by Id.
+                            // Verify the returned page is stable, newest-first.
                             var ids = list.Select(p => p.Id).ToList();
-                            testPassed = testPassed && ids.SequenceEqual(ids.OrderBy(i => i));
+                            testPassed = testPassed && ids.SequenceEqual(ids.OrderByDescending(i => i));
                         }
                     }
                 }

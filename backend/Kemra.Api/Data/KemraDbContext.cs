@@ -11,6 +11,10 @@ namespace Kemra.Api.Data;
 /// </summary>
 public sealed class KemraDbContext : IdentityDbContext<ApplicationUser, ApplicationRole, int>
 {
+    /// <summary>Maximum length for a marketing collection description.</summary>
+    public const int CollectionDescriptionMaxLength = 4000;
+    public const int CategoryDescriptionMaxLength = 4000;
+
     public KemraDbContext(DbContextOptions<KemraDbContext> options)
         : base(options)
     {
@@ -116,6 +120,7 @@ public sealed class KemraDbContext : IdentityDbContext<ApplicationUser, Applicat
             entity.Property(category => category.Id).UseIdentityColumn();
             entity.Property(category => category.Slug).IsRequired().HasMaxLength(128);
             entity.Property(category => category.Name).IsRequired().HasMaxLength(128);
+            entity.Property(category => category.Description).HasMaxLength(CategoryDescriptionMaxLength);
 
             entity.HasIndex(category => category.Slug).IsUnique();
             entity.HasIndex(category => category.ParentId);
@@ -123,6 +128,13 @@ public sealed class KemraDbContext : IdentityDbContext<ApplicationUser, Applicat
             entity.HasOne(category => category.Parent)
                 .WithMany(category => category.Children)
                 .HasForeignKey(category => category.ParentId)
+                .OnDelete(DeleteBehavior.Restrict);
+
+            entity.HasIndex(category => category.ImageMediaAssetId);
+
+            entity.HasOne(category => category.Image)
+                .WithMany()
+                .HasForeignKey(category => category.ImageMediaAssetId)
                 .OnDelete(DeleteBehavior.Restrict);
 
         });
@@ -140,8 +152,16 @@ public sealed class KemraDbContext : IdentityDbContext<ApplicationUser, Applicat
             entity.Property(collection => collection.Id).UseIdentityColumn();
             entity.Property(collection => collection.Slug).IsRequired().HasMaxLength(128);
             entity.Property(collection => collection.Name).IsRequired().HasMaxLength(128);
+            entity.Property(collection => collection.Description).HasMaxLength(CollectionDescriptionMaxLength);
 
             entity.HasIndex(collection => collection.Slug).IsUnique();
+
+            entity.HasIndex(collection => collection.ImageMediaAssetId);
+
+            entity.HasOne(collection => collection.Image)
+                .WithMany()
+                .HasForeignKey(collection => collection.ImageMediaAssetId)
+                .OnDelete(DeleteBehavior.Restrict);
 
         });
     }
@@ -187,9 +207,13 @@ public sealed class KemraDbContext : IdentityDbContext<ApplicationUser, Applicat
             entity.HasIndex(product => product.AudienceId);
             entity.HasIndex(product => product.PublicationStatus);
 
+            // Optional category: a null CategoryId is a valid uncategorized product.
+            // When set, the foreign key still references an existing category and
+            // deletion of a referenced category is restricted.
             entity.HasOne(product => product.Category)
                 .WithMany(category => category.Products)
                 .HasForeignKey(product => product.CategoryId)
+                .IsRequired(false)
                 .OnDelete(DeleteBehavior.Restrict);
 
             entity.HasOne(product => product.Audience)
@@ -364,6 +388,7 @@ public sealed class KemraDbContext : IdentityDbContext<ApplicationUser, Applicat
             entity.Property(media => media.Kind).IsRequired().HasMaxLength(16);
             entity.Property(media => media.MimeType).IsRequired().HasMaxLength(128);
             entity.Property(media => media.Checksum).IsRequired().HasMaxLength(128);
+            entity.Property(media => media.AltText).HasMaxLength(256);
 
             entity.HasIndex(media => new { media.StorageProvider, media.StorageKey }).IsUnique();
         });

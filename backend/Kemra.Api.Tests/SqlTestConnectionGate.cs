@@ -14,6 +14,96 @@ internal static class SqlTestConnectionGate
     internal const string DocumentedTestDatabase = "KemraMigrationCheck_20261126";
     internal const string RequiredDataSource = "DESKTOP-OJ3U2B4";
 
+    // ---- Strictly isolated disposable-LocalDB test-only path (separate from the gate above). ----
+    /// <summary>Explicit test-only env var; no fallback to application ConnectionStrings:Kemra.</summary>
+    internal const string DisposableTestConnectionSetting = "KEMRA_DISPOSABLE_LOCALDB_TEST_CONNECTION";
+    /// <summary>Exact required LocalDB instance name (normalized). No other LocalDB instance is accepted.</summary>
+    internal const string DisposableLocalDbInstance = "(localdb)\\KEMRA-P1-Verify";
+    /// <summary>Disposable databases must start with this prefix; nothing else is accepted.</summary>
+    internal const string DisposableDatabasePrefix = "Kemra_Phase1_";
+
+    /// <summary>
+    /// Test-only acceptance for a genuinely isolated SQL Server LocalDB instance created for this
+    /// phase. Fail-closed: accepts ONLY <see cref="DisposableLocalDbInstance"/> +
+    /// <see cref="DisposableDatabasePrefix"/>, integrated auth, no username/password, no remote
+    /// server, no other LocalDB instance, no forbidden/existing database, and NO fallback.
+    /// Requires an explicitly supplied dedicated connection string; nothing is read from app config.
+    /// The original <see cref="Evaluate"/> gate is unchanged and still rejects this target.
+    /// </summary>
+    internal static SqlTestConnectionGateResult EvaluateDisposableLocalDb(string? dedicatedConnection)
+    {
+        if (string.IsNullOrWhiteSpace(dedicatedConnection))
+        {
+            return SqlTestConnectionGateResult.Reject($"{DisposableTestConnectionSetting} is not configured");
+        }
+
+        SqlConnectionStringBuilder builder;
+        try
+        {
+            builder = new SqlConnectionStringBuilder(dedicatedConnection);
+        }
+        catch (ArgumentException)
+        {
+            return SqlTestConnectionGateResult.Reject($"{DisposableTestConnectionSetting} is not a valid SQL connection setting");
+        }
+
+        // DataSource: exact normalized match for the one disposable LocalDB instance.
+        var dataSource = NormalizeLocalDbDataSource(builder.DataSource);
+        if (!string.Equals(dataSource, DisposableLocalDbInstance, StringComparison.OrdinalIgnoreCase))
+        {
+            return SqlTestConnectionGateResult.Reject($"DataSource must be exactly {DisposableLocalDbInstance}");
+        }
+
+        // Database: required disposable prefix; reject forbidden/existing/empty.
+        var database = builder.InitialCatalog?.Trim() ?? string.Empty;
+        if (database.Length == 0
+            || !database.StartsWith(DisposableDatabasePrefix, StringComparison.OrdinalIgnoreCase))
+        {
+            return SqlTestConnectionGateResult.Reject($"database must start with {DisposableDatabasePrefix}");
+        }
+        if (string.Equals(database, DocumentedTestDatabase, StringComparison.OrdinalIgnoreCase)
+            || string.Equals(database, "KemraDev", StringComparison.OrdinalIgnoreCase)
+            || string.Equals(database, "master", StringComparison.OrdinalIgnoreCase)
+            || string.Equals(database, "tempdb", StringComparison.OrdinalIgnoreCase)
+            || string.Equals(database, "model", StringComparison.OrdinalIgnoreCase)
+            || string.Equals(database, "msdb", StringComparison.OrdinalIgnoreCase))
+        {
+            return SqlTestConnectionGateResult.Reject("forbidden or system database name");
+        }
+
+        // Integrated auth only; no credentials.
+        if (!builder.IntegratedSecurity)
+        {
+            return SqlTestConnectionGateResult.Reject("IntegratedSecurity must be true");
+        }
+        if (!string.IsNullOrWhiteSpace(builder.UserID) || !string.IsNullOrWhiteSpace(builder.Password))
+        {
+            return SqlTestConnectionGateResult.Reject("SQL username/password must not be supplied");
+        }
+
+        // No attached-file database; keep it strictly server-managed disposable.
+        if (!string.IsNullOrWhiteSpace(builder.AttachDBFilename))
+        {
+            return SqlTestConnectionGateResult.Reject("AttachDBFilename is not allowed");
+        }
+
+        return SqlTestConnectionGateResult.Accept(dedicatedConnection);
+    }
+
+    /// <summary>Trim + lowercase + collapse separators so (LocalDB)\Name variants compare safely.</summary>
+    private static string NormalizeLocalDbDataSource(string? dataSource)
+    {
+        var trimmed = (dataSource ?? string.Empty).Trim();
+        // accept '(localdb)\X' / '(LocalDB)\X' / '(localdb)/X' spacing variants
+        var s = trimmed.Replace("/", "\\", StringComparison.Ordinal);
+        // remove optional leading pipe etc.? no — keep strict; only normalize case + duplicate backslashes
+        while (s.Contains("\\\\", StringComparison.Ordinal))
+        {
+            s = s.Replace("\\\\", "\\", StringComparison.Ordinal);
+        }
+        return s;
+    }
+
     internal static SqlTestConnectionGateResult Evaluate(string? dedicatedConnection)
     {
         if (string.IsNullOrWhiteSpace(dedicatedConnection))

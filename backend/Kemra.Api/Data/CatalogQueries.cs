@@ -9,7 +9,8 @@ public sealed record CatalogProductFilter(
     string? Search = null,
     string? CategorySlug = null,
     string? CollectionSlug = null,
-    string? AudienceCode = null);
+    string? AudienceCode = null,
+    IReadOnlyCollection<string>? CategorySlugs = null);
 
 /// <summary>
 /// Shared no-tracking queries for the public catalog. These methods only build queries;
@@ -22,19 +23,21 @@ public static class CatalogQueries
     public const int MaxPageSize = 50;
 
     /// <summary>
-    /// Public products must be published, belong to a visible category, and either have no
-    /// variants or have at least one active variant. Products whose only variants are inactive
-    /// are not sellable. The expression is exposed so tests can verify the rule without
-    /// writing rows to the database.
+    /// Public products must be published, have no category or a visible category, and either
+    /// have no variants or have at least one active variant. Products whose only variants are
+    /// inactive are not sellable. Uncategorized (category-independent) products remain
+    /// eligible. The expression is exposed so tests can verify the rule without writing rows.
     /// </summary>
     public static readonly Expression<Func<Product, bool>> VisiblePublishedProduct =
         product => product.PublicationStatus == PublishedStatus
-            && product.Category.IsVisible
+            && (product.Category == null
+                || (product.Category.IsVisible && (product.Category.Parent == null || product.Category.Parent.IsVisible)))
             && (!product.Variants.Any() || product.Variants.Any(variant => variant.IsActive));
 
     public static IQueryable<Category> VisibleCategories(KemraDbContext db) =>
         db.Categories
             .AsNoTracking()
+            .Include(category => category.Image)
             .Where(category => category.IsVisible);
 
     public static IQueryable<Product> PublishedProducts(KemraDbContext db, CatalogProductFilter filter)
@@ -54,10 +57,19 @@ public static class CatalogQueries
                 || (product.Brand != null && product.Brand.Contains(term)));
         }
 
-        if (!string.IsNullOrWhiteSpace(filter.CategorySlug))
+        // When a hierarchy-aware slug set is supplied, it already contains the selected
+        // category and descendants. Applying the root slug as well would exclude children.
+        if (filter.CategorySlugs is not { Count: > 0 } && !string.IsNullOrWhiteSpace(filter.CategorySlug))
         {
             var slug = filter.CategorySlug.Trim();
-            query = query.Where(product => product.Category.Slug == slug);
+            query = query.Where(product => product.Category != null && product.Category.Slug == slug);
+        }
+
+        // Department listing: products assigned to the department itself OR any of its descendants.
+        if (filter.CategorySlugs is { Count: > 0 } categorySlugs)
+        {
+            var slugs = categorySlugs.Select(s => s.Trim()).ToList();
+            query = query.Where(product => product.Category != null && slugs.Contains(product.Category.Slug));
         }
 
         if (!string.IsNullOrWhiteSpace(filter.CollectionSlug))

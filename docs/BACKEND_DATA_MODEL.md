@@ -1,11 +1,11 @@
 # تصميم بيانات باك إند Kemra
 
-**الحالة:** تصميم معتمد مبدئيًا؛ شريحة الكتالوج (11 جدولًا) وشريحة المخزون (`Inventory` و`InventoryMovements`) وشريحة مخطط الطلبات (`Orders`, `OrderCustomerSnapshots`, `OrderItems`, `OrderEvents`) وشريحة Identity السبعة لحسابات الأدمن وشريحة `Banners` (جدول واحد) وشريحة `StoreSettings` (جدول واحد) وشريحة `Discounts` (جدول واحد) منفّذت كنماذج EF Core و7 migrations مصدرية، أي 27 جدولًا؛ وبقية الجداول غير منفذة. وُثّق تطبيق السلسلة الكاملة والرجوع على قاعدة مؤقتة ثم حُذفت، بينما تبقى `KemraDev` عند `20261125170935_InitialCatalog` فقط بـ11 جدول كتالوج و5 صفوف `Audiences`
+**الحالة:** تصميم معتمد مبدئيًا؛ شريحة الكتالوج (11 جدولًا) وشريحة المخزون (`Inventory` و`InventoryMovements`) وشريحة مخطط الطلبات (`Orders`, `OrderCustomerSnapshots`, `OrderItems`, `OrderEvents`) وشريحة Identity السبعة لحسابات الأدمن وشريحة `Banners` (جدول واحد) وشريحة `StoreSettings` (جدول واحد) وشريحة `Discounts` (جدول واحد) منفّذة كنماذج EF Core و11 migration مصدرية، أي 27 جدولًا؛ وبقية الجداول غير منفذة. تحقّق في 4 ديسمبر 2026 أن سجل `KemraDev` يحتوي الـ10 migrations السابقة حتى `20261203131857_AddCategoryCollectionMedia`؛ migration وصف القسم `20261204153714_AddCategoryDescription` جديدة ولم تُطبّق بعد.
 **التقنية:** C# / ASP.NET Core Web API / SQL Server / Entity Framework Core  
 **العملة الافتراضية:** EGP، مع حفظ كود العملة في كل طلب  
 **آخر تحديث:** 26 نوفمبر 2026
 
-**تحقق Migrations:** طُبقت الـ7 migrations كاملة ثم رُجعت إلى `0` على `KemraMigrationCheck_20261126` وحدها، ثم حُذفت القاعدة. لم تتغير `KemraDev`، ولا يوجد إعداد اتصال دائم، وهذا التحقق لا يسمح بتطبيق الـmigrations عليها.
+**تحقق Migrations:** طُبقت الـ10 migrations كاملة على قاعدة LocalDB مؤقتة وفريدة لاختبار التكامل، ثم حُذفت القاعدة والـinstance. قُرئ سجل `KemraDev` فقط وتأكد أن الـ10 migrations مطبقة؛ لم تُجرَ أي كتابة على القاعدة خلال هذا التحقق.
 
 هذا الملف يشرح نموذج البيانات المقترح لمتجر Kemra. بُنيت منه شريحة الكتالوج (11 جدولًا) وشريحة المخزون (جدولان) وشريحة مخطط الطلبات (4 جداول) وشريحة Identity السبعة وشريحة `Banners` (جدول واحد) وشريحة `StoreSettings` (جدول واحد) وشريحة `Discounts` (جدول واحد) في `backend/Kemra.Api/Data/KemraDbContext.cs`، مع migrations مصدرية في `backend/Kemra.Api/Data/Migrations/20261125170935_InitialCatalog.cs` و`backend/Kemra.Api/Data/Migrations/20261126085452_AddInventory.cs` و`backend/Kemra.Api/Data/Migrations/20261126091354_AddOrders.cs` و`backend/Kemra.Api/Data/Migrations/20261126094417_AddAdminIdentity.cs` و`backend/Kemra.Api/Data/Migrations/20261126100543_AddBanners.cs` و`backend/Kemra.Api/Data/Migrations/20261126103037_AddStoreSettings.cs` و`backend/Kemra.Api/Data/Migrations/20261126105638_AddDiscounts.cs`؛ وجود الملفات لا يثبت تطبيقها على `KemraDev`، والتحقق تم على قاعدة مؤقتة. هذه شرائح مخطط فقط من ناحية الخدمات: لا checkout ولا خدمات ولا حجز مخزون ولا منطق idempotency أو إشعارات أو دفع، ولا تسجيل دخول حقيقي أو بيانات حسابات (سُجّلت البنية الأساسية للمصادقة والسياسة في الخطوة 1b من المرحلة 3)، ولا رفع وسائط أو واجهات للبنرات أو خدمة إعدادات أو خدمة خصومات أو ربط بالواجهة. واجهات الكتالوج العامة أُضيفت مبكرًا ضمن المرحلة 5 ولا تُحسب إنجازًا للمرحلة 2. بقية الجداول في هذا الملف لم تُنفّذ بعد. خارطة المراحل التنفيذية في [BACKEND_ROADMAP.md](BACKEND_ROADMAP.md)، وخارطة لوحة الأدمن الأمامية في [ADMIN_SHOPIFY_ROADMAP.md](ADMIN_SHOPIFY_ROADMAP.md).
 
@@ -26,7 +26,7 @@
 | الجدول | الغرض والحقول الأساسية |
 |---|---|
 | Audiences | قائمة الجمهور الثابتة ورموزها وتسمياتها؛ الجمهور مستقل عن التصنيف. |
-| Categories | Id, Slug, Name, IsVisible, IsComingSoon, Position, ParentId?. تُمكّن إضافة تصنيفات من الأدمن. |
+| Categories | Id, Slug, Name, Description?, IsVisible, IsComingSoon, Position, ParentId?. الوصف الاختياري (حتى 4000 حرف) يظهر في قسم الصفحة الرئيسية وصفحة التصنيف. تُمكّن إضافة أقسام وفئات فرعية من الأدمن. |
 | Collections | Id, Slug, Name, NavigationEnabled, HomeEnabled, Position. مجموعات عرض مستقلة عن التصنيف. |
 | Products | CategoryId, AudienceId, Title, Description, Brand, الأسعار الحالية، بيانات SEO، tags، حالة النشر، RowVersion، ومصدر اختياري للاستيراد. |
 | ProductCollections | علاقة many-to-many بين المنتج والكوليكشن. المفتاح الأساسي (ProductId, CollectionId). |
@@ -180,4 +180,4 @@
 - مواقع مخزون متعددة، المخزون الوارد، نطاقات الخصم المتقدمة، المفضلة والتقييمات على مستوى المستخدم.
 - هدف اختبار الضغط: عدد زوار متزامنين، معدل طلبات، وزمن استجابة مقبول بعد اختيار الاستضافة.
 
-**حالة التنفيذ:** شرائح الكتالوج والمخزون ومخطط الطلبات وIdentity وBanners وStoreSettings وDiscounts (27 جدولًا) موجودة كنماذج EF Core و7 migrations مصدرية؛ لا جدول متبقٍّ من المرحلة 2. طُبقت السلسلة الكاملة ورُجعت على `KemraMigrationCheck_20261126` ثم حُذفت القاعدة؛ أما `KemraDev` فلم تتغير وعليها `20261125170935_InitialCatalog` فقط مع 11 جدول كتالوج و5 صفوف `Audiences`. لا يوجد إعداد اتصال دائم، وهذا التحقق لا يسمح بتطبيق الـmigrations المتبقية على `KemraDev`. لا تنشئ جداول أو migrations إضافية قبل مراجعة نماذج EF Core والقيود والاختبارات المقترحة.
+**حالة التنفيذ:** شرائح الكتالوج والمخزون ومخطط الطلبات وIdentity وBanners وStoreSettings وDiscounts (27 جدولًا) موجودة كنماذج EF Core و11 migration مصدرية؛ لا جدول متبقٍّ من المرحلة 2. أكد فحص سجل SQL وجود الـ10 migrations السابقة على `KemraDev`؛ migration وصف القسم أحدث ولم تُطبّق. لا تنشئ جداول أو migrations إضافية قبل مراجعة نماذج EF Core والقيود والاختبارات المقترحة.

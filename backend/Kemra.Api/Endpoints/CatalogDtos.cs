@@ -6,7 +6,12 @@ public sealed record CategoryListItemDto(
     string Slug,
     string Name,
     int Position,
-    bool IsComingSoon);
+    bool IsComingSoon,
+    bool ShowOnHome,
+    int? ParentId,
+    int? ImageMediaAssetId,
+    string? ImageUrl,
+    string? Description = null);
 
 /// <summary>Lowest and highest sellable price for one catalog product.</summary>
 public sealed record ProductPriceRangeDto(decimal Min, decimal Max);
@@ -17,8 +22,8 @@ public sealed record ProductListItemDto(
     string? Slug,
     string Title,
     string? Brand,
-    string CategorySlug,
-    string CategoryName,
+    string? CategorySlug,
+    string? CategoryName,
     string AudienceCode,
     ProductPriceRangeDto Price,
     string? ImageUrl,
@@ -40,6 +45,19 @@ public sealed record ProductDetailAudienceDto(string Code, string Label);
 
 /// <summary>Ordered product image reference. File bytes stay outside SQL Server.</summary>
 public sealed record ProductImageDto(string Url, string? AltText);
+
+/// <summary>Public marketing collection. Independent merchandising group; not a category.</summary>
+public sealed record CollectionListItemDto(
+    int Id,
+    string Slug,
+    string Name,
+    string? Description,
+    int Position,
+    bool HomeEnabled,
+    bool NavigationEnabled,
+    int? ImageMediaAssetId,
+    string? ImageUrl,
+    int ProductCount);
 
 /// <summary>
 /// One selected option in a variant. Stable keys/values and display labels are both returned
@@ -69,7 +87,7 @@ public sealed record ProductDetailDto(
     string Title,
     string? Description,
     string? Brand,
-    ProductDetailCategoryDto Category,
+    ProductDetailCategoryDto? Category,
     ProductDetailAudienceDto Audience,
     ProductPriceRangeDto Price,
     decimal? CompareAtPrice,

@@ -6,6 +6,7 @@ using Kemra.Api.Models;
 using Microsoft.AspNetCore.Antiforgery;
 using Microsoft.AspNetCore.Authentication.Cookies;
 using Microsoft.AspNetCore.DataProtection;
+using Microsoft.AspNetCore.Hosting;
 using Microsoft.AspNetCore.HttpOverrides;
 using Microsoft.AspNetCore.Identity;
 using Microsoft.AspNetCore.Identity.EntityFrameworkCore;
@@ -29,9 +30,13 @@ public static class KemraApi
     /// <summary>Admin session lifetime. Sliding renewal is enabled so an active owner is not logged out mid-task.</summary>
     public static readonly TimeSpan AdminSessionLifetime = TimeSpan.FromHours(8);
 
-    public static WebApplication CreateApp(string[] args, Action<IServiceCollection>? configureServices = null)
+    public static WebApplication CreateApp(
+        string[] args,
+        Action<IServiceCollection>? configureServices = null,
+        Action<IWebHostBuilder>? configureWebHost = null)
     {
         var builder = WebApplication.CreateBuilder(args);
+        configureWebHost?.Invoke(builder.WebHost);
 
         if (builder.Environment.IsProduction())
         {
@@ -79,7 +84,14 @@ public static class KemraApi
         {
             options.UseSqlServer(kemraConnectionString);
         });
+
         builder.Services.AddScoped<IDatabaseReadinessProbe, KemraDatabaseReadinessProbe>();
+
+        // Media: persistent binary storage OUTSIDE the DB; config-driven provider. No cloud invented.
+        builder.Services.Configure<Kemra.Api.Media.MediaStorageOptions>(builder.Configuration.GetSection(Kemra.Api.Media.MediaStorageOptions.Section));
+        var mediaOptions = new Kemra.Api.Media.MediaStorageOptions();
+        builder.Configuration.GetSection(Kemra.Api.Media.MediaStorageOptions.Section).Bind(mediaOptions);
+        builder.Services.AddSingleton<Kemra.Api.Media.IMediaStorageProvider>(_ => Kemra.Api.Media.MediaStorageProviderFactory.Create(mediaOptions, builder.Configuration));
 
         var allowedOrigins = builder.Configuration
             .GetSection("Cors:AllowedOrigins")
@@ -155,6 +167,16 @@ public static class KemraApi
                         QueueLimit = 0,
                         AutoReplenishment = true
                     }));
+            options.AddPolicy("GuestCheckout", context =>
+                RateLimitPartition.GetFixedWindowLimiter(
+                    partitionKey: context.Connection.RemoteIpAddress?.ToString() ?? "unknown",
+                    factory: _ => new FixedWindowRateLimiterOptions
+                    {
+                        PermitLimit = 8,
+                        Window = TimeSpan.FromMinutes(1),
+                        QueueLimit = 0,
+                        AutoReplenishment = true
+                    }));
         });
 
         ConfigureForwardedHeaders(builder.Services, builder.Configuration);
@@ -217,6 +239,20 @@ public static class KemraApi
                 await next();
             }));
 
+        app.UseWhen(
+            context => context.Request.Path.StartsWithSegments("/api/v1/admin/orders", StringComparison.OrdinalIgnoreCase)
+                || context.Request.Path.StartsWithSegments("/api/v1/orders", StringComparison.OrdinalIgnoreCase)
+                || context.Request.Path.StartsWithSegments("/api/v1/discounts", StringComparison.OrdinalIgnoreCase),
+            orders => orders.Use(async (context, next) =>
+            {
+                context.Response.OnStarting(() =>
+                {
+                    context.Response.Headers.CacheControl = "no-store";
+                    return Task.CompletedTask;
+                });
+                await next();
+            }));
+
         if (allowedOrigins.Length > 0)
         {
             app.UseCors(CorsPolicyName);
@@ -227,6 +263,7 @@ public static class KemraApi
         app.UseAuthorization();
         app.MapHealthEndpoints();
         app.MapCatalogEndpoints();
+        app.MapMediaEndpoints();
         app.MapAuthEndpoints();
         app.MapAdminCatalogEndpoints();
 

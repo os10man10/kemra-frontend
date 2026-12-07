@@ -9,11 +9,19 @@ public sealed class Collection
 
     public string Name { get; set; } = string.Empty;
 
+    /// <summary>Optional marketing description; never used as a category label.</summary>
+    public string? Description { get; set; }
+
     public bool NavigationEnabled { get; set; } = true;
 
     public bool HomeEnabled { get; set; } = true;
 
     public int Position { get; set; }
+
+    /// <summary>Optional collection image referencing a reusable media asset. No bytes stored here.</summary>
+    public int? ImageMediaAssetId { get; set; }
+
+    public MediaAsset? Image { get; set; }
 
     public ICollection<ProductCollection> ProductCollections { get; set; } = new List<ProductCollection>();
 }

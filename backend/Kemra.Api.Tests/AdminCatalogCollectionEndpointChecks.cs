@@ -35,17 +35,17 @@ public static class AdminCatalogCollectionEndpointChecks
 
     private static readonly string[] DtoFields =
     [
-        "HomeEnabled", "Id", "Name", "NavigationEnabled", "Position", "Slug"
+        "Description", "HomeEnabled", "Id", "ImageMediaAssetId", "ImageUrl", "Name", "NavigationEnabled", "Position", "Slug"
     ];
 
     private static readonly string[] JsonFields =
     [
-        "homeEnabled", "id", "name", "navigationEnabled", "position", "slug"
+        "description", "homeEnabled", "id", "imageMediaAssetId", "imageUrl", "name", "navigationEnabled", "position", "slug"
     ];
 
     private static readonly string[] RequestFields =
     [
-        "HomeEnabled", "Name", "NavigationEnabled", "Position", "Slug"
+        "Description", "HomeEnabled", "ImageMediaAssetId", "Name", "NavigationEnabled", "Position", "Slug"
     ];
 
     public static async Task RunAsync(

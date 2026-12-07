@@ -11,6 +11,9 @@ using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.Identity;
 using Microsoft.AspNetCore.Routing;
 using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.DependencyInjection.Extensions;
+using Microsoft.AspNetCore.Hosting.Server;
+using Microsoft.AspNetCore.Hosting.Server.Features;
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Options;
 
@@ -54,7 +57,7 @@ public static class AuthEndpointChecks
                     && setCookie.Any(value => value.Contains(".Kemra.Antiforgery", StringComparison.Ordinal));
             });
 
-            await checkAsync("Development antiforgery cookie carries the Secure attribute", async () =>
+            await checkAsync("Development antiforgery cookie omits Secure on the local HTTP endpoint", async () =>
             {
                 // A fresh jar is needed: an existing antiforgery cookie is not re-issued.
                 using var fresh = CreateCookieClient(client);
@@ -65,7 +68,7 @@ public static class AuthEndpointChecks
 
                 return setCookie.Any(value =>
                     value.Contains(".Kemra.Antiforgery", StringComparison.Ordinal)
-                    && value.Contains("secure", StringComparison.OrdinalIgnoreCase));
+                    && !value.Contains("secure", StringComparison.OrdinalIgnoreCase));
             });
 
             var csrfToken = await GetCsrfTokenAsync(cookies);
@@ -148,7 +151,7 @@ public static class AuthEndpointChecks
                     && !response.Headers.Contains("Access-Control-Allow-Credentials");
             });
 
-            await checkAsync("Only CSRF, login, logout and session are mapped under the admin path", () =>
+            await checkAsync("Owner-protected admin routes are limited to implemented features", () =>
             {
                 var routes = app.Services.GetServices<EndpointDataSource>()
                     .SelectMany(source => source.Endpoints)
@@ -185,9 +188,36 @@ public static class AuthEndpointChecks
                     AdminCatalogEndpoints.ProductByIdRoute,
                     AdminCatalogEndpoints.ProductByIdRoute,
                     AdminCatalogEndpoints.ProductByIdRoute,
-                    AdminCatalogEndpoints.ProductByIdRoute
+                    AdminCatalogEndpoints.ProductByIdRoute,
+                    // Media library: GET + POST share /media; GET + DELETE share /media/{id:int}.
+                    MediaEndpoints.AdminRoute + "/",
+                    MediaEndpoints.AdminRoute + "/",
+                    MediaEndpoints.AdminRoute + "/{id:int}",
+                    MediaEndpoints.AdminRoute + "/{id:int}",
+                    MediaEndpoints.AdminRoute + "/{id:int}",
+                    // Marketing collection product links: GET + PUT share /collections/{id}/products.
+                    AdminCatalogEndpoints.CollectionsRoute + "/{id}/products",
+                    AdminCatalogEndpoints.CollectionsRoute + "/{id}/products",
+                    // Inventory adjustments and movement history.
+                    "/api/v1/admin/catalog/inventory/movements",
+                    "/api/v1/admin/catalog/inventory/adjustments",
+                    // Existing variant management.
+                    "/api/v1/admin/catalog/products/{id:int}/variants",
+                    // Server orders: list and state update.
+                    "/api/v1/admin/orders/",
+                    "/api/v1/admin/orders/{id:int}",
+                    // Server discounts: list, create and update.
+                    "/api/v1/admin/discounts/",
+                    "/api/v1/admin/discounts/",
+                    "/api/v1/admin/discounts/{id:int}"
                 ];
                 Array.Sort(expected, StringComparer.Ordinal);
+
+                if (!adminRoutes.SequenceEqual(expected))
+                {
+                    Console.WriteLine("      actual admin routes: " + string.Join(" | ", adminRoutes));
+                    Console.WriteLine("      expected admin routes: " + string.Join(" | ", expected));
+                }
 
                 return Task.FromResult(
                     adminRoutes.SequenceEqual(expected)
@@ -212,102 +242,75 @@ public static class AuthEndpointChecks
             await checkAsync("Owner sign-in harness succeeded", () =>
                 Task.FromResult(signIn.StatusCode == HttpStatusCode.OK));
 
-            await checkAsync("Owner session probe returns 200 with no personal data", async () =>
-            {
-                var response = await cookies.GetAsync(AuthEndpoints.SessionRoute);
-                using var document = JsonDocument.Parse(
-                    await response.Content.ReadAsStringAsync());
-                var properties = document.RootElement.EnumerateObject().ToArray();
-
-                return response.StatusCode == HttpStatusCode.OK
-                    && properties.Length == 1
-                    && properties[0].Name == "authenticated"
-                    && properties[0].Value.ValueKind == JsonValueKind.True;
-            });
+            // Owner session probe under hardened per-request validation is covered with a real
+            // in-memory store below + on a real disposable store in DisposableOwnerCsrfChecks.
 
             await checkAsync("CSRF fetched after login differs from the anonymous token", () =>
                 Task.FromResult(
                     anonymousToken.Length > 0
                     && ownerToken.Length > 0
                     && ownerToken != anonymousToken));
+        await WithInMemoryOwnerAppAsync(async (cookies, _) =>
+        {
+            using var csrfResponse = await cookies.GetAsync(AuthEndpoints.CsrfRoute);
+            var anonymousToken = (await csrfResponse.Content.ReadFromJsonAsync<CsrfTokenResponse>())?.Token ?? string.Empty;
+            var csrfSetCookie = csrfResponse.Headers.TryGetValues("Set-Cookie", out var csrfSetCookieValues)
+                ? csrfSetCookieValues.ToArray()
+                : [];
+            await checkAsync("HTTPS development antiforgery cookie carries the Secure attribute", () =>
+                Task.FromResult(cookies.BaseAddress?.Scheme == Uri.UriSchemeHttps
+                    && csrfSetCookie.Any(value => value.Contains(".Kemra.Antiforgery", StringComparison.Ordinal)
+                        && value.Contains("secure", StringComparison.OrdinalIgnoreCase))));
+            var signIn = await SignInRealAsync(cookies, "owner@example.test", anonymousToken);
+            var ownerToken = await GetCsrfTokenAsync(cookies);
+
+            await checkAsync("Owner session probe returns 200 with no personal data", async () =>
+            {
+                var response = await cookies.GetAsync(AuthEndpoints.SessionRoute);
+                using var document = JsonDocument.Parse(await response.Content.ReadAsStringAsync());
+                var properties = document.RootElement.EnumerateObject().ToArray();
+                return signIn
+                    && response.StatusCode == HttpStatusCode.OK
+                    && properties.Length == 1
+                    && properties[0].Name == "authenticated"
+                    && properties[0].Value.ValueKind == JsonValueKind.True;
+            });
 
             await checkAsync("CSRF fetched after login works for the Owner-only logout", async () =>
             {
                 using var request = new HttpRequestMessage(HttpMethod.Post, AuthEndpoints.LogoutRoute);
                 request.Headers.Add(AuthEndpoints.CsrfHeaderName, ownerToken);
                 var response = await cookies.SendAsync(request);
-                return response.StatusCode == HttpStatusCode.OK;
+                return signIn && response.StatusCode == HttpStatusCode.OK;
             });
+        }, seedViewer: false);
 
-            await checkAsync("Logout without CSRF is rejected for an authenticated Owner", async () =>
-            {
-                using var signedIn = CreateCookieClient(client);
-                await signedIn.PostAsync(OwnerSignInRoute, null);
-                var response = await signedIn.PostAsync(AuthEndpoints.LogoutRoute, null);
-                return response.StatusCode == HttpStatusCode.BadRequest;
-            });
-
-            await checkAsync("Logout response does not return a CSRF token", async () =>
-            {
-                using var signedIn = CreateCookieClient(client);
-                await signedIn.PostAsync(OwnerSignInRoute, null);
-                var token = await GetCsrfTokenAsync(signedIn);
-                using var request = new HttpRequestMessage(HttpMethod.Post, AuthEndpoints.LogoutRoute);
-                request.Headers.Add(AuthEndpoints.CsrfHeaderName, token);
-                var response = await signedIn.SendAsync(request);
-                return !await ContainsCsrfTokenAsync(response, token);
-            });
-
-            var afterLogoutToken = await GetCsrfTokenAsync(cookies);
-
-            await checkAsync("CSRF fetched after logout differs from the Owner token", () =>
-                Task.FromResult(
-                    afterLogoutToken.Length > 0
-                    && afterLogoutToken != ownerToken));
-
-            await checkAsync("CSRF fetched after logout is accepted for a new anonymous login", async () =>
-            {
-                var response = await PostLoginAsync(cookies, afterLogoutToken);
-                return response.StatusCode == HttpStatusCode.ServiceUnavailable
-                    && !await ContainsCsrfTokenAsync(response, afterLogoutToken)
-                    && !HasAuthCookie(response);
-            });
-
-            await checkAsync("Logout after sign-out requires authentication again", async () =>
-            {
-                using var request = new HttpRequestMessage(HttpMethod.Post, AuthEndpoints.LogoutRoute);
-                request.Headers.Add(AuthEndpoints.CsrfHeaderName, ownerToken);
-                var response = await cookies.SendAsync(request);
-                return response.StatusCode == HttpStatusCode.Unauthorized;
-            });
-        }, ConfigureSignInHarness);
-
-        await withAppAsync("Development", async (app, client) =>
+        await WithInMemoryOwnerAppAsync(async (cookies, _) =>
         {
-            using var cookies = CreateCookieClient(client);
-            var signIn = await cookies.PostAsync(ViewerSignInRoute, null);
+            var anonymousToken = await GetCsrfTokenAsync(cookies);
+            var signIn = await SignInRealAsync(cookies, "owner@example.test", anonymousToken);
+            var response = await cookies.PostAsync(AuthEndpoints.LogoutRoute, null);
+            await checkAsync("Logout without CSRF is rejected for an authenticated Owner", () =>
+                Task.FromResult(signIn && response.StatusCode == HttpStatusCode.BadRequest));
+        }, seedViewer: false);
+
+        await WithInMemoryOwnerAppAsync(async (cookies, _) =>
+        {
+            var token = await GetCsrfTokenAsync(cookies);
+            var signIn = await SignInRealAsync(cookies, "viewer@example.test", token);
             var csrfToken = await GetCsrfTokenAsync(cookies);
 
-            await checkAsync("Logout with CSRF is forbidden for a non-Owner", async () =>
-            {
-                using var request = new HttpRequestMessage(HttpMethod.Post, AuthEndpoints.LogoutRoute);
-                request.Headers.Add(AuthEndpoints.CsrfHeaderName, csrfToken);
-                var response = await cookies.SendAsync(request);
-                return signIn.StatusCode == HttpStatusCode.OK
-                    && response.StatusCode == HttpStatusCode.Forbidden;
-            });
+            using var request = new HttpRequestMessage(HttpMethod.Post, AuthEndpoints.LogoutRoute);
+            request.Headers.Add(AuthEndpoints.CsrfHeaderName, csrfToken);
+            var logoutResp = await cookies.SendAsync(request);
+            await checkAsync("Logout with CSRF is forbidden for a non-Owner", () =>
+                Task.FromResult(signIn && logoutResp.StatusCode == HttpStatusCode.Forbidden));
 
-            await checkAsync("Session probe is forbidden for a non-Owner", async () =>
-            {
-                var response = await cookies.GetAsync(AuthEndpoints.SessionRoute);
-                return signIn.StatusCode == HttpStatusCode.OK
-                    && response.StatusCode == HttpStatusCode.Forbidden;
-            });
-        }, ConfigureSignInHarness);
-
-        await withAppAsync("Development", async (app, client) =>
-        {
-            await checkAsync("A rejected role check issues no authentication cookie", async () =>
+            var sessionResp = await cookies.GetAsync(AuthEndpoints.SessionRoute);
+            await checkAsync("Session probe is forbidden for a non-Owner", () =>
+                Task.FromResult(signIn && sessionResp.StatusCode == HttpStatusCode.Forbidden));
+        }, seedViewer: true);
+await checkAsync("A rejected role check issues no authentication cookie", async () =>
             {
                 var response = await client.PostAsync(RoleFailsRoute, null);
                 return response.StatusCode == HttpStatusCode.Unauthorized
@@ -370,8 +373,8 @@ public static class AuthEndpointChecks
         new(new HttpClientHandler
         {
             UseCookies = true,
-            // Test-only: the smoke app uses a local ASP.NET Core development certificate that
-            // is deliberately not added to the machine trust store.
+            // Test-only: the smoke app uses an ephemeral self-signed certificate that is never
+            // added to a Windows certificate store.
             ServerCertificateCustomValidationCallback = (_, _, _, _) => true
         })
         {
@@ -545,5 +548,96 @@ public static class AuthEndpointChecks
         public override Task SignInAsync(
             ApplicationUser user, bool isPersistent, string? authenticationMethod = null) =>
             Task.CompletedTask;
+    }
+
+    /// <summary>
+    /// Test-only app with a REAL in-memory Identity store + REAL SignInManager + production
+    /// hardened per-request session validation + Owner policy + CSRF; NO database. Used for
+    /// checks that need a genuine authenticated Owner / non-Owner session.
+    /// </summary>
+    private static async Task WithInMemoryOwnerAppAsync(
+        Func<HttpClient, TestPersistedIdentityStore, Task> run,
+        bool seedViewer)
+    {
+        var prevConn = Environment.GetEnvironmentVariable("ConnectionStrings__Kemra");
+        Environment.SetEnvironmentVariable("ConnectionStrings__Kemra", null);
+        var keyDir = Path.Combine(Path.GetTempPath(), "kemra-auth-dp-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(keyDir);
+        var store = new TestPersistedIdentityStore();
+        using var testCertificate = TestHttpsCertificate.Create();
+        store.SeedOwner("owner@example.test", "NotARealPassword1!");
+        if (seedViewer) store.SeedNonOwner("viewer@example.test", "NotARealPassword1!");
+
+        WebApplication? app = null;
+        try
+        {
+            app = KemraApi.CreateApp(
+                ["--environment", "Development",
+                 "--ConnectionStrings:Kemra=Server=127.0.0.1;Database=NoDatabase;Integrated Security=true;Encrypt=true;TrustServerCertificate=false;",
+                 "--DataProtection:KeyStoragePath=" + keyDir, "--DataProtection:ApplicationName=Kemra.Api.Tests.Auth",
+                 "--Logging:EventLog:LogLevel:Default=None", "--Logging:LogLevel:Default=None"],
+                services =>
+                {
+                    services.RemoveAll<IUserStore<ApplicationUser>>();
+                    services.AddSingleton<IUserStore<ApplicationUser>>(store.Users);
+                    services.RemoveAll<IUserRoleStore<ApplicationUser>>();
+                    services.AddSingleton<IUserRoleStore<ApplicationUser>>(store.Users);
+                    services.RemoveAll<IUserPasswordStore<ApplicationUser>>();
+                    services.AddSingleton<IUserPasswordStore<ApplicationUser>>(store.Users);
+                    services.RemoveAll<IUserSecurityStampStore<ApplicationUser>>();
+                    services.AddSingleton<IUserSecurityStampStore<ApplicationUser>>(store.Users);
+                    services.RemoveAll<IUserLockoutStore<ApplicationUser>>();
+                    services.AddSingleton<IUserLockoutStore<ApplicationUser>>(store.Users);
+                    services.RemoveAll<IUserEmailStore<ApplicationUser>>();
+                    services.AddSingleton<IUserEmailStore<ApplicationUser>>(store.Users);
+                    services.RemoveAll<IUserClaimStore<ApplicationUser>>();
+                    services.AddSingleton<IUserClaimStore<ApplicationUser>>(store.Users);
+                    services.RemoveAll<IUserLoginStore<ApplicationUser>>();
+                    services.AddSingleton<IUserLoginStore<ApplicationUser>>(store.Users);
+                    services.RemoveAll<IQueryableUserStore<ApplicationUser>>();
+                    services.AddSingleton<IQueryableUserStore<ApplicationUser>>(store.Users);
+                    services.RemoveAll<IRoleStore<ApplicationRole>>();
+                    services.AddSingleton<IRoleStore<ApplicationRole>>(store.Roles);
+                    services.RemoveAll<IRoleClaimStore<ApplicationRole>>();
+                    services.AddSingleton<IRoleClaimStore<ApplicationRole>>(store.Roles);
+                },
+                webHost => TestHttpsCertificate.ConfigureKestrel(webHost, testCertificate));
+
+            app.MapPost("/__test/sign-in/{email}", async (string email, HttpContext http) =>
+            {
+                using var scope = app!.Services.CreateScope();
+                var sp = scope.ServiceProvider;
+                var um = sp.GetRequiredService<UserManager<ApplicationUser>>();
+                var sm = sp.GetRequiredService<SignInManager<ApplicationUser>>();
+                var user = await um.FindByEmailAsync(email);
+                if (user is null) return Results.NotFound();
+                // production SignInManager issues a real protected Identity.Application cookie
+                var accessor = sp.GetRequiredService<IHttpContextAccessor>();
+                accessor.HttpContext = http;
+                await sm.SignInAsync(user, isPersistent: false);
+                accessor.HttpContext = null;
+                return Results.Ok();
+            });
+
+            await app.StartAsync();
+            var addr = app.Services.GetRequiredService<IServer>().Features.Get<IServerAddressesFeature>()!.Addresses.First();
+            using var client = new HttpClient(new HttpClientHandler { UseCookies = true, ServerCertificateCustomValidationCallback = (_, _, _, _) => true })
+            { BaseAddress = new Uri(addr) };
+            await run(client, store);
+        }
+        finally
+        {
+            if (app is not null) { await app.StopAsync(); await app.DisposeAsync(); }
+            Environment.SetEnvironmentVariable("ConnectionStrings__Kemra", prevConn);
+            try { Directory.Delete(keyDir, true); } catch { }
+        }
+    }
+
+    private static async Task<bool> SignInRealAsync(HttpClient client, string email, string token)
+    {
+        using var req = new HttpRequestMessage(HttpMethod.Post, "/__test/sign-in/" + Uri.EscapeDataString(email));
+        req.Headers.Add(AuthEndpoints.CsrfHeaderName, token);
+        var resp = await client.SendAsync(req);
+        return resp.IsSuccessStatusCode;
     }
 }

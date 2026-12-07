@@ -144,5 +144,50 @@ internal static class SqlTestConnectionGateChecks
                 "Data Source=DESKTOP-OJ3U2B4;Initial Catalog=KemraMigrationCheck_20261126;Integrated Security=True;Encrypt=True;TrustServerCertificate=False;TrustServerCertificate=True");
             return Task.FromResult(!result.IsAccepted && result.Reason.Contains("duplicated or conflicting", StringComparison.Ordinal));
         });
+
+        // ---- Strictly isolated disposable-LocalDB test-only path ----
+        const string allowedDs = "(localdb)\\KEMRA-P1-Verify";
+        const string allowedDb = "Kemra_Phase1_Auth_Test";
+        string Disposable(string ds = allowedDs, string db = allowedDb, string extra = "") =>
+            $"Data Source={ds};Initial Catalog={db};Integrated Security=True;Encrypt=False{extra}";
+
+        await checkAsync("Disposable LocalDB gate accepts exact instance + approved prefix", () =>
+            Task.FromResult(SqlTestConnectionGate.EvaluateDisposableLocalDb(Disposable()).IsAccepted));
+
+        await checkAsync("Disposable LocalDB gate accepts case variation of instance name", () =>
+            Task.FromResult(SqlTestConnectionGate.EvaluateDisposableLocalDb(Disposable("(LocalDB)\\kemra-p1-verify")).IsAccepted));
+
+        await checkAsync("Disposable LocalDB gate rejects wrong LocalDB instance", () =>
+            Task.FromResult(!SqlTestConnectionGate.EvaluateDisposableLocalDb(Disposable("(localdb)\\MSSQLLocalDB")).IsAccepted));
+
+        await checkAsync("Disposable LocalDB gate rejects wrong database prefix", () =>
+            Task.FromResult(!SqlTestConnectionGate.EvaluateDisposableLocalDb(Disposable(db: "Kemra_Production")).IsAccepted));
+
+        await checkAsync("Disposable LocalDB gate rejects forbidden historical database", () =>
+            Task.FromResult(!SqlTestConnectionGate.EvaluateDisposableLocalDb(Disposable(db: "KemraMigrationCheck_20261126")).IsAccepted));
+
+        await checkAsync("Disposable LocalDB gate rejects KemraDev", () =>
+            Task.FromResult(!SqlTestConnectionGate.EvaluateDisposableLocalDb(Disposable(db: "KemraDev")).IsAccepted));
+
+        await checkAsync("Disposable LocalDB gate rejects remote server", () =>
+            Task.FromResult(!SqlTestConnectionGate.EvaluateDisposableLocalDb(Disposable("DESKTOP-OJ3U2B4")).IsAccepted));
+
+        await checkAsync("Disposable LocalDB gate rejects remote IP server", () =>
+            Task.FromResult(!SqlTestConnectionGate.EvaluateDisposableLocalDb(Disposable("192.168.1.10,1433")).IsAccepted));
+
+        await checkAsync("Disposable LocalDB gate rejects SQL username/password", () =>
+            Task.FromResult(!SqlTestConnectionGate.EvaluateDisposableLocalDb(Disposable(extra: ";User ID=sa;Password=x")).IsAccepted));
+
+        await checkAsync("Disposable LocalDB gate rejects IntegratedSecurity=false", () =>
+            Task.FromResult(!SqlTestConnectionGate.EvaluateDisposableLocalDb(
+                $"Data Source={allowedDs};Initial Catalog={allowedDb};Integrated Security=False;Encrypt=False").IsAccepted));
+
+        await checkAsync("Disposable LocalDB gate rejects missing explicit configuration (no fallback)", () =>
+            Task.FromResult(!SqlTestConnectionGate.EvaluateDisposableLocalDb(null).IsAccepted
+                && !SqlTestConnectionGate.EvaluateDisposableLocalDb("").IsAccepted
+                && !SqlTestConnectionGate.EvaluateDisposableLocalDb("   ").IsAccepted));
+
+        await checkAsync("Original strict gate still rejects the disposable LocalDB target", () =>
+            Task.FromResult(!SqlTestConnectionGate.Evaluate(Disposable()).IsAccepted));
     }
 }

@@ -126,7 +126,7 @@ public static class AuthInfrastructureChecks
                     && publicPaths.All(endpoint => endpoint.Metadata.GetMetadata<IAuthorizeData>() is null));
             });
 
-            await checkAsync("Only CSRF, login, logout and session are mapped under the admin path", () =>
+            await checkAsync("Owner-protected admin routes are limited to implemented features", () =>
             {
                 var routes = GetRouteEndpoints(app)
                     .Select(endpoint => endpoint.RoutePattern.RawText ?? string.Empty)
@@ -161,9 +161,36 @@ public static class AuthInfrastructureChecks
                     AdminCatalogEndpoints.ProductByIdRoute,
                     AdminCatalogEndpoints.ProductByIdRoute,
                     AdminCatalogEndpoints.ProductByIdRoute,
-                    AdminCatalogEndpoints.ProductByIdRoute
+                    AdminCatalogEndpoints.ProductByIdRoute,
+                    // Media library: GET + POST share /media; GET + DELETE share /media/{id:int}.
+                    MediaEndpoints.AdminRoute + "/",
+                    MediaEndpoints.AdminRoute + "/",
+                    MediaEndpoints.AdminRoute + "/{id:int}",
+                    MediaEndpoints.AdminRoute + "/{id:int}",
+                    MediaEndpoints.AdminRoute + "/{id:int}",
+                    // Marketing collection product links: GET + PUT share /collections/{id}/products.
+                    AdminCatalogEndpoints.CollectionsRoute + "/{id}/products",
+                    AdminCatalogEndpoints.CollectionsRoute + "/{id}/products",
+                    // Inventory adjustments and movement history.
+                    "/api/v1/admin/catalog/inventory/movements",
+                    "/api/v1/admin/catalog/inventory/adjustments",
+                    // Existing variant management.
+                    "/api/v1/admin/catalog/products/{id:int}/variants",
+                    // Server orders: list and state update.
+                    "/api/v1/admin/orders/",
+                    "/api/v1/admin/orders/{id:int}",
+                    // Server discounts: list, create and update.
+                    "/api/v1/admin/discounts/",
+                    "/api/v1/admin/discounts/",
+                    "/api/v1/admin/discounts/{id:int}"
                 ];
                 Array.Sort(expected, StringComparer.Ordinal);
+
+                if (!adminRoutes.SequenceEqual(expected))
+                {
+                    Console.WriteLine("      actual admin routes: " + string.Join(" | ", adminRoutes));
+                    Console.WriteLine("      expected admin routes: " + string.Join(" | ", expected));
+                }
 
                 return Task.FromResult(
                     adminRoutes.SequenceEqual(expected)

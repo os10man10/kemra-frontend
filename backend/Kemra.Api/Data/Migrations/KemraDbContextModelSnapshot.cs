@@ -255,6 +255,13 @@ namespace Kemra.Api.Data.Migrations
 
                     SqlServerPropertyBuilderExtensions.UseIdentityColumn(b.Property<int>("Id"));
 
+                    b.Property<string>("Description")
+                        .HasMaxLength(4000)
+                        .HasColumnType("nvarchar(4000)");
+
+                    b.Property<int?>("ImageMediaAssetId")
+                        .HasColumnType("int");
+
                     b.Property<bool>("IsComingSoon")
                         .HasColumnType("bit");
 
@@ -272,12 +279,17 @@ namespace Kemra.Api.Data.Migrations
                     b.Property<int>("Position")
                         .HasColumnType("int");
 
+                    b.Property<bool>("ShowOnHome")
+                        .HasColumnType("bit");
+
                     b.Property<string>("Slug")
                         .IsRequired()
                         .HasMaxLength(128)
                         .HasColumnType("nvarchar(128)");
 
                     b.HasKey("Id");
+
+                    b.HasIndex("ImageMediaAssetId");
 
                     b.HasIndex("ParentId");
 
@@ -286,9 +298,9 @@ namespace Kemra.Api.Data.Migrations
 
                     b.ToTable("Categories", null, t =>
                         {
-                            t.HasCheckConstraint("CK_Categories_Position", "[Position] >= 0");
-
                             t.HasCheckConstraint("CK_Categories_ParentId_NotSelf", "[ParentId] IS NULL OR [ParentId] <> [Id]");
+
+                            t.HasCheckConstraint("CK_Categories_Position", "[Position] >= 0");
                         });
                 });
 
@@ -300,8 +312,15 @@ namespace Kemra.Api.Data.Migrations
 
                     SqlServerPropertyBuilderExtensions.UseIdentityColumn(b.Property<int>("Id"));
 
+                    b.Property<string>("Description")
+                        .HasMaxLength(4000)
+                        .HasColumnType("nvarchar(4000)");
+
                     b.Property<bool>("HomeEnabled")
                         .HasColumnType("bit");
+
+                    b.Property<int?>("ImageMediaAssetId")
+                        .HasColumnType("int");
 
                     b.Property<string>("Name")
                         .IsRequired()
@@ -320,6 +339,8 @@ namespace Kemra.Api.Data.Migrations
                         .HasColumnType("nvarchar(128)");
 
                     b.HasKey("Id");
+
+                    b.HasIndex("ImageMediaAssetId");
 
                     b.HasIndex("Slug")
                         .IsUnique();
@@ -508,6 +529,10 @@ namespace Kemra.Api.Data.Migrations
                         .HasColumnType("int");
 
                     SqlServerPropertyBuilderExtensions.UseIdentityColumn(b.Property<int>("Id"));
+
+                    b.Property<string>("AltText")
+                        .HasMaxLength(256)
+                        .HasColumnType("nvarchar(256)");
 
                     b.Property<long>("Bytes")
                         .HasColumnType("bigint");
@@ -862,7 +887,7 @@ namespace Kemra.Api.Data.Migrations
                         .HasMaxLength(128)
                         .HasColumnType("nvarchar(128)");
 
-                    b.Property<int>("CategoryId")
+                    b.Property<int?>("CategoryId")
                         .HasColumnType("int");
 
                     b.Property<decimal?>("CompareAtPrice")
@@ -1358,12 +1383,29 @@ namespace Kemra.Api.Data.Migrations
 
             modelBuilder.Entity("Kemra.Api.Models.Category", b =>
                 {
+                    b.HasOne("Kemra.Api.Models.MediaAsset", "Image")
+                        .WithMany()
+                        .HasForeignKey("ImageMediaAssetId")
+                        .OnDelete(DeleteBehavior.Restrict);
+
                     b.HasOne("Kemra.Api.Models.Category", "Parent")
                         .WithMany("Children")
                         .HasForeignKey("ParentId")
                         .OnDelete(DeleteBehavior.Restrict);
 
+                    b.Navigation("Image");
+
                     b.Navigation("Parent");
+                });
+
+            modelBuilder.Entity("Kemra.Api.Models.Collection", b =>
+                {
+                    b.HasOne("Kemra.Api.Models.MediaAsset", "Image")
+                        .WithMany()
+                        .HasForeignKey("ImageMediaAssetId")
+                        .OnDelete(DeleteBehavior.Restrict);
+
+                    b.Navigation("Image");
                 });
 
             modelBuilder.Entity("Kemra.Api.Models.Inventory", b =>
@@ -1470,8 +1512,7 @@ namespace Kemra.Api.Data.Migrations
                     b.HasOne("Kemra.Api.Models.Category", "Category")
                         .WithMany("Products")
                         .HasForeignKey("CategoryId")
-                        .OnDelete(DeleteBehavior.Restrict)
-                        .IsRequired();
+                        .OnDelete(DeleteBehavior.Restrict);
 
                     b.Navigation("Audience");
 

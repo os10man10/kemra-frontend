@@ -277,23 +277,27 @@ public static class DiscountModelChecks
                 AppContext.BaseDirectory, "..", "..", "..", "..",
                 "Kemra.Api", "Data", "Migrations"));
 
-            var designerPath = Directory.GetFiles(migrationsDirectory, "*_AddDiscounts.Designer.cs").SingleOrDefault();
+            // The AddDiscounts migration must still exist (its content is checked separately),
+            // but the invariant is: the LATEST migration's target model equals the snapshot.
+            // Requiring AddDiscounts to be the latest migration is a stale assumption that
+            // breaks every time a later migration is added; do not reintroduce it.
+            var addDiscountsPath = Directory.GetFiles(migrationsDirectory, "*_AddDiscounts.Designer.cs").SingleOrDefault();
             var latestDesignerPath = Directory.GetFiles(migrationsDirectory, "*.Designer.cs")
                 .OrderBy(path => Path.GetFileName(path), StringComparer.Ordinal)
                 .LastOrDefault();
             var snapshotPath = Path.Combine(migrationsDirectory, "KemraDbContextModelSnapshot.cs");
-            if (designerPath is null || designerPath != latestDesignerPath || !File.Exists(snapshotPath))
+            if (addDiscountsPath is null || latestDesignerPath is null || !File.Exists(snapshotPath))
             {
                 return Task.FromResult(false);
             }
 
-            var designerBody = ExtractModelBody(File.ReadAllText(designerPath));
+            var latestDesignerBody = ExtractModelBody(File.ReadAllText(latestDesignerPath));
             var snapshotBody = ExtractModelBody(File.ReadAllText(snapshotPath));
 
             return Task.FromResult(
-                designerBody is not null
+                latestDesignerBody is not null
                 && snapshotBody is not null
-                && designerBody == snapshotBody);
+                && latestDesignerBody == snapshotBody);
         });
     }
 

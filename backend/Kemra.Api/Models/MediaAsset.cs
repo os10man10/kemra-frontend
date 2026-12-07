@@ -24,6 +24,9 @@ public sealed class MediaAsset
 
     public string Checksum { get; set; } = string.Empty;
 
+    /// <summary>Optional default alternative text; per-product-image alt text may override it.</summary>
+    public string? AltText { get; set; }
+
     public DateTimeOffset CreatedAt { get; set; }
 
     public ICollection<ProductImage> ProductImages { get; set; } = new List<ProductImage>();

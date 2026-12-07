@@ -773,7 +773,7 @@ public static class KemraHttpE2EChecks
             }
             catch (Exception ex)
             {
-                Console.WriteLine($"      (setup/assertion exception for '{name}': {ex.GetType().Name}: {Safe(ex.Message)})");
+                Console.WriteLine($"      (setup/assertion exception for '{name}': {Safe(ex.ToString())})");
                 return false;
             }
         });
@@ -796,6 +796,7 @@ public static class KemraHttpE2EChecks
         Directory.CreateDirectory(keyDir);
 
         var store = new TestPersistedIdentityStore();
+        using var testCertificate = TestHttpsCertificate.Create();
         store.SeedOwner(OwnerEmail, OwnerPassword);
 
         WebApplication? app = null;
@@ -804,7 +805,6 @@ public static class KemraHttpE2EChecks
             var args = new[]
             {
                 "--environment", "Development",
-                "--urls", "https://127.0.0.1:0",
                 "--ConnectionStrings:Kemra=" + SafeNoDb,
                 "--DataProtection:KeyStoragePath=" + keyDir,
                 "--DataProtection:ApplicationName=Kemra.Api.Tests.E2E",
@@ -839,7 +839,7 @@ public static class KemraHttpE2EChecks
                 services.AddSingleton<IRoleStore<ApplicationRole>>(store.Roles);
                 services.RemoveAll<IRoleClaimStore<ApplicationRole>>();
                 services.AddSingleton<IRoleClaimStore<ApplicationRole>>(store.Roles);
-            });
+            }, webHost => TestHttpsCertificate.ConfigureKestrel(webHost, testCertificate));
 
             configure?.Invoke(app);
 

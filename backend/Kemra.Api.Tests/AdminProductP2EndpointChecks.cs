@@ -24,15 +24,15 @@ public static class AdminProductP2EndpointChecks
     [
         "AudienceCode", "AudienceId", "Brand", "CategoryId", "CategoryName", "CategorySlug",
         "CompareAtPrice", "CostPerItem", "Description", "HasVariants", "Id", "Images",
-        "InventoryQuantity", "Price", "PrimaryImageUrl", "PublicationStatus", "ReservedQuantity",
-        "SeoDescription", "SeoHandle", "SeoTitle", "Tags", "Title"
+        "InventoryQuantity", "OptionGroups", "Price", "PrimaryImageUrl", "ProductImages", "PublicationStatus", "ReservedQuantity",
+        "SeoDescription", "SeoHandle", "SeoTitle", "Tags", "Title", "Variants"
     ];
 
     private static readonly string[] UpdateRequestFields =
     [
         "AudienceId", "Brand", "CategoryId", "CompareAtPrice", "CostPerItem", "Description",
-        "Images", "InventoryQuantity", "Price", "PublicationStatus", "SeoDescription",
-        "SeoHandle", "SeoTitle", "Tags", "Title"
+        "Images", "InventoryQuantity", "OptionGroups", "Price", "ProductImages", "PublicationStatus", "SeoDescription",
+        "SeoHandle", "SeoTitle", "Tags", "Title", "Variants"
     ];
 
     public static async Task RunAsync(

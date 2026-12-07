@@ -421,7 +421,7 @@ public static class AdminProductP2SqlEndpointChecks
 
                 try
                 {
-                    int originalCategoryId;
+                    int? originalCategoryId;
                     int originalAudienceId;
 
                     using (var scope = app.Services.CreateScope())
@@ -1703,7 +1703,7 @@ public static class AdminProductP2SqlEndpointChecks
 
     private sealed record ProductSnapshot(
         int Id,
-        int CategoryId,
+        int? CategoryId,
         int AudienceId,
         string Title,
         decimal Price,

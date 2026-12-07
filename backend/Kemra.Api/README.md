@@ -1,6 +1,6 @@
 # Kemra.Api
 
-ASP.NET Core 10 Web API (`net10.0`). يشمل المرحلة 1 وشرائح الكتالوج والمخزون ومخطط الطلبات وIdentity والبنرات وإعدادات المتجر والخصومات من المرحلة 2: إعداد EF Core لمزوّد SQL Server، و27 جدولًا في النموذج، مع 8 migrations مصدرية في `Data/Migrations/`. تحقق من السلسلة الكاملة على قاعدة مؤقتة ثم حُذفت، بينما لا يوجد إعداد اتصال دائم ولا تطبيق على `KemraDev`. سُجّلت البنية الأساسية للمصادقة والسياسة في الخطوة 1b، وأُضيفت شريحة دخول/خروج الأدمن بـCookie مع CSRF وقفل Identity وتحديد معدل محاولات الدخول؛ لم يُختبر تسجيل دخول حقيقي على قاعدة منفصلة، ولا رفع وسائط أو واجهات للبنرات أو خدمة إعدادات أو خدمة خصومات.
+ASP.NET Core 10 Web API (`net10.0`). يشمل المرحلة 1 وشرائح الكتالوج والمخزون ومخطط الطلبات وIdentity والبنرات وإعدادات المتجر والخصومات من المرحلة 2: إعداد EF Core لمزوّد SQL Server، و27 جدولًا في النموذج، مع 10 migrations مصدرية في `Data/Migrations/`. تحقق من السلسلة الكاملة على قاعدة مؤقتة ثم حُذفت، بينما لا يوجد إعداد اتصال دائم ولا تطبيق على `KemraDev`. سُجّلت البنية الأساسية للمصادقة والسياسة في الخطوة 1b، وأُضيفت شريحة دخول/خروج الأدمن بـCookie مع CSRF وقفل Identity وتحديد معدل محاولات الدخول؛ لم يُختبر تسجيل دخول حقيقي على قاعدة منفصلة، وتوجد الآن واجهات إدارة للمنتجات البسيطة والتصنيفات والكوليكشنات ورفع/استعراض الوسائط؛ إدارة Variants وخدمات الطلبات والمخزون والخصومات ما زالت غير مكتملة.
 
 ## Endpoints
 
@@ -111,4 +111,4 @@ dotnet run --project Kemra.Api
 - تحقق Migrations: طُبقت السلسلة الكاملة (7) ورُجعت إلى `0` على `KemraMigrationCheck_20261126` ثم حُذفت القاعدة؛ `KemraDev` بقيت عند `20261125170935_InitialCatalog` مع 11 جدول كتالوج و5 صفوف `Audiences`. لا يسمح هذا التحقق بتطبيق migrations عليها.
 - لم تُضف بعد: خدمة الخصومات أو تطبيقها ورفع الوسائط وواجهات الطلبات وإدارة المخزون وواجهات البنرات؛ سُجّلت البنية الأساسية للمصادقة والسياسة في الخطوة 1b من المرحلة 3، وأُضيفت شريحة الدخول والخروج بـCookie وCSRF، بينما الصلاحيات التشغيلية للواجهات الإدارية ما زالت مؤجلة. واجهات قراءة الكتالوج أُضيفت مبكرًا ضمن عمل المرحلة 5 ولا تُحسب إنجازًا للمرحلة 2.
 
-Total source migrations: 8. The eighth migration 20261201160000_AddCategoryAndProductIntegrityChecks is UNAPPLIED (not verified on any live database); historical applied-migration count on previously documented targets remains 7.
+Total source migrations: 10. Migrations after the original seven, including 20261201160000_AddCategoryAndProductIntegrityChecks and the two December 3 catalog migrations, are not verified on any live database; the previously documented target remains at seven applied migrations.
