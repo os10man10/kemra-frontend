@@ -523,6 +523,9 @@ await OwnerProvisioningChecks.RunAsync(CheckAsync);
 await AuthInfrastructureChecks.RunAsync(CheckAsync, (environment, runChecks, configure) =>
     WithAppAsync(environment, runChecks, configure));
 
+// Chained login rate limiting (per-IP + service-wide) without network access.
+await LoginRateLimitingChecks.RunAsync(CheckAsync);
+
 // CSRF, CORS-credentials, rate limiting and Owner-only logout are exercised over HTTP.
 // Credential checks against the real Identity store stay deferred until a disposable database.
 await AuthEndpointChecks.RunAsync(CheckAsync, (environment, runChecks, configure) =>

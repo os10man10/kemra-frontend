@@ -168,21 +168,16 @@ public static class KemraApi
                 policy.RequireRole(AdminRoles.Owner));
         });
 
-        // Per-IP fixed window for the login route. The rate limiter runs before the endpoint,
-        // so failed and rejected attempts both count toward the limit.
+        // Login uses a chained per-IP + service-wide fixed window. The rate limiter runs
+        // before endpoint validation/CSRF, so failed and rejected attempts both count.
         builder.Services.AddRateLimiter(options =>
         {
             options.RejectionStatusCode = StatusCodes.Status429TooManyRequests;
-            options.AddPolicy(AuthEndpoints.LoginRateLimitPolicy, context =>
-                RateLimitPartition.GetFixedWindowLimiter(
-                    partitionKey: context.Connection.RemoteIpAddress?.ToString() ?? "unknown",
-                    factory: _ => new FixedWindowRateLimiterOptions
-                    {
-                        PermitLimit = 5,
-                        Window = TimeSpan.FromMinutes(1),
-                        QueueLimit = 0,
-                        AutoReplenishment = true
-                    }));
+            // Keep the endpoint's AdminLogin policy marker; CreateLoginRateLimiter owns acquisition.
+            options.AddPolicy(
+                AuthEndpoints.LoginRateLimitPolicy,
+                _ => RateLimitPartition.GetNoLimiter<string>("admin-login-handled-by-chained-global-limiter"));
+            options.GlobalLimiter = CreateLoginRateLimiter();
             options.AddPolicy("GuestCheckout", context =>
                 RateLimitPartition.GetFixedWindowLimiter(
                     partitionKey: context.Connection.RemoteIpAddress?.ToString() ?? "unknown",
@@ -285,6 +280,46 @@ public static class KemraApi
 
         return app;
     }
+
+    public const int LoginPerIpPermitLimit = 5;
+    public const int LoginGlobalPermitLimit = 30;
+
+    /// <summary>
+    /// Chained login limiter: 5 requests/minute per remote IP AND 30 requests/minute
+    /// across every IP. Conditional no-limiter partitions leave all non-login traffic unaffected.
+    /// </summary>
+    public static PartitionedRateLimiter<HttpContext> CreateLoginRateLimiter()
+    {
+        var perIpLogin = PartitionedRateLimiter.Create<HttpContext, string>(context =>
+        {
+            if (!IsLoginRequest(context)) return RateLimitPartition.GetNoLimiter<string>("not-login");
+            return RateLimitPartition.GetFixedWindowLimiter(
+                partitionKey: context.Connection.RemoteIpAddress?.ToString() ?? "unknown",
+                factory: _ => NewLoginWindow(LoginPerIpPermitLimit));
+        });
+
+        var globalLogin = PartitionedRateLimiter.Create<HttpContext, string>(context =>
+        {
+            if (!IsLoginRequest(context)) return RateLimitPartition.GetNoLimiter<string>("not-login");
+            return RateLimitPartition.GetFixedWindowLimiter(
+                partitionKey: "all-ips",
+                factory: _ => NewLoginWindow(LoginGlobalPermitLimit));
+        });
+
+        return PartitionedRateLimiter.CreateChained(perIpLogin, globalLogin);
+    }
+
+    private static FixedWindowRateLimiterOptions NewLoginWindow(int permitLimit) => new()
+    {
+        PermitLimit = permitLimit,
+        Window = TimeSpan.FromMinutes(1),
+        QueueLimit = 0,
+        AutoReplenishment = true
+    };
+
+    private static bool IsLoginRequest(HttpContext context) =>
+        HttpMethods.IsPost(context.Request.Method)
+        && string.Equals(context.Request.Path.Value, AuthEndpoints.LoginRoute, StringComparison.OrdinalIgnoreCase);
 
     /// <summary>Writes a Problem Details response instead of a login-page redirect for API clients.</summary>
     private static async Task WriteApiProblemAsync(HttpContext context, int statusCode, string title)
