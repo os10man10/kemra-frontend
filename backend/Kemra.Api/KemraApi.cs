@@ -188,6 +188,17 @@ public static class KemraApi
                         QueueLimit = 0,
                         AutoReplenishment = true
                     }));
+            // Public reads are generous but bounded per client; shared proxies need correct forwarding.
+            options.AddPolicy(CatalogEndpoints.CatalogRateLimitPolicy, context =>
+                RateLimitPartition.GetFixedWindowLimiter(
+                    partitionKey: context.Connection.RemoteIpAddress?.ToString() ?? "unknown",
+                    factory: _ => new FixedWindowRateLimiterOptions
+                    {
+                        PermitLimit = 120,
+                        Window = TimeSpan.FromMinutes(1),
+                        QueueLimit = 0,
+                        AutoReplenishment = true
+                    }));
         });
 
         ConfigureForwardedHeaders(builder.Services, builder.Configuration);

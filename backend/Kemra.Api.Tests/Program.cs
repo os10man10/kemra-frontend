@@ -554,6 +554,12 @@ await TransportSecurityChecks.RunAsync(
     (environment, runChecks, configure, extraArgs) => WithAppAsync(environment, runChecks, configure, extraArgs),
     (environment, runChecks, extraArgs) => WithHttpAndHttpsAppAsync(environment, runChecks, extraArgs));
 
+// Public catalog protection: bounded query fields + per-IP flood limits, no database.
+await CatalogProtectionChecks.RunAsync(CheckAsync, (environment, runChecks, configure, extraArgs) =>
+    WithAppAsync(environment, runChecks, configure, extraArgs));
+await CatalogProtectionChecks.RunRateLimitChecksAsync(CheckAsync, (environment, runChecks, configure, extraArgs) =>
+    WithAppAsync(environment, runChecks, configure, extraArgs));
+
 // Admin catalog read slice: authorization and DTO/query checks need no database. The
 // SQL-backed 200 check needs a dedicated test connection naming the documented test DB.
 await AdminCatalogEndpointChecks.RunAsync(CheckAsync, (environment, runChecks, configure, extraArgs) =>

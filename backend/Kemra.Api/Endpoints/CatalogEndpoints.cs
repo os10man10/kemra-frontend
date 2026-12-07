@@ -1,5 +1,6 @@
 using Kemra.Api.Data;
 using Kemra.Api.Models;
+using Microsoft.AspNetCore.RateLimiting;
 using Microsoft.EntityFrameworkCore;
 using System.Security.Cryptography;
 using System.Text;
@@ -16,6 +17,7 @@ public static class CatalogEndpoints
     public const string ProductDetailRoute = ProductsRoute + "/{id}";
     public const string CreateOrderRoute = "/api/v1/orders";
     public const string ValidateDiscountRoute = "/api/v1/discounts/validate";
+    public const string CatalogRateLimitPolicy = "CatalogPublic";
 
     public static IEndpointRouteBuilder MapCatalogEndpoints(this IEndpointRouteBuilder endpoints)
     {
@@ -39,10 +41,12 @@ public static class CatalogEndpoints
 
             return Results.Ok(items);
         })
+        .RequireRateLimiting(CatalogRateLimitPolicy)
         .WithName("GetCatalogCategories")
         .WithTags("Catalog")
         .WithSummary("Lists visible categories in display order.")
-        .Produces<IReadOnlyList<CategoryListItemDto>>(StatusCodes.Status200OK);
+        .Produces<IReadOnlyList<CategoryListItemDto>>(StatusCodes.Status200OK)
+        .ProducesProblem(StatusCodes.Status429TooManyRequests);
 
         // Marketing collections are independent merchandising groups, NOT categories.
         endpoints.MapGet(CollectionsRoute, async (KemraDbContext db, CancellationToken cancellationToken) =>
@@ -67,10 +71,12 @@ public static class CatalogEndpoints
 
             return Results.Ok(items);
         })
+        .RequireRateLimiting(CatalogRateLimitPolicy)
         .WithName("GetCatalogCollections")
         .WithTags("Catalog")
         .WithSummary("Lists marketing collections in display order. Separate from categories.")
-        .Produces<IReadOnlyList<CollectionListItemDto>>(StatusCodes.Status200OK);
+        .Produces<IReadOnlyList<CollectionListItemDto>>(StatusCodes.Status200OK)
+        .ProducesProblem(StatusCodes.Status429TooManyRequests);
 
         endpoints.MapGet(ProductsRoute, async (
             KemraDbContext db,
@@ -82,6 +88,26 @@ public static class CatalogEndpoints
             int page = 1,
             int pageSize = CatalogQueries.DefaultPageSize) =>
         {
+            // Reject unbounded public input BEFORE any category lookup, SQL projection or count query.
+            var errors = new Dictionary<string, string[]>(StringComparer.OrdinalIgnoreCase);
+            if (search?.Length > CatalogQueries.SearchMaxLength)
+            {
+                errors["search"] = [$"Search must be at most {CatalogQueries.SearchMaxLength} characters."];
+            }
+            if (categorySlug?.Length > CatalogQueries.SlugMaxLength)
+            {
+                errors["categorySlug"] = [$"Category slug must be at most {CatalogQueries.SlugMaxLength} characters."];
+            }
+            if (collectionSlug?.Length > CatalogQueries.SlugMaxLength)
+            {
+                errors["collectionSlug"] = [$"Collection slug must be at most {CatalogQueries.SlugMaxLength} characters."];
+            }
+            if (audienceCode?.Length > CatalogQueries.AudienceCodeMaxLength)
+            {
+                errors["audienceCode"] = [$"Audience code must be at most {CatalogQueries.AudienceCodeMaxLength} characters."];
+            }
+            if (errors.Count > 0) return Results.ValidationProblem(errors);
+
             var (currentPage, size) = CatalogQueries.NormalizePaging(page, pageSize);
             var categorySlugs = string.IsNullOrWhiteSpace(categorySlug) ? null : await ResolveCategoryAndDescendantSlugsAsync(db, categorySlug, cancellationToken);
             var filter = new CatalogProductFilter(search, categorySlug, collectionSlug, audienceCode, categorySlugs);
@@ -94,10 +120,13 @@ public static class CatalogEndpoints
             var totalPages = size == 0 ? 0 : (int)Math.Ceiling(total / (double)size);
             return Results.Ok(new ProductListResponseDto(items, currentPage, size, total, totalPages));
         })
+        .RequireRateLimiting(CatalogRateLimitPolicy)
         .WithName("GetCatalogProducts")
         .WithTags("Catalog")
         .WithSummary("Lists published products with search, filters and paging.")
-        .Produces<ProductListResponseDto>(StatusCodes.Status200OK);
+        .Produces<ProductListResponseDto>(StatusCodes.Status200OK)
+        .ProducesValidationProblem()
+        .ProducesProblem(StatusCodes.Status429TooManyRequests);
 
         endpoints.MapGet(ProductDetailRoute, async (
             int id,
@@ -110,11 +139,13 @@ public static class CatalogEndpoints
 
             return product is null ? Results.NotFound() : Results.Ok(product);
         })
+        .RequireRateLimiting(CatalogRateLimitPolicy)
         .WithName("GetCatalogProductById")
         .WithTags("Catalog")
         .WithSummary("Gets one published product by id.")
         .Produces<ProductDetailDto>(StatusCodes.Status200OK)
-        .Produces(StatusCodes.Status404NotFound);
+        .Produces(StatusCodes.Status404NotFound)
+        .ProducesProblem(StatusCodes.Status429TooManyRequests);
 
         endpoints.MapGet(ValidateDiscountRoute, async (string? code, decimal subtotal, KemraDbContext db, HttpResponse response, CancellationToken cancellationToken) =>
         {

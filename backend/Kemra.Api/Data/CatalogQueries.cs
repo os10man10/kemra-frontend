@@ -21,6 +21,9 @@ public static class CatalogQueries
     public const string PublishedStatus = "published";
     public const int DefaultPageSize = 20;
     public const int MaxPageSize = 50;
+    public const int SearchMaxLength = 100;
+    public const int SlugMaxLength = 128;
+    public const int AudienceCodeMaxLength = 128;
 
     /// <summary>
     /// Public products must be published, have no category or a visible category, and either
