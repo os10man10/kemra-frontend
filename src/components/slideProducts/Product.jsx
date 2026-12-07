@@ -97,7 +97,8 @@ function Product({ item }) {
     setQuantity(1);
     try {
       const details = await getProduct(item.id);
-      const groups = getProductVariantOptions(details);
+      const groups = getProductVariantOptions(details)
+        .filter((group) => Array.isArray(group.options) && group.options.length > 0);
       const firstVariant = details.variants?.[0];
       setQuickProduct({ ...item, ...details });
       setSelectedVariants(firstVariant?.options || Object.fromEntries(groups.map((group) => [group.key, group.options[0].value])));
@@ -114,7 +115,8 @@ function Product({ item }) {
     setShowQuickAdd(false);
     setAdded(wasAdded);
   };
-  const variantGroups = getProductVariantOptions(quickProduct);
+  const variantGroups = getProductVariantOptions(quickProduct)
+    .filter((group) => Array.isArray(group.options) && group.options.length > 0);
   const quickAddInventory = quickProduct ? getProductVariantInventory(quickProduct, selectedVariants) : null;
   const lowestPricedVariant = item.variants?.length
     ? item.variants.filter((variant) => Number(variant.price) === Number(item.price))[0]

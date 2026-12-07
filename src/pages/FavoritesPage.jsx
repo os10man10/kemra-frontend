@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useState } from "react";
 import { Link } from "react-router-dom";
-import Product from "../components/slide Products/Product";
+import Product from "../components/slideProducts/Product";
 import { useFavorites } from "../FavoritesContext";
 import { getProduct } from "../services/products";
 import "./favorites.css";

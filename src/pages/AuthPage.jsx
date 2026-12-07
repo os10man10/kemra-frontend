@@ -57,7 +57,9 @@ function AuthPage() {
       const csrfToken = await getCsrfToken();
       await signInOwner(email, password, csrfToken);
 
-      // The session changed, so the old token no longer fits the new identity.
+      // Intentional, not incidental: session changed on login, so refresh both the
+      // antiforgery cookie and request token bound to the new identity. No returned
+      // token is needed here; protected admin calls fetch their current token per operation.
       await getCsrfToken();
       const authenticated = await refreshSession();
       if (!authenticated) {

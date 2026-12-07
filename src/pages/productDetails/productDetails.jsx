@@ -135,7 +135,8 @@ function ProductDetails() {
     : product.thumbnail
       ? [product.thumbnail]
       : [];
-  const variantGroups = getProductVariantOptions(product);
+  const variantGroups = getProductVariantOptions(product)
+    .filter((group) => Array.isArray(group.options) && group.options.length > 0);
   const selectedVariantValues = Object.fromEntries(
     variantGroups.map((group) => {
       const currentValue = selectedVariants[group.key];

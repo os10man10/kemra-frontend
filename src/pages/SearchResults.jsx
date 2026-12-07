@@ -1,8 +1,8 @@
 import { useEffect, useState } from "react";
 import { useSearchParams } from "react-router-dom";
-import Product, { ProductSkeleton } from "../components/slide Products/Product";
+import Product, { ProductSkeleton } from "../components/slideProducts/Product";
 import { searchProducts } from "../services/products";
-import "../components/slide Products/SlideProduct.css";
+import "../components/slideProducts/SlideProduct.css";
 import "./SearchResults.css";
 
 function SearchResults() {

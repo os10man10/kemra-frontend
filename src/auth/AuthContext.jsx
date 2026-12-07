@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { getSession } from "../services/auth";
 import { classifySession } from "./sessionState";
 import { AuthContext } from "./sessionContext";
@@ -18,6 +18,8 @@ async function readSessionState() {
 export function AuthProvider({ children }) {
   const [status, setStatus] = useState("checking");
   const [error, setError] = useState(null);
+  // Monotonic request sequence: only the newest session read may commit state.
+  const requestSequence = useRef(0);
 
   const applySession = useCallback((next) => {
     setStatus(next.status);
@@ -25,36 +27,35 @@ export function AuthProvider({ children }) {
   }, []);
 
   const refreshSession = useCallback(async () => {
+    const requestId = ++requestSequence.current;
     setStatus("checking");
     setError(null);
     const next = await readSessionState();
-    applySession(next);
-    return next.status === "authenticated";
+    const isLatest = requestId === requestSequence.current;
+    if (isLatest) applySession(next);
+    return isLatest && next.status === "authenticated";
   }, [applySession]);
 
   useEffect(() => {
-    let active = true;
-    // Await the network probe before applying state; no synchronous setState in the effect.
+    const requestId = ++requestSequence.current;
+    // Await the network probe; an older initial check can never overwrite login/logout
+    // or a later refresh. A late response after unmount is ignored too.
     void readSessionState().then((next) => {
-      if (active) applySession(next);
+      if (requestId === requestSequence.current) applySession(next);
     });
     return () => {
-      active = false;
+      requestSequence.current += 1;
     };
   }, [applySession]);
 
-  const markAuthenticated = useCallback(() => {
-    setStatus("authenticated");
-    setError(null);
-  }, []);
-
   const markAnonymous = useCallback(() => {
+    requestSequence.current += 1; // invalidate any in-flight session read
     setStatus("anonymous");
     setError(null);
   }, []);
 
   return (
-    <AuthContext.Provider value={{ status, error, refreshSession, markAuthenticated, markAnonymous }}>
+    <AuthContext.Provider value={{ status, error, refreshSession, markAnonymous }}>
       {children}
     </AuthContext.Provider>
   );

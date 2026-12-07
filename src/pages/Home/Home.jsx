@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import HeroSlider from "../../components/HeroSlider";
 import CategoryHighlights from "../../components/CategoryHighlights";
-import SlideProduct from "../../components/slide Products/SlideProduct";
+import SlideProduct from "../../components/slideProducts/SlideProduct";
 import AboutPage from "../AboutPage";
 import ContactPage from "../ContactPage";
 import { getProducts, getProductsByCategory, getProductCategories } from "../../services/products";

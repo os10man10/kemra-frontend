@@ -1,9 +1,9 @@
 import { useEffect, useMemo, useState } from "react";
 import { useParams, useSearchParams } from "react-router-dom";
-import Product, { ProductSkeleton } from "../components/slide Products/Product";
+import Product, { ProductSkeleton } from "../components/slideProducts/Product";
 import { getProductsByCategory, getProductCategories } from "../services/products";
 
-import "../components/slide Products/SlideProduct.css";
+import "../components/slideProducts/SlideProduct.css";
 import "./CategoryPage.css";
 
 function CategoryPage() {
