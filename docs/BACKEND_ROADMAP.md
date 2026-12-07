@@ -266,3 +266,12 @@ Migration 20261201160000_AddCategoryAndProductIntegrityChecks created, not appli
 Non-SQL test selectors added: admin-owner-session, admin-readiness, admin-catalog-integrity. SQL-only not run: admin-catalog-public-sql (read-only, gated). Existing admin-catalog-phase-1-4c-sql etc unchanged. No SqlTestConnectionGate change.
 
 Total source migrations: 11. The latest documented read of `KemraDev` on December 4, 2026 found the first 10 applied through `20261203131857_AddCategoryCollectionMedia`; `20261204153714_AddCategoryDescription` was not applied at that verification. A fresh direct read is required before changing the database. The historical test databases were temporary and are documented as deleted; no persistent test database is confirmed.
+
+---
+
+## 2026-12-07 Hardening Batch
+
+### Task 1 — Category DELETE shared-context safety (implemented; verification status honest)
+
+- `AdminCatalogEndpoints` Category DELETE performs EF Core checks sequentially on the scoped `KemraDbContext`; no `Task.WhenAll`. Existing hierarchy, `reassignProducts`, Serializable transaction and `CategoryInUse()` 409 responses are preserved; `DbUpdateException`/`SqlException` foreign-key violation **SQL 547** returns `CategoryInUse()`, other save/database failures keep their existing responses. No migration.
+- `AdminCatalogEndpointChecks` adds non-SQL source checks for no `Task.WhenAll`, SQL 547→`CategoryInUse`, retained FK catch + `ForeignKeyViolationErrorNumber == 547`, and `CategoryInUse` catch precedence. Real SQL checks remain **SKIPPED** unless `KEMRA_ADMIN_CATALOG_TEST_CONNECTION` + explicit `admin-category-sql` are supplied; no `KemraDev` access.

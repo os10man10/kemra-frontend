@@ -226,6 +226,27 @@ public static class AdminCatalogEndpointChecks
                 return Task.FromResult(plan.ShouldRun && plan.ConnectionString is not null);
             });
 
+        await checkAsync("category DELETE keeps shared DbContext operations sequential (no Task.WhenAll)", () =>
+        {
+            var source = File.ReadAllText(AdminCatalogEndpointsSourcePath());
+            var handler = ExtractCategoryDeleteHandler(source);
+            return Task.FromResult(
+                handler.Length > 0
+                && !handler.Contains("Task.WhenAll", StringComparison.Ordinal));
+        });
+
+        await checkAsync("category DELETE maps SQL foreign-key violation 547 to CategoryInUse", () =>
+        {
+            var source = File.ReadAllText(AdminCatalogEndpointsSourcePath());
+            var handler = ExtractCategoryDeleteHandler(source);
+            return Task.FromResult(
+                AdminCatalogEndpoints.ForeignKeyViolationErrorNumber == 547
+                && handler.Contains("catch (DbUpdateException exception) when (IsForeignKeyViolation(exception))", StringComparison.Ordinal)
+                && handler.Contains("return CategoryInUse();", StringComparison.Ordinal)
+                && handler.Contains("catch (SqlException sqlException) when (sqlException.Number == ForeignKeyViolationErrorNumber)", StringComparison.Ordinal)
+                && handler.Contains("catch (DbUpdateException)", StringComparison.Ordinal));
+        });
+
         await checkAsync("admin category DTO exposes only the hierarchy and media fields the admin needs", () =>
         {
             var actual = typeof(AdminCategoryListItemDto).GetProperties()
@@ -1123,6 +1144,22 @@ public static class AdminCatalogEndpointChecks
             .SelectMany(source => source.Endpoints)
             .OfType<RouteEndpoint>()
             .ToArray();
+
+    private static string AdminCatalogEndpointsSourcePath() =>
+        Path.GetFullPath(Path.Combine(
+            AppContext.BaseDirectory,
+            "..", "..", "..", "..",
+            "Kemra.Api", "Endpoints", "AdminCatalogEndpoints.cs"));
+
+    private static string ExtractCategoryDeleteHandler(string source)
+    {
+        const string startMarker = "catalog.MapDelete(CategoryByIdRelativeRoute";
+        const string endMarker = ".WithName(\"DeleteAdminCatalogCategory\")";
+        var start = source.IndexOf(startMarker, StringComparison.Ordinal);
+        if (start < 0) return string.Empty;
+        var end = source.IndexOf(endMarker, start, StringComparison.Ordinal);
+        return end < 0 ? string.Empty : source[start..end];
+    }
 
     private static string[] Sorted(string[] values) =>
         values.OrderBy(value => value, StringComparer.Ordinal).ToArray();

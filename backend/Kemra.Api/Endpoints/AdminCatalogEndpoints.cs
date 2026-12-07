@@ -515,6 +515,8 @@ public static class AdminCatalogEndpoints
                     }
                 }
 
+                // The scoped DbContext must not run overlapping operations. Keep every check
+                // sequentially awaited; concurrent fan-out would fail on the shared context.
                 var hasProducts = await db.Products.AnyAsync(product => product.CategoryId.HasValue && categoryTreeIds.Contains(product.CategoryId.Value), cancellationToken);
                 var hasBanners = await db.Banners.AnyAsync(banner => banner.CategoryId.HasValue && categoryTreeIds.Contains(banner.CategoryId.Value), cancellationToken);
                 // There is no direct Category-Collection FK; a collection link always goes through

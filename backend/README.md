@@ -144,3 +144,12 @@ dotnet run --project Kemra.Api.Tests
 - **غير موجود بعد:** رفع وسائط، ربط بالفرونت إند، وتطبيق فعلي للـmigrations على `KemraDev`. تحقق التطبيق والرجوع تم على قاعدة مؤقتة واحدة وحُذفت، ولا يوجد إعداد اتصال دائم. فحوص المخزون والطلبات وIdentity والبنرات والإعدادات والخصومات تغطي مخططاتها، وتغطي فحوص الكتالوج بيانات نموذج EF Core لكل قيوده الـ16 وفهارسه الـ22 ومفاتيحه الأجنبية الـ12، بما في ذلك المفاتيح الأساسية البديلة (principal keys) وسلوك الحذف؛ وهي فحوص بيانات وصفية للنموذج لا تثبت الفرض في قاعدة حية.
 
 Total source migrations: 11. The latest documented read of `KemraDev` on December 4, 2026 found the first 10 applied through `20261203131857_AddCategoryCollectionMedia`; `20261204153714_AddCategoryDescription` was not applied at that verification. Re-read live migration history before applying anything. Historical integration-test databases were temporary and are documented as deleted; no persistent test database is confirmed.
+
+---
+
+## 2026-12-07 Hardening Batch
+
+### Task 1 — Category DELETE shared-context safety
+
+- Keeps Category DELETE reference checks sequential on one scoped `KemraDbContext`, with no `Task.WhenAll`. SQL Server **547** foreign-key failures (`DbUpdateException` or `SqlException`, including race-at-commit) map to the existing generic **409 `CategoryInUse()`**; other failures retain **503**; no API route/status additions and no migration.
+- `AdminCatalogEndpointChecks` adds no-database source checks. SQL checks are not claimed: `KEMRA_ADMIN_CATALOG_TEST_CONNECTION` + `admin-category-sql` were not supplied; `KemraDev` was not read or modified.
