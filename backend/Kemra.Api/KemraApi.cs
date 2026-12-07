@@ -198,8 +198,28 @@ public static class KemraApi
 
         var app = builder.Build();
 
+        // Baseline security headers on every response, including errors, 429s and auth rejection.
+        app.Use(async (context, next) =>
+        {
+            context.Response.OnStarting(() =>
+            {
+                context.Response.Headers["X-Content-Type-Options"] = "nosniff";
+                context.Response.Headers["X-Frame-Options"] = "DENY";
+                context.Response.Headers["Referrer-Policy"] = "no-referrer";
+                if (context.Request.Path.StartsWithSegments(
+                        AdminEndpointGroups.AdminPrefix,
+                        StringComparison.OrdinalIgnoreCase))
+                {
+                    context.Response.Headers.CacheControl = "no-store";
+                }
+
+                return Task.CompletedTask;
+            });
+            await next();
+        });
+
         // Exception handling wraps all downstream middleware and endpoints so any error produces
-        // unified ProblemDetails. It must be first; individual inner ordering is preserved below.
+        // unified ProblemDetails. No exception details are exposed.
         app.UseExceptionHandler();
 
         // Forwarded headers must run before middleware that depends on request scheme or client IP.

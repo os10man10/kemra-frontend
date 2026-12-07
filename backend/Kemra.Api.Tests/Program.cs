@@ -543,6 +543,11 @@ await DataProtectionPersistenceChecks.RunAsync(CheckAsync);
 await SmokeIsolationChecks.RunAsync(CheckAsync, (environment, runChecks, configure) =>
     WithAppAsync(environment, runChecks, configure));
 
+// Baseline response headers + Production allowed-host safeguards.
+await SecurityHeadersChecks.RunAsync(CheckAsync, (environment, runChecks, configure, extraArgs) =>
+    WithAppAsync(environment, runChecks, configure, extraArgs));
+await SecurityHeadersChecks.RunProductionAllowedHostsChecksAsync(CheckAsync);
+
 // Focused non-SQL transport security checks (HSTS/forwarded headers behavior).
 await TransportSecurityChecks.RunAsync(
     CheckAsync,
