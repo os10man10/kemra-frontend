@@ -2,7 +2,7 @@ import { lazy, Suspense, useEffect, useLayoutEffect, useRef, useState } from "re
 import { FaArrowUp, FaCheck } from "react-icons/fa6";
 import BtmHeader from "./components/header/BtmHeader";
 import TopHeader from "./components/header/TopHeader";
-import { Route, Routes, useLocation, useNavigationType } from "react-router-dom";
+import { matchPath, Outlet, Route, Routes, useLocation, useNavigationType } from "react-router-dom";
 import { AuthProvider } from "./auth/AuthContext";
 import { useAuth } from "./auth/useAuth";
 import RequireOwner from "./auth/RequireOwner";
@@ -27,6 +27,9 @@ const AdminCollectionsPage = lazy(() => import("./pages/Admin/AdminCollectionsPa
 const AdminStoreSettingsPage = lazy(() => import("./pages/Admin/AdminStoreSettingsPage"));
 const AdminDiscountsPage = lazy(() => import("./pages/Admin/AdminDiscountsPage"));
 const AdminOrdersPage = lazy(() => import("./pages/Admin/AdminOrdersPage"));
+const AdminCustomersPage = lazy(() => import("./pages/Admin/AdminCustomersPage"));
+const AdminAnalyticsPage = lazy(() => import("./pages/Admin/AdminAnalyticsPage"));
+const AdminShippingPage = lazy(() => import("./pages/Admin/AdminShippingPage"));
 const AdminMediaPage = lazy(() => import("./pages/Admin/AdminMediaPage"));
 const AdminDepartmentsPage = lazy(() => import("./pages/Admin/AdminDepartmentsPage"));
 import SiteFooter from "./components/SiteFooter";
@@ -123,16 +126,12 @@ function ScrollToTop() {
   return null;
 }
 
-/** The guard applies only to /admin paths; public storefront routes stay unchanged. */
-function SessionGate({ children }) {
-  const location = useLocation();
-  if (!location.pathname.startsWith("/admin")) return children;
-  return <RequireOwner>{children}</RequireOwner>;
-}
+/** All /admin routes share one Owner-guard layout; public routes stay unchanged. */
 
 function AppShell() {
   const location = useLocation();
-  const isAdminRoute = location.pathname.startsWith("/admin");
+  // React Router matching is case-insensitive; matchPath keeps layout styling aligned.
+  const isAdminRoute = matchPath("/admin/*", location.pathname) !== null;
   const { status } = useAuth();
   const headerRef = useRef(null);
   const mainRef = useRef(null);
@@ -179,31 +178,38 @@ function AppShell() {
             <main className={isAdminRoute ? "admin-app-main" : undefined} ref={mainRef}>
               {isAdminRoute && status === "authenticated" && <AdminSessionBar />}
               <Suspense fallback={<p className="route-loading" role="status">Loading pageâ€¦</p>}>
-                <SessionGate>
-                  <Routes>
-                    <Route path="/" element={<Home />} />
-                    <Route path="/admin" element={<AdminPage />} />
-                    <Route path="/admin/products" element={<AdminProductsPage />} />
-                    <Route path="/admin/inventory" element={<AdminInventoryPage />} />
-                    <Route path="/admin/banners" element={<AdminBannersPage />} />
-                    <Route path="/admin/collections" element={<AdminCollectionsPage />} />
-                    <Route path="/admin/settings" element={<AdminStoreSettingsPage />} />
-                    <Route path="/admin/discounts" element={<AdminDiscountsPage />} />
-                    <Route path="/admin/orders" element={<AdminOrdersPage />} />
-                    <Route path="/admin/media" element={<AdminMediaPage />} />
-                    <Route path="/admin/departments" element={<AdminDepartmentsPage />} />
-                    <Route path="/login" element={<AuthPage />} />
-                    <Route path="/cart" element={<CartPage />} />
-                    <Route path="/checkout" element={<CheckoutPage />} />
-                    <Route path="/favorites" element={<FavoritesPage />} />
-                    <Route path="/about" element={<AboutPage />} />
-                    <Route path="/contact" element={<ContactPage />} />
-                    <Route path="/search" element={<SearchResults />} />
-                    <Route path="/category/:category" element={<CategoryPage />} />
-                    <Route path="/products/:id" element={<ProductDetails />} />
+                <Routes>
+                  <Route path="/" element={<Home />} />
+                  <Route
+                    path="/admin"
+                    element={<RequireOwner><Outlet /></RequireOwner>}
+                  >
+                    <Route index element={<AdminPage />} />
+                    <Route path="products" element={<AdminProductsPage />} />
+                    <Route path="inventory" element={<AdminInventoryPage />} />
+                    <Route path="banners" element={<AdminBannersPage />} />
+                    <Route path="collections" element={<AdminCollectionsPage />} />
+                    <Route path="settings" element={<AdminStoreSettingsPage />} />
+                    <Route path="discounts" element={<AdminDiscountsPage />} />
+                    <Route path="orders" element={<AdminOrdersPage />} />
+                    <Route path="customers" element={<AdminCustomersPage />} />
+                    <Route path="analytics" element={<AdminAnalyticsPage />} />
+                    <Route path="shipping" element={<AdminShippingPage />} />
+                    <Route path="media" element={<AdminMediaPage />} />
+                    <Route path="departments" element={<AdminDepartmentsPage />} />
                     <Route path="*" element={<NotFoundPage />} />
-                  </Routes>
-                </SessionGate>
+                  </Route>
+                  <Route path="/login" element={<AuthPage />} />
+                  <Route path="/cart" element={<CartPage />} />
+                  <Route path="/checkout" element={<CheckoutPage />} />
+                  <Route path="/favorites" element={<FavoritesPage />} />
+                  <Route path="/about" element={<AboutPage />} />
+                  <Route path="/contact" element={<ContactPage />} />
+                  <Route path="/search" element={<SearchResults />} />
+                  <Route path="/category/:category" element={<CategoryPage />} />
+                  <Route path="/products/:id" element={<ProductDetails />} />
+                  <Route path="*" element={<NotFoundPage />} />
+                </Routes>
               </Suspense>
             </main>
             {!isAdminRoute && <SiteFooter />}
