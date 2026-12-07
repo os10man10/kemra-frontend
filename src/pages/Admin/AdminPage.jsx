@@ -4,7 +4,7 @@ import {
   FiArrowLeft,
   FiArrowRight,
   FiArrowUpRight,
-  FiAlertCircle,
+  FiBarChart2,
   FiClock,
   FiGrid,
   FiImage,
@@ -14,21 +14,17 @@ import {
   FiPackage,
   FiShield,
   FiShoppingBag,
-  FiShoppingCart,
   FiSettings,
   FiTag,
+  FiTruck,
   FiUsers,
   FiX,
 } from "react-icons/fi";
 
-import { getAdminBanners } from "./adminBanners";
-import { listAdminCollections } from "../../services/adminCollections";
 import { listAdminOrders } from "./adminOrders";
 import { getLowStockThreshold, isProductLowStock, isProductOutOfStock } from "./adminCatalog";
 import { listAllAdminProducts } from "../../services/adminProducts";
 import { listAdminDepartments } from "../../services/adminDepartments";
-import { listAdminDiscounts } from "./adminDiscounts";
-import { listAdminMedia } from "../../services/adminMedia";
 import "./AdminPage.css";
 
 const dashboardSections = [
@@ -89,6 +85,27 @@ const dashboardSections = [
     to: "/admin/orders",
   },
   {
+    title: "Customers",
+    description: "Review customer profiles, order history, and repeat purchases.",
+    status: "Preview data",
+    icon: <FiUsers aria-hidden="true" />,
+    to: "/admin/customers",
+  },
+  {
+    title: "Analytics",
+    description: "Explore sales, order, customer, and product performance.",
+    status: "Preview data",
+    icon: <FiBarChart2 aria-hidden="true" />,
+    to: "/admin/analytics",
+  },
+  {
+    title: "Shipping & tracking",
+    description: "Review fulfillment stages, carriers, and shipment tracking.",
+    status: "Preview data",
+    icon: <FiTruck aria-hidden="true" />,
+    to: "/admin/shipping",
+  },
+  {
     title: "Store settings",
     description: "Edit contact details, social links, and the footer description.",
     status: "Browser only",
@@ -100,13 +117,8 @@ const dashboardSections = [
 function AdminPage() {
   const [productSummary, setProductSummary] = useState({ status: "loading", products: [] });
   const [isMenuOpen, setIsMenuOpen] = useState(false);
-  const banners = getAdminBanners();
   const [orderSummary, setOrderSummary] = useState({ status: "loading", orders: [] });
   const [departmentSummary, setDepartmentSummary] = useState({ status: "loading", departments: [] });
-  const [collections, setCollections] = useState([]);
-  const [collectionStatus, setCollectionStatus] = useState("loading");
-  const [discountSummary, setDiscountSummary] = useState({ status: "loading", discounts: [] });
-  const [mediaSummary, setMediaSummary] = useState({ status: "loading", total: null });
 
   useEffect(() => {
     const controller = new AbortController();
@@ -119,27 +131,7 @@ function AdminPage() {
     return () => controller.abort();
   }, []);
 
-  useEffect(() => {
-    const controller = new AbortController();
-    listAdminCollections({ signal: controller.signal })
-      .then((loaded) => { if (!controller.signal.aborted) { setCollections(loaded); setCollectionStatus("ready"); } })
-      .catch((error) => { if (!controller.signal.aborted && error.name !== "AbortError") { setCollections([]); setCollectionStatus("error"); } });
-    listAdminDiscounts({ signal: controller.signal })
-      .then((discounts) => { if (!controller.signal.aborted) setDiscountSummary({ status: "ready", discounts }); })
-      .catch((error) => { if (!controller.signal.aborted && error.name !== "AbortError") setDiscountSummary({ status: "error", discounts: [] }); });
-    listAdminMedia({ page: 1, pageSize: 1, signal: controller.signal })
-      .then((response) => { if (!controller.signal.aborted) setMediaSummary({ status: "ready", total: Number(response.total) || 0 }); })
-      .catch((error) => { if (!controller.signal.aborted && error.name !== "AbortError") setMediaSummary({ status: "error", total: null }); });
-    return () => controller.abort();
-  }, []);
-  const activeBannerCount = banners.filter((banner) => banner.enabled).length;
   const newOrderCount = orderSummary.orders.filter((order) => order.orderStatus === "New").length;
-  const orderContactCount = new Set(orderSummary.orders.map((order) => {
-    const email = order.customer?.email?.trim().toLowerCase();
-    const phone = order.customer?.phone?.replace(/\D/g, "");
-    return email || phone || null;
-  }).filter(Boolean)).size;
-  const activeDiscountCount = discountSummary.discounts.filter((discount) => discount.active).length;
   const mainDepartments = departmentSummary.departments.filter((department) => department.parentId == null);
   const childDepartmentCount = departmentSummary.departments.length - mainDepartments.length;
   const recentOrders = [...orderSummary.orders]
@@ -147,9 +139,6 @@ function AdminPage() {
     .slice(0, 5);
   const lowStockCount = productSummary.status === "ready"
     ? productSummary.products.filter(isProductLowStock).length
-    : undefined;
-  const outOfStockCount = productSummary.status === "ready"
-    ? productSummary.products.filter(isProductOutOfStock).length
     : undefined;
   const stockAlerts = productSummary.status === "ready"
     ? productSummary.products
@@ -195,10 +184,6 @@ function AdminPage() {
     <div className="admin-shell">
       <aside className="admin-sidebar" aria-label="Admin navigation">
         <div className="admin-sidebar__header">
-          <Link className="admin-brand" to="/admin" aria-label="Kemra admin overview" onClick={closeMenu}>
-            <img className="admin-brand__mark" src="/kemra-logo.svg" alt="" />
-            <span><strong>KEMRA</strong><small>STORE ADMIN</small></span>
-          </Link>
           <button className="admin-menu-toggle" type="button" aria-controls="admin-nav" aria-expanded={isMenuOpen} aria-label={isMenuOpen ? "Close admin menu" : "Open admin menu"} onClick={() => setIsMenuOpen((open) => !open)}>
             {isMenuOpen ? <FiX aria-hidden="true" /> : <FiMenu aria-hidden="true" />}
             <span>{isMenuOpen ? "Close" : "Menu"}</span>
@@ -208,7 +193,7 @@ function AdminPage() {
           <div className="admin-nav__group" role="group" aria-label="Overview"><p className="admin-sidebar__label">Overview</p><NavLink className={({ isActive }) => `admin-nav__link${isActive ? " is-active" : ""}`} to="/admin" end onClick={closeMenu}><FiGrid aria-hidden="true" /><span>Dashboard</span></NavLink></div>
           <div className="admin-nav__group" role="group" aria-label="Catalog"><p className="admin-sidebar__label">Catalog</p><NavLink className={({ isActive }) => `admin-nav__link${isActive ? " is-active" : ""}`} to="/admin/products" onClick={closeMenu}><FiPackage aria-hidden="true" /><span>Products</span></NavLink><NavLink className={({ isActive }) => `admin-nav__link${isActive ? " is-active" : ""}`} to="/admin/departments" onClick={closeMenu}><FiGrid aria-hidden="true" /><span>Departments</span></NavLink><NavLink className={({ isActive }) => `admin-nav__link${isActive ? " is-active" : ""}`} to="/admin/media" onClick={closeMenu}><FiImage aria-hidden="true" /><span>Media Library</span></NavLink><NavLink className={({ isActive }) => `admin-nav__link${isActive ? " is-active" : ""}`} to="/admin/inventory" onClick={closeMenu}><FiInbox aria-hidden="true" /><span>Inventory</span></NavLink></div>
           <div className="admin-nav__group" role="group" aria-label="Marketing"><p className="admin-sidebar__label">Marketing</p><NavLink className={({ isActive }) => `admin-nav__link${isActive ? " is-active" : ""}`} to="/admin/collections" onClick={closeMenu}><FiLayers aria-hidden="true" /><span>Collections</span></NavLink><NavLink className={({ isActive }) => `admin-nav__link${isActive ? " is-active" : ""}`} to="/admin/banners" onClick={closeMenu}><FiImage aria-hidden="true" /><span>Hero banners</span></NavLink><NavLink className={({ isActive }) => `admin-nav__link${isActive ? " is-active" : ""}`} to="/admin/discounts" onClick={closeMenu}><FiTag aria-hidden="true" /><span>Discounts</span></NavLink></div>
-          <div className="admin-nav__group" role="group" aria-label="Sales"><p className="admin-sidebar__label">Sales</p><NavLink className={({ isActive }) => `admin-nav__link${isActive ? " is-active" : ""}`} to="/admin/orders" onClick={closeMenu}><FiShoppingBag aria-hidden="true" /><span>Orders</span></NavLink></div>
+          <div className="admin-nav__group" role="group" aria-label="Sales"><p className="admin-sidebar__label">Sales</p><NavLink className={({ isActive }) => `admin-nav__link${isActive ? " is-active" : ""}`} to="/admin/orders" onClick={closeMenu}><FiShoppingBag aria-hidden="true" /><span>Orders</span></NavLink><NavLink className={({ isActive }) => `admin-nav__link${isActive ? " is-active" : ""}`} to="/admin/customers" onClick={closeMenu}><FiUsers aria-hidden="true" /><span>Customers</span></NavLink><NavLink className={({ isActive }) => `admin-nav__link${isActive ? " is-active" : ""}`} to="/admin/analytics" onClick={closeMenu}><FiBarChart2 aria-hidden="true" /><span>Analytics</span></NavLink><NavLink className={({ isActive }) => `admin-nav__link${isActive ? " is-active" : ""}`} to="/admin/shipping" onClick={closeMenu}><FiTruck aria-hidden="true" /><span>Shipping & tracking</span></NavLink></div>
           <div className="admin-nav__group" role="group" aria-label="Store"><p className="admin-sidebar__label">Store</p><NavLink className={({ isActive }) => `admin-nav__link${isActive ? " is-active" : ""}`} to="/admin/settings" onClick={closeMenu}><FiSettings aria-hidden="true" /><span>Store settings</span></NavLink></div>
           <div className="admin-nav__group" role="group" aria-label="General"><Link className="admin-nav__link admin-mobile-store-link" to="/" onClick={closeMenu}><FiArrowLeft aria-hidden="true" /><span>Back to storefront</span><FiArrowUpRight aria-hidden="true" /></Link></div>
         </nav>
@@ -228,31 +213,8 @@ function AdminPage() {
         <section className="admin-stats" aria-label="Store summary">
           <MetricCard to="/admin/products" icon={<FiPackage aria-hidden="true" />} label="Published products" status={productSummary.status} value={productSummary.products.length} loading="Loading catalog" error="Catalog unavailable" note="Visible in your store" />
           <MetricCard to="/admin/orders" icon={<FiShoppingBag aria-hidden="true" />} label="New orders" status={orderSummary.status} value={newOrderCount} loading="Loading orders" error="Orders unavailable" note="Awaiting review" attention={newOrderCount > 0} />
-          <MetricCard to="/admin/orders" icon={<FiUsers aria-hidden="true" />} label="Order contacts" status={orderSummary.status} value={orderContactCount} loading="Loading order contacts" error="Order contacts unavailable" note="Unique email or phone in orders" />
           <MetricCard to="/admin/products?inventory=low&status=active" icon={<FiInbox aria-hidden="true" />} label="Low stock" status={productSummary.status} value={lowStockCount} loading="Loading stock" error="Stock unavailable" note={`1–${getLowStockThreshold()} available`} attention={lowStockCount > 0} />
-          <MetricCard to="/admin/products?inventory=out&status=active" icon={<FiAlertCircle aria-hidden="true" />} label="Out of stock" status={productSummary.status} value={outOfStockCount} loading="Loading stock" error="Stock unavailable" note="No sellable stock" attention={outOfStockCount > 0} />
           <MetricCard to="/admin/departments" icon={<FiGrid aria-hidden="true" />} label="Store sections" status={departmentSummary.status} value={mainDepartments.length} loading="Loading sections" error="Sections unavailable" note={`${childDepartmentCount} subcategories`} />
-          <MetricCard to="/admin/collections" icon={<FiLayers aria-hidden="true" />} label="Marketing collections" status={collectionStatus} value={collections.length} loading="Loading collections" error="Collections unavailable" note="Merchandising groups" />
-          <MetricCard to="/admin/discounts" icon={<FiTag aria-hidden="true" />} label="Enabled discount codes" status={discountSummary.status} value={activeDiscountCount} loading="Loading discounts" error="Discounts unavailable" note="Available codes" />
-          <MetricCard to="/admin/media" icon={<FiImage aria-hidden="true" />} label="Media files" status={mediaSummary.status} value={mediaSummary.total} loading="Loading media" error="Media unavailable" note="Images in your library" />
-          <MetricCard to="/admin/banners" icon={<FiImage aria-hidden="true" />} label="Active hero slides" status="ready" value={activeBannerCount} note={`${banners.length} saved in this browser`} />
-        </section>
-
-        <section className="admin-tracking-gaps" aria-labelledby="admin-tracking-gaps-title">
-          <div className="admin-section-heading">
-            <div><p className="admin-eyebrow">Tracking status</p><h2 id="admin-tracking-gaps-title">What the store tracks today</h2></div>
-          </div>
-          <div className="admin-tracking-gaps__grid">
-            <article>
-              <span className="admin-tracking-gaps__icon"><FiShoppingCart aria-hidden="true" /></span>
-              <div><h3>Cart and abandoned checkout</h3><strong>Not tracked</strong><p>Carts stay in the customer’s browser. Open carts and abandoned checkouts are not saved in the backend.</p></div>
-            </article>
-            <article>
-              <span className="admin-tracking-gaps__icon"><FiUsers aria-hidden="true" /></span>
-              <div><h3>Customer profiles</h3><strong>Order contacts only</strong><p>Customer details are stored with each order. There is no shared customer directory or profile history yet.</p></div>
-              <Link to="/admin/orders">Review order contacts <FiArrowRight aria-hidden="true" /></Link>
-            </article>
-          </div>
         </section>
 
         <section className="admin-activity-grid" aria-label="Recent activity and stock alerts">
@@ -337,7 +299,7 @@ function AdminPage() {
         </section>
 
         <p className="admin-disclaimer" role="note">
-          Hero banners and store settings are saved in this browser only. Other dashboard data is loaded from the backend; it may be unavailable while the API is offline.
+          Customer directory, analytics, and shipping workspaces are illustrative previews and are not connected to the backend. Existing catalog, inventory, and order workspaces continue to use their current data sources.
         </p>
       </div>
     </div>

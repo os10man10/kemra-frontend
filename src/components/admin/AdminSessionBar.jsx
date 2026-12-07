@@ -1,5 +1,7 @@
 import { useState } from "react";
 import { FaSignOutAlt } from "react-icons/fa";
+import { FiArrowUpRight } from "react-icons/fi";
+import { Link } from "react-router-dom";
 import { useNavigate } from "react-router-dom";
 import { useAuth } from "../../auth/useAuth";
 import { getCsrfToken, signOutOwner } from "../../services/auth";
@@ -30,21 +32,19 @@ export default function AdminSessionBar() {
 
   return (
     <div className="admin-session-bar">
-      <span className="admin-session-bar__label">Owner session</span>
-      {message && (
-        <span className="admin-session-bar__error" role="alert">
-          {message}
-        </span>
-      )}
-      <button
-        className="admin-session-bar__button"
-        type="button"
-        onClick={handleSignOut}
-        disabled={isBusy}
-      >
-        <FaSignOutAlt aria-hidden="true" />
-        {isBusy ? "Signing out…" : "Sign out"}
-      </button>
+      <Link className="admin-session-brand" to="/admin" aria-label="Kemra admin dashboard">
+        <img src="/kemra-logo.svg" alt="" />
+        <span><strong>KEMRA</strong><small>STORE ADMIN</small></span>
+        <FiArrowUpRight aria-hidden="true" />
+      </Link>
+      <div className="admin-session-bar__account">
+        <span className="admin-session-bar__owner-dot" aria-hidden="true" />
+        <span className="admin-session-bar__label">Owner session</span>
+        {message && <span className="admin-session-bar__error" role="alert">{message}</span>}
+        <button className="admin-session-bar__button" type="button" onClick={handleSignOut} disabled={isBusy}>
+          <FaSignOutAlt aria-hidden="true" />{isBusy ? "Signing out…" : "Sign out"}
+        </button>
+      </div>
     </div>
   );
 }
