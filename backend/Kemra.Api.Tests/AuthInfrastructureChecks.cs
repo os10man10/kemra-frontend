@@ -61,6 +61,38 @@ public static class AuthInfrastructureChecks
                     && services.GetService<SignInManager<ApplicationUser>>() is not null);
             });
 
+            await checkAsync("Security stamp validator is registered with a five-minute validation interval", () =>
+            {
+                using var scope = app.Services.CreateScope();
+                var services = scope.ServiceProvider;
+                var validator = services.GetService<ISecurityStampValidator>();
+                var stampOptions = services.GetRequiredService<IOptions<SecurityStampValidatorOptions>>().Value;
+                return Task.FromResult(
+                    validator is SecurityStampValidator<ApplicationUser>
+                    && stampOptions.ValidationInterval == TimeSpan.FromMinutes(5));
+            });
+
+            await checkAsync("Cookie OnValidatePrincipal hooks framework security stamps + Kemra per-request Owner checks", () =>
+            {
+                var options = app.Services.GetRequiredService<IOptionsMonitor<CookieAuthenticationOptions>>()
+                    .Get(IdentityConstants.ApplicationScheme);
+                if (options.Events.OnValidatePrincipal is null) return Task.FromResult(false);
+
+                var apiRoot = Path.GetFullPath(Path.Combine(
+                    AppContext.BaseDirectory,
+                    "..", "..", "..", "..",
+                    "Kemra.Api"));
+                var apiSource = File.ReadAllText(Path.Combine(apiRoot, "KemraApi.cs"));
+                var validatorSource = File.ReadAllText(Path.Combine(apiRoot, "AdminOwnerSessionValidator.cs"));
+                return Task.FromResult(
+                    apiSource.Contains("await SecurityStampValidator.ValidatePrincipalAsync(context);", StringComparison.Ordinal)
+                    && apiSource.Contains("await AdminOwnerSessionValidator.ValidateAsync(context);", StringComparison.Ordinal)
+                    && validatorSource.Contains("IsInRoleAsync(session.User, AdminRoles.Owner)", StringComparison.Ordinal)
+                    && validatorSource.Contains("GetSecurityStampAsync(user)", StringComparison.Ordinal)
+                    && options.Events.OnRedirectToLogin is not null
+                    && options.Events.OnRedirectToAccessDenied is not null);
+            });
+
             await checkAsync("Default authenticate, challenge and sign-in schemes use IdentityConstants.ApplicationScheme", async () =>
             {
                 var schemes = app.Services.GetRequiredService<IAuthenticationSchemeProvider>();

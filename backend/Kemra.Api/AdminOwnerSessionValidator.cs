@@ -8,10 +8,8 @@ namespace Kemra.Api;
 
 /// <summary>
 /// Per-request session validation. Cookie role claims are not trusted; user existence,
-/// lockout/disabled state and security stamp are rechecked in the database. Cookie validation
-/// does not reject a valid non-Owner; Owner-only access is enforced by the OwnerOnly
-/// authorization policy (403). Invalid/unknown/locked-out/stale sessions are rejected (401).
-/// Nothing is exposed.
+/// lockout/disabled state, current Owner role and security stamp are rechecked in the database.
+/// Invalid/unknown/locked-out/non-Owner/stale sessions are rejected (401); nothing is exposed.
 /// </summary>
 public static class AdminOwnerSessionValidator
 {
@@ -25,11 +23,15 @@ public static class AdminOwnerSessionValidator
             var userManager = services.GetRequiredService<UserManager<ApplicationUser>>();
 
             // Cookie validation verifies a real, non-locked-out user with a matching security
-            // stamp. A valid authenticated NON-Owner is NOT rejected here; Owner-only endpoints
-            // are enforced separately by the OwnerOnly authorization policy, which yields 403
-            // for authenticated non-Owners (and 401 only for invalid/unknown/stale sessions).
+            // stamp AND current server-side Owner membership. No cookie claim is sufficient.
             var session = await TryValidateSessionAsync(context.Principal, userManager);
             if (!session.Success || session.User is null)
+            {
+                await RejectAsync(context);
+                return;
+            }
+
+            if (!await userManager.IsInRoleAsync(session.User, AdminRoles.Owner))
             {
                 await RejectAsync(context);
                 return;

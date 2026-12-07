@@ -13,6 +13,7 @@ using Microsoft.AspNetCore.Identity.EntityFrameworkCore;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.AspNetCore.RateLimiting;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.Extensions.DependencyInjection.Extensions;
 
 namespace Kemra.Api;
 
@@ -113,6 +114,15 @@ public static class KemraApi
 
         // Identity services are registered here but no connection is opened. Real sign-in,
         // user/role reads and security-stamp validation will require the applied migrations.
+        // Framework security-stamp revalidation supplements (and does not replace) Kemra's
+        // per-request user/lockout/Owner/stamp checks. Revalidate changed stamps periodically;
+        // a short interval bounds how long an already-open cookie can retain stale claims.
+        builder.Services.TryAddScoped<ISecurityStampValidator, SecurityStampValidator<ApplicationUser>>();
+        builder.Services.Configure<SecurityStampValidatorOptions>(options =>
+        {
+            options.ValidationInterval = TimeSpan.FromMinutes(5);
+        });
+
         builder.Services
             .AddIdentityCore<ApplicationUser>(options =>
             {
@@ -138,8 +148,14 @@ public static class KemraApi
                     : CookieSecurePolicy.Always;
                 options.ExpireTimeSpan = AdminSessionLifetime;
                 options.SlidingExpiration = true;
-                // Revalidate the user + Owner role + security stamp on every request; do not trust cookie role claims.
-                options.Events.OnValidatePrincipal = AdminOwnerSessionValidator.ValidateAsync;
+                options.Events.OnValidatePrincipal = async context =>
+                {
+                    // ASP.NET Core rechecks changed security stamps at SecurityStampValidatorOptions.ValidationInterval.
+                    await SecurityStampValidator.ValidatePrincipalAsync(context);
+                    // Kemra rechecks user existence, lockout, current Owner, claims and stamp on EVERY request;
+                    // cookie role claims are never trusted. Reject + sign out when any check fails.
+                    await AdminOwnerSessionValidator.ValidateAsync(context);
+                };
                 options.Events.OnRedirectToLogin = context =>
                     WriteApiProblemAsync(context.HttpContext, StatusCodes.Status401Unauthorized, "Unauthorized");
                 options.Events.OnRedirectToAccessDenied = context =>

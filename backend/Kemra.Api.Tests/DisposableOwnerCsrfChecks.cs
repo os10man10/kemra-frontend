@@ -102,19 +102,19 @@ public static class DisposableOwnerCsrfChecks
                 return resp.StatusCode == HttpStatusCode.BadRequest;
             });
 
-            await checkAsync("Logout with CSRF is forbidden for a non-Owner", async () =>
+            await checkAsync("Logout with CSRF rejects a session that is no longer Owner", async () =>
             {
                 var csrf = await FetchCsrfAsync(viewer);
                 using var req = new HttpRequestMessage(HttpMethod.Post, AuthEndpoints.LogoutRoute);
                 req.Headers.Add(CsrfHeader, csrf);
                 var resp = await viewer.SendAsync(req);
-                return resp.StatusCode == HttpStatusCode.Forbidden;
+                return resp.StatusCode == HttpStatusCode.Unauthorized;
             });
 
-            await checkAsync("Session probe is forbidden for a non-Owner", async () =>
+            await checkAsync("Session probe rejects a session that is no longer Owner", async () =>
             {
                 var resp = await viewer.GetAsync(AuthEndpoints.SessionRoute);
-                return resp.StatusCode == HttpStatusCode.Forbidden;
+                return resp.StatusCode == HttpStatusCode.Unauthorized;
             });
 
             owner.Dispose();

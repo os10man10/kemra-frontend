@@ -303,12 +303,12 @@ public static class AuthEndpointChecks
             using var request = new HttpRequestMessage(HttpMethod.Post, AuthEndpoints.LogoutRoute);
             request.Headers.Add(AuthEndpoints.CsrfHeaderName, csrfToken);
             var logoutResp = await cookies.SendAsync(request);
-            await checkAsync("Logout with CSRF is forbidden for a non-Owner", () =>
-                Task.FromResult(signIn && logoutResp.StatusCode == HttpStatusCode.Forbidden));
+            await checkAsync("Logout with CSRF rejects a session that is no longer Owner", () =>
+                Task.FromResult(signIn && logoutResp.StatusCode == HttpStatusCode.Unauthorized));
 
             var sessionResp = await cookies.GetAsync(AuthEndpoints.SessionRoute);
-            await checkAsync("Session probe is forbidden for a non-Owner", () =>
-                Task.FromResult(signIn && sessionResp.StatusCode == HttpStatusCode.Forbidden));
+            await checkAsync("Session probe rejects a session that is no longer Owner", () =>
+                Task.FromResult(signIn && sessionResp.StatusCode == HttpStatusCode.Unauthorized));
         }, seedViewer: true);
 await checkAsync("A rejected role check issues no authentication cookie", async () =>
             {
