@@ -1,0 +1,59 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  frontend:
+    name: Frontend lint + build + session checks
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v7
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: npm
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Lint
+        run: npm run lint
+
+      - name: Build
+        run: npm run build
+        env:
+          # Required by this repository's production build; no domain is invented.
+          # Configure an HTTPS KEMRA API origin in repository variables (no secrets in source).
+          VITE_API_BASE_URL: ${{ vars.VITE_API_BASE_URL }}
+
+      - name: Session-state checks
+        run: node scripts/check-session-state.mjs
+
+  backend:
+    name: Backend build + tests (.NET 10)
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v7
+
+      - name: Setup .NET
+        uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: 10.0.x
+
+      - name: Build API
+        run: dotnet build backend/Kemra.Api/Kemra.Api.csproj
+
+      - name: Run dependency-free API checks
+        run: dotnet run --project backend/Kemra.Api.Tests
+        # Non-SQL checks run; SQL checks print SKIP without explicit disposable connections.
