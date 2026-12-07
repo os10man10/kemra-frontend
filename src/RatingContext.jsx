@@ -1,11 +1,12 @@
 import { createContext, useContext, useEffect, useMemo, useState } from "react";
+import { safeLocalStorageGetItem, safeLocalStorageSetItem } from "./storageSafety";
 
 const RatingContext = createContext(null);
 const RATINGS_STORAGE_KEY = "kemra-demo-ratings";
 
 function readStoredRatings() {
   try {
-    const storedRatings = window.localStorage.getItem(RATINGS_STORAGE_KEY);
+    const storedRatings = safeLocalStorageGetItem(RATINGS_STORAGE_KEY);
     const parsedRatings = storedRatings ? JSON.parse(storedRatings) : {};
     return parsedRatings && typeof parsedRatings === "object" && !Array.isArray(parsedRatings)
       ? parsedRatings
@@ -17,13 +18,12 @@ function readStoredRatings() {
 
 export function RatingProvider({ children }) {
   const [ratings, setRatings] = useState(readStoredRatings);
+  const [storageError, setStorageError] = useState(null);
 
   useEffect(() => {
-    try {
-      window.localStorage.setItem(RATINGS_STORAGE_KEY, JSON.stringify(ratings));
-    } catch {
-      // Ratings stay available for the current session if browser storage is unavailable.
-    }
+    const result = safeLocalStorageSetItem(RATINGS_STORAGE_KEY, JSON.stringify(ratings));
+    const message = result.ok ? null : result.message;
+    queueMicrotask(() => setStorageError(message));
   }, [ratings]);
 
   const setProductRating = (productId, value) => {
@@ -31,7 +31,7 @@ export function RatingProvider({ children }) {
     setRatings((currentRatings) => ({ ...currentRatings, [productId]: value }));
   };
 
-  const value = useMemo(() => ({ ratings, setProductRating }), [ratings]);
+  const value = useMemo(() => ({ ratings, setProductRating, storageError }), [ratings, storageError]);
 
   return <RatingContext.Provider value={value}>{children}</RatingContext.Provider>;
 }

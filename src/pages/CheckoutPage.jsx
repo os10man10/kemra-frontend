@@ -33,6 +33,9 @@ function CheckoutPage() {
     setSubmitError("");
     setIsSubmitting(true);
     try {
+      // Cart persistence stores only slim recovery fields. Checkout sends only
+      // productId + variantId + quantity (plus customer/order fields); server prices,
+      // validates stock, snapshots display data and computes every total.
       const order = await createCheckoutOrder({
         customer,
         items,

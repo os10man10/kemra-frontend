@@ -38,7 +38,7 @@ import { FavoritesProvider } from "./FavoritesContext";
 import { RatingProvider } from "./RatingContext";
 
 function CartToast() {
-  const { notification } = useCart();
+  const { notification, storageError } = useCart();
   const [dismissedNotificationId, setDismissedNotificationId] = useState(null);
 
   useEffect(() => {
@@ -47,16 +47,27 @@ function CartToast() {
     return () => window.clearTimeout(timeoutId);
   }, [notification]);
 
-  if (!notification || notification.id === dismissedNotificationId) return null;
+  const showNotification = notification && notification.id !== dismissedNotificationId;
+  if (!showNotification && !storageError) return null;
 
   return (
-    <div className="cart-toast" role="status" aria-live="polite">
-      <span className="cart-toast-check">{notification.type === "limit" ? "!" : <FaCheck />}</span>
-      <span>
-        <strong>{notification.type === "limit" ? "Stock limit reached" : "Added to cart"}</strong>
-        <small>{notification.productTitle}</small>
-      </span>
-    </div>
+    <>
+      {storageError && (
+        <div className="cart-toast cart-toast-error" role="alert" aria-live="assertive">
+          <span className="cart-toast-check">!</span>
+          <span><strong>Storage warning</strong><small>{storageError}</small></span>
+        </div>
+      )}
+      {showNotification && (
+        <div className="cart-toast" role="status" aria-live="polite">
+          <span className="cart-toast-check">{notification.type === "limit" ? "!" : <FaCheck />}</span>
+          <span>
+            <strong>{notification.type === "limit" ? "Stock limit reached" : "Added to cart"}</strong>
+            <small>{notification.productTitle}</small>
+          </span>
+        </div>
+      )}
+    </>
   );
 }
 

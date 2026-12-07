@@ -1,4 +1,5 @@
 import { defaultHeroBanners } from "./heroBanners";
+import { safeLocalStorageGetItem, safeLocalStorageSetItem } from "../../storageSafety";
 
 const ADMIN_BANNERS_KEY = "kemra-admin-demo-banners";
 const MEDIA_DB_NAME = "kemra-admin-demo-media";
@@ -23,7 +24,7 @@ function openMediaDatabase() {
 
 export function getAdminBanners() {
   try {
-    const saved = window.localStorage.getItem(ADMIN_BANNERS_KEY);
+    const saved = safeLocalStorageGetItem(ADMIN_BANNERS_KEY);
     if (!saved) return defaultHeroBanners;
     const parsed = JSON.parse(saved);
     if (!Array.isArray(parsed)) return defaultHeroBanners;
@@ -43,12 +44,11 @@ export function getAdminBanners() {
 }
 
 export function saveAdminBanners(banners) {
-  try {
-    window.localStorage.setItem(ADMIN_BANNERS_KEY, JSON.stringify(banners));
-    return true;
-  } catch {
-    return false;
-  }
+  const result = safeLocalStorageSetItem(ADMIN_BANNERS_KEY, JSON.stringify(banners));
+  if (result.ok) return true;
+  // QuotaExceededError and other storage failures are never silently swallowed.
+  if (result.quotaExceeded) throw new Error(result.message);
+  return false;
 }
 
 export async function storeAdminBannerMedia(blob) {

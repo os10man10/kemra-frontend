@@ -81,7 +81,7 @@ function ProductDetails() {
   const [error, setError] = useState(false);
   const [retryToken, setRetryToken] = useState(0);
   const { addToCart } = useCart();
-  const { ratings, setProductRating } = useRatings();
+  const { ratings, setProductRating, storageError: ratingStorageError } = useRatings();
 
   useEffect(() => {
     const controller = new AbortController();
@@ -201,6 +201,7 @@ function ProductDetails() {
 
           <div className="product-user-rating">
             <span className="product-user-rating-title">Your rating</span>
+            {ratingStorageError && <p role="alert">{ratingStorageError}</p>}
             <div className="product-user-rating-stars" role="group" aria-label="Choose your rating">
               {Array.from({ length: 5 }, (_, index) => {
                 const value = index + 1;

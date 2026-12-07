@@ -1,48 +1,73 @@
 import { createContext, useCallback, useContext, useEffect, useMemo, useState } from "react";
-
+import { safeLocalStorageGetItem, safeLocalStorageSetItem, safeThumbnail } from "./storageSafety";
 
 const FavoritesContext = createContext(null);
 const FAVORITES_STORAGE_KEY = "kemra-demo-favorites";
 
+function finiteNonNegativeNumber(value, fallback = 0) {
+  const number = Number(value);
+  return Number.isFinite(number) && number >= 0 ? number : fallback;
+}
+
+function sanitizeFavorite(item) {
+  if (!item || typeof item !== "object") return null;
+  const productId = item.productId ?? item.id ?? item.product?.id ?? item.Id ?? null;
+  const safeImage = safeThumbnail(item.thumbnail ?? item.image ?? item.imageUrl ?? item.images?.[0]?.url ?? item.images?.[0]);
+  return {
+    productId,
+    variantId: item.variantId ?? item.variant?.id ?? null,
+    quantity: Math.max(1, Math.floor(Number(item.quantity) || 1)),
+    price: finiteNonNegativeNumber(item.price?.min ?? item.price ?? item.priceSnapshot ?? 0),
+    ...(safeImage ? { thumbnail: safeImage } : {}),
+  };
+}
+
 function readStoredFavorites() {
   try {
-    const storedFavorites = window.localStorage.getItem(FAVORITES_STORAGE_KEY);
+    const storedFavorites = safeLocalStorageGetItem(FAVORITES_STORAGE_KEY);
     const parsedFavorites = storedFavorites ? JSON.parse(storedFavorites) : [];
     return Array.isArray(parsedFavorites)
-      ? parsedFavorites.filter((item) => Boolean(item))
+      ? parsedFavorites.map(sanitizeFavorite).filter(Boolean)
       : [];
   } catch {
+    // Corrupt legacy data is not allowed to break the store; valid items were read before stripping heavy fields.
     return [];
   }
 }
 
 export function FavoritesProvider({ children }) {
   const [favorites, setFavorites] = useState(readStoredFavorites);
+  const [storageError, setStorageError] = useState(null);
 
   useEffect(() => {
-    try {
-      window.localStorage.setItem(FAVORITES_STORAGE_KEY, JSON.stringify(favorites));
-    } catch {
-      // Favorites stay available for the current session if browser storage is unavailable.
-    }
+    // Legacy full-product entries are rewritten as slim records; heavy fields are stripped, not item deletion.
+    const result = safeLocalStorageSetItem(
+      FAVORITES_STORAGE_KEY,
+      JSON.stringify(favorites.map(sanitizeFavorite).filter(Boolean)),
+    );
+    const message = result.ok ? null : result.message;
+    queueMicrotask(() => setStorageError(message));
   }, [favorites]);
 
   const toggleFavorite = (product) => {
+    const slimProduct = sanitizeFavorite(product);
+    if (!slimProduct) return;
+    const productId = slimProduct.productId;
     setFavorites((currentFavorites) =>
-      currentFavorites.some((item) => String(item.id) === String(product.id))
-        ? currentFavorites.filter((item) => String(item.id) !== String(product.id))
-        : [...currentFavorites, product]
+      currentFavorites.some((item) => String(item.productId) === String(productId))
+        ? currentFavorites.filter((item) => String(item.productId) !== String(productId))
+        : [...currentFavorites, slimProduct]
     );
   };
 
   const removeFavorite = (productId) => {
     setFavorites((currentFavorites) =>
-      currentFavorites.filter((item) => String(item.id) !== String(productId))
+      currentFavorites.filter((item) => String(item.productId) !== String(productId))
     );
   };
 
   const isFavorite = useCallback(
-    (productId) => favorites.some((item) => String(item.id) === String(productId)),
+    (productId) => favorites.some((item) => String(item.productId) === String(productId)),
     [favorites]
   );
 
@@ -52,7 +77,8 @@ export function FavoritesProvider({ children }) {
     toggleFavorite,
     removeFavorite,
     isFavorite,
-  }), [favorites, isFavorite]);
+    storageError,
+  }), [favorites, isFavorite, storageError]);
 
   return <FavoritesContext.Provider value={value}>{children}</FavoritesContext.Provider>;
 }

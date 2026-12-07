@@ -1,3 +1,5 @@
+import { safeLocalStorageGetItem, safeLocalStorageSetItem } from "../../storageSafety";
+
 const ADMIN_STORE_SETTINGS_KEY = "kemra-admin-demo-store-settings";
 
 export const defaultStoreSettings = {
@@ -14,7 +16,7 @@ export const defaultStoreSettings = {
 
 export function getAdminStoreSettings() {
   try {
-    const saved = window.localStorage.getItem(ADMIN_STORE_SETTINGS_KEY);
+    const saved = safeLocalStorageGetItem(ADMIN_STORE_SETTINGS_KEY);
     if (!saved) return defaultStoreSettings;
     const parsed = JSON.parse(saved);
     if (!parsed || typeof parsed !== "object") return defaultStoreSettings;
@@ -32,10 +34,8 @@ export function getAdminStoreSettings() {
 }
 
 export function saveAdminStoreSettings(settings) {
-  try {
-    window.localStorage.setItem(ADMIN_STORE_SETTINGS_KEY, JSON.stringify(settings));
-    return true;
-  } catch {
-    return false;
-  }
+  const result = safeLocalStorageSetItem(ADMIN_STORE_SETTINGS_KEY, JSON.stringify(settings));
+  if (result.ok) return true;
+  if (result.quotaExceeded) throw new Error(result.message);
+  return false;
 }

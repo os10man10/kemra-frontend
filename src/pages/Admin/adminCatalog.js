@@ -1,4 +1,5 @@
 import { getAdminStoreSettings } from "./adminStoreSettings";
+import { safeLocalStorageGetItem, safeLocalStorageSetItem, safeThumbnail } from "../../storageSafety";
 
 const ADMIN_CATALOG_KEY = "kemra-admin-demo-catalog";
 
@@ -53,14 +54,29 @@ function emptyCatalog() {
   return { created: [], updated: {}, deleted: [], inventoryHistory: [] };
 }
 
+function stripUnsafeProductImages(product) {
+  if (!product || typeof product !== "object") return product;
+  const safeImages = Array.isArray(product.images)
+    ? product.images.map((image) => safeThumbnail(typeof image === "string" ? image : image?.url ?? image?.thumbnail)).filter(Boolean)
+    : product.images;
+  return {
+    ...product,
+    ...(product.thumbnail != null ? { thumbnail: safeThumbnail(product.thumbnail) ?? "" } : {}),
+    ...(product.image != null ? { image: safeThumbnail(product.image) ?? "" } : {}),
+    ...(product.imageUrl != null ? { imageUrl: safeThumbnail(product.imageUrl) ?? "" } : {}),
+    ...(product.images != null ? { images: safeImages } : {}),
+  };
+}
+
 function readCatalog() {
   try {
-    const rawCatalog = window.localStorage.getItem(ADMIN_CATALOG_KEY);
-    const parsedCatalog = rawCatalog ? JSON.parse(rawCatalog) : emptyCatalog();
+    const rawCatalog = safeLocalStorageGetItem(ADMIN_CATALOG_KEY);
+    const rawParsed = rawCatalog ? JSON.parse(rawCatalog) : emptyCatalog();
+    const parsedCatalog = rawParsed && typeof rawParsed === "object" && !Array.isArray(rawParsed) ? rawParsed : emptyCatalog();
     return {
-      created: Array.isArray(parsedCatalog.created) ? parsedCatalog.created : [],
+      created: Array.isArray(parsedCatalog.created) ? parsedCatalog.created.map(stripUnsafeProductImages) : [],
       updated: parsedCatalog.updated && typeof parsedCatalog.updated === "object"
-        ? parsedCatalog.updated
+        ? Object.fromEntries(Object.entries(parsedCatalog.updated).map(([id, product]) => [id, stripUnsafeProductImages(product)]))
         : {},
       deleted: Array.isArray(parsedCatalog.deleted) ? parsedCatalog.deleted.map(String) : [],
       inventoryHistory: Array.isArray(parsedCatalog.inventoryHistory) ? parsedCatalog.inventoryHistory : [],
@@ -71,12 +87,18 @@ function readCatalog() {
 }
 
 function writeCatalog(catalog) {
-  try {
-    window.localStorage.setItem(ADMIN_CATALOG_KEY, JSON.stringify(catalog));
-    return true;
-  } catch {
-    return false;
-  }
+  const serializable = {
+    ...catalog,
+    created: Array.isArray(catalog.created) ? catalog.created.map(stripUnsafeProductImages) : [],
+    updated: catalog.updated && typeof catalog.updated === "object"
+      ? Object.fromEntries(Object.entries(catalog.updated).map(([id, product]) => [id, stripUnsafeProductImages(product)]))
+      : {},
+  };
+  const result = safeLocalStorageSetItem(ADMIN_CATALOG_KEY, JSON.stringify(serializable));
+  if (result.ok) return true;
+  // QuotaExceededError is surfaced to admin UI as a clear saved-or-not error, never swallowed.
+  if (result.quotaExceeded) throw new Error(result.message);
+  return false;
 }
 
 export function getAdminCatalogChanges() {
@@ -253,9 +275,9 @@ export function saveAdminProduct(product, { previousProduct = null, inventoryRea
     throw new Error("Stock must be a whole number of pieces.");
   }
   const images = (Array.isArray(product.images) ? product.images : [product.thumbnail])
-    .map((image) => String(image || "").trim())
+    .map((image) => safeThumbnail(String(image || "").trim()) ?? "")
     .filter(Boolean);
-  const thumbnail = images[0] || String(product.thumbnail || "").trim();
+  const thumbnail = images[0] || safeThumbnail(String(product.thumbnail || "").trim()) || "";
   const variants = Array.isArray(product.variants)
     ? product.variants.map((variant) => ({
       ...variant,

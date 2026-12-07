@@ -1,4 +1,5 @@
 import { getCsrfToken } from "../../services/auth";
+import { safeThumbnail } from "../../storageSafety";
 
 // Payment states. Kept separate from fulfillment/shipping states.
 export const paymentStatuses = ["Pending", "Paid"];
@@ -42,7 +43,9 @@ function toUiOrder(order, responseEtag = null) {
       productId: item.productId,
       variantId: item.variantId,
       title: item.productName,
-      thumbnail: item.imageUrl || "",
+      // Server order snapshots are not rewritten into browser localStorage; render-time
+      // images/thumbnails are included only when not base64 data URLs.
+      thumbnail: safeThumbnail(item.imageUrl) ?? "",
       price: item.unitPrice,
       quantity: item.quantity,
       variants: item.options || {},

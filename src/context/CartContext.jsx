@@ -3,27 +3,73 @@ import { getProducts } from "../services/products";
 
 import { getProductVariant, getProductVariantInventory } from "../productVariants";
 import { normalizeDiscountCode, validateDiscountCode } from "../pages/Admin/adminDiscounts";
+import { safeLocalStorageGetItem, safeLocalStorageSetItem, safeThumbnail } from "../storageSafety";
 
 const CartContext = createContext(null);
 const CART_STORAGE_KEY = "kemra-demo-cart";
 const CART_DISCOUNT_KEY = "kemra-demo-cart-discount";
 const EMPTY_CART_ITEMS = [];
 
+function sanitizeCartItem(item) {
+  if (!item || typeof item !== "object") return null;
+  const safeImage = safeThumbnail(item.thumbnail ?? item.image ?? item.imageUrl ?? item.images?.[0]?.url ?? item.images?.[0]);
+  return {
+    productId: item.productId ?? item.id ?? item.product?.id ?? null,
+    variantId: item.variantId ?? null,
+    quantity: Math.max(0, Math.floor(Number(item.quantity) || 0)),
+    price: Number.isFinite(Number(item.price ?? item.priceSnapshot ?? item.unitPrice)) && Number(item.price ?? item.priceSnapshot ?? item.unitPrice) >= 0
+      ? Number(item.price ?? item.priceSnapshot ?? item.unitPrice)
+      : 0,
+    ...(safeImage ? { thumbnail: safeImage } : {}),
+  };
+}
+
 function readStoredCart() {
   try {
-    const storedCart = window.localStorage.getItem(CART_STORAGE_KEY);
+    const storedCart = safeLocalStorageGetItem(CART_STORAGE_KEY);
     const parsedCart = storedCart ? JSON.parse(storedCart) : [];
-    return Array.isArray(parsedCart)
-      ? parsedCart.map((item) => ({ ...item, quantity: Math.max(0, Math.floor(Number(item.quantity) || 0)) }))
-      : [];
+    if (!Array.isArray(parsedCart)) return [];
+    // Strip legacy full products/base64/render caches while retaining every sellable item.
+    return parsedCart.map((item) => {
+      const slimItem = sanitizeCartItem(item);
+      if (!slimItem) return null;
+      if (item.variants && typeof item.variants === "object" && !Array.isArray(item.variants)) {
+        // In-memory legacy selection can rehydrate by matching; it is never re-persisted.
+        slimItem.variants = { ...item.variants };
+      }
+      return slimItem;
+    }).filter(Boolean);
   } catch {
     return [];
   }
 }
 
+function serializeCartItems(items) {
+  return items.map(sanitizeCartItem).filter(Boolean);
+}
+
+function selectedOptionsForItem(product, item) {
+  const savedOptions = item.variants;
+  if (savedOptions && typeof savedOptions === "object" && !Array.isArray(savedOptions) && Object.keys(savedOptions).length > 0) {
+    return savedOptions;
+  }
+  if (item.variantId != null && Array.isArray(product.variants)) {
+    const matchingVariant = product.variants.find((variant) => String(variant.id) === String(item.variantId));
+    if (matchingVariant?.options) return matchingVariant.options;
+  }
+  return {};
+}
+
+function variantKey(variants = {}) {
+  return Object.keys(variants)
+    .sort()
+    .map((key) => `${key}:${variants[key]}`)
+    .join("|");
+}
+
 function readStoredDiscountCode() {
   try {
-    return normalizeDiscountCode(window.localStorage.getItem(CART_DISCOUNT_KEY));
+    return normalizeDiscountCode(safeLocalStorageGetItem(CART_DISCOUNT_KEY));
   } catch {
     return "";
   }
@@ -36,6 +82,7 @@ export function CartProvider({ children }) {
   const [discountResult, setDiscountResult] = useState(null);
   const [isDiscountValidating, setIsDiscountValidating] = useState(false);
   const [notification, setNotification] = useState(null);
+  const [storageError, setStorageError] = useState(null);
   const notificationId = useRef(0);
   const itemsRef = useRef(items);
 
@@ -45,10 +92,15 @@ export function CartProvider({ children }) {
 
   useEffect(() => {
     try {
-      if (discountCode) window.localStorage.setItem(CART_DISCOUNT_KEY, discountCode);
-      else window.localStorage.removeItem(CART_DISCOUNT_KEY);
+      if (discountCode) {
+        const result = safeLocalStorageSetItem(CART_DISCOUNT_KEY, discountCode);
+        const message = result.ok ? null : result.message;
+        queueMicrotask(() => setStorageError(message));
+      } else {
+        window.localStorage.removeItem(CART_DISCOUNT_KEY);
+      }
     } catch {
-      // The discount remains available for the current session if storage is unavailable.
+      queueMicrotask(() => setStorageError("Browser storage could not save this change. It remains available for this session."));
     }
   }, [discountCode]);
 
@@ -65,17 +117,20 @@ export function CartProvider({ children }) {
           const quantitiesByProduct = new Map();
           return currentItems.flatMap((item) => {
             const product = productsById.get(String(item.productId));
-            if (!product) return [];
+            // Never erase a saved slim item merely because catalog hydration is unavailable
+            // or a legacy selection is no longer valid; checkout can reject it explicitly.
+            if (!product) return [{ ...item }];
 
+            const selectedVariants = selectedOptionsForItem(product, item);
             const managedVariants = Array.isArray(product.variants) && product.variants.length > 0;
-            const variant = managedVariants ? getProductVariant(product, item.variants || {}) : null;
-            if (managedVariants && !variant) return [];
+            const variant = managedVariants ? getProductVariant(product, selectedVariants) : null;
+            if (managedVariants && !variant) return [{ ...item, variants: selectedVariants }];
             const inventory = managedVariants
-              ? getProductVariantInventory(product, item.variants || {})
+              ? getProductVariantInventory(product, selectedVariants)
               : { stock: (product.stock != null && Number.isFinite(Number(product.stock))) ? Math.max(0, Number(product.stock)) : null, price: Number(product.price) };
-            const inventoryKey = managedVariants
-              ? `${product.id}:${Object.entries(item.variants || {}).sort(([left], [right]) => left.localeCompare(right)).map(([key, value]) => `${key}:${value}`).join("|")}`
-              : String(item.productId);
+            const keyForVariant = managedVariants ? variantKey(selectedVariants) : "";
+            const inventoryKey = managedVariants ? `${product.id}:${keyForVariant}` : String(item.productId);
+            const cartKey = `${product.id}:${keyForVariant}`;
             const stock = inventory.stock;
             const alreadyKept = quantitiesByProduct.get(inventoryKey) || 0;
             const savedQuantity = Math.max(0, Math.floor(Number(item.quantity) || 0));
@@ -83,6 +138,12 @@ export function CartProvider({ children }) {
             quantitiesByProduct.set(inventoryKey, alreadyKept + quantity);
             return [{
               ...item,
+              productId: product.id,
+              title: product.title,
+              category: product.category,
+              thumbnail: safeThumbnail(item.thumbnail ?? product.thumbnail) ?? undefined,
+              cartKey,
+              variants: selectedVariants,
               // The public list DTO omits variants. Keep the real selected variant ID and
               // its price snapshot until checkout revalidates both on the server.
               variantId: managedVariants ? inventory.variantId ?? null : item.variantId ?? null,
@@ -96,7 +157,8 @@ export function CartProvider({ children }) {
       })
       .catch((error) => {
         if (error.name !== "AbortError") {
-          setItems((currentItems) => currentItems.filter((item) => Boolean(item)));
+          // Catalog refresh failure must not delete or strip already saved sellable items.
+          setStorageError("Catalog details could not be refreshed. Saved items were kept; checkout will revalidate them.");
         }
       })
       .finally(() => {
@@ -107,11 +169,10 @@ export function CartProvider({ children }) {
   }, []);
 
   useEffect(() => {
-    try {
-      window.localStorage.setItem(CART_STORAGE_KEY, JSON.stringify(items));
-    } catch {
-      // The cart still works for the current session if browser storage is unavailable.
-    }
+    // Only slim recovery fields are persisted; full products, base64 images and render caches stay out.
+    const result = safeLocalStorageSetItem(CART_STORAGE_KEY, JSON.stringify(serializeCartItems(items)));
+    const message = result.ok ? null : result.message;
+    queueMicrotask(() => setStorageError(message));
   }, [items]);
 
   const addToCart = (product, variants, quantity) => {
@@ -256,7 +317,8 @@ export function CartProvider({ children }) {
     updateQuantity,
     removeFromCart,
     notification,
-  }), [visibleItems, itemCount, subtotal, discountCode, discountAmount, discountResult?.valid, discountResult?.message, isDiscountValidating, notification]);
+    storageError,
+  }), [visibleItems, itemCount, subtotal, discountCode, discountAmount, discountResult?.valid, discountResult?.message, isDiscountValidating, notification, storageError]);
 
   return <CartContext.Provider value={value}>{children}</CartContext.Provider>;
 }
