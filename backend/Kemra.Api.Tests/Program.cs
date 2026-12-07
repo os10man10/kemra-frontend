@@ -533,6 +533,9 @@ await AuthEndpointChecks.RunAsync(CheckAsync, (environment, runChecks, configure
 await AuthEndpointChecks.RunDevelopmentHttpCsrfCheckAsync(CheckAsync, (environment, runChecks, configure, extraArgs) =>
     WithAppAsync(environment, runChecks, configure, extraArgs));
 
+// Persistent shared Data Protection keys, application name, fail-fast and smoke compatibility.
+await DataProtectionPersistenceChecks.RunAsync(CheckAsync);
+
 // Test-only isolation: temporary Data Protection keys and Console-only logging for every app.
 await SmokeIsolationChecks.RunAsync(CheckAsync, (environment, runChecks, configure) =>
     WithAppAsync(environment, runChecks, configure));

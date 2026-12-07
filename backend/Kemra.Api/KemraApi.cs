@@ -44,7 +44,7 @@ public static class KemraApi
             ValidateProductionAllowedHosts(builder.Configuration["AllowedHosts"]);
         }
 
-        ConfigureDataProtection(builder.Services, builder.Configuration);
+        ConfigureDataProtection(builder.Services, builder.Configuration, builder.Environment);
 
         // OpenAPI document for this ASP.NET Core 10 Web API template.
         builder.Services.AddOpenApi(options => options.AddSchemaTransformer<OptionalOpenApiSchemaTransformer>());
@@ -322,20 +322,43 @@ public static class KemraApi
     }
 
     /// <summary>Configurable Data Protection; no key material is stored in source or emitted.</summary>
-    private static void ConfigureDataProtection(IServiceCollection services, IConfiguration configuration)
+    private static void ConfigureDataProtection(
+        IServiceCollection services,
+        IConfiguration configuration,
+        IHostEnvironment environment)
     {
-        var dataProtection = services.AddDataProtection();
-        var keyStoragePath = configuration["DataProtection:KeyStoragePath"];
-        if (!string.IsNullOrWhiteSpace(keyStoragePath))
+        // Canonical name shared by every instance; legacy DataProtection:KeyStoragePath
+        // remains accepted for existing deployments. No path is invented or committed.
+        var keyStoragePath = configuration["DataProtection:KeysDirectory"];
+        if (string.IsNullOrWhiteSpace(keyStoragePath))
         {
-            dataProtection.PersistKeysToFileSystem(Directory.CreateDirectory(keyStoragePath));
+            keyStoragePath = configuration["DataProtection:KeyStoragePath"];
         }
 
-        var applicationName = configuration["DataProtection:ApplicationName"];
-        if (!string.IsNullOrWhiteSpace(applicationName))
+        var keysDirectoryProvided = !string.IsNullOrWhiteSpace(keyStoragePath);
+        var developmentOrTesting = environment.IsDevelopment()
+            || environment.IsEnvironment("Testing");
+        // Kemra.Api.Tests registers isolated file keys in SmokeDataProtectionStartup from
+        // KEMRA_SMOKE_DP_KEY_DIRECTORY. This test-only signal must not weaken real startup.
+        var smokeKeyPersistenceProvided = !string.IsNullOrWhiteSpace(
+            Environment.GetEnvironmentVariable("KEMRA_SMOKE_DP_KEY_DIRECTORY"));
+
+        if (!keysDirectoryProvided && !developmentOrTesting && !smokeKeyPersistenceProvided)
         {
-            dataProtection.SetApplicationName(applicationName);
+            throw new InvalidOperationException(
+                "Data Protection keys directory is required outside Development/Testing. "
+                + "Set DataProtection:KeysDirectory (or legacy DataProtection:KeyStoragePath) "
+                + "to a secured, persistent, shared directory; no ephemeral fallback is permitted.");
         }
+
+        var dataProtection = services.AddDataProtection();
+        if (keysDirectoryProvided)
+        {
+            dataProtection.PersistKeysToFileSystem(Directory.CreateDirectory(keyStoragePath!.Trim()));
+        }
+
+        // A shared application name is required for cookies/CSRF across restarts and instances.
+        dataProtection.SetApplicationName("Kemra");
     }
 
     /// <summary>
