@@ -1,9 +1,22 @@
 import { defaultHeroBanners } from "./heroBanners";
-import { safeLocalStorageGetItem, safeLocalStorageSetItem } from "../../storageSafety";
+import { safeLocalStorageGetItem, safeLocalStorageSetItem, safeThumbnail } from "../../storageSafety";
 
 const ADMIN_BANNERS_KEY = "kemra-admin-demo-banners";
 const MEDIA_DB_NAME = "kemra-admin-demo-media";
 const MEDIA_STORE_NAME = "banner-media";
+
+export function isValidBannerLink(value) {
+  if (typeof value !== "string") return false;
+  const destination = value.trim();
+  if (!destination.startsWith("/") || destination.startsWith("//")) return false;
+  // Backslash is not an internal-path separator safe across browsers.
+  if (destination[1] === "\\") return false;
+  return true;
+}
+
+function safeBannerDestination(value) {
+  return typeof value === "string" && isValidBannerLink(value) ? value.trim() : "/";
+}
 
 function openMediaDatabase() {
   return new Promise((resolve, reject) => {
@@ -35,16 +48,30 @@ export function getAdminBanners() {
       if (!banner || typeof banner !== "object" || typeof banner.id !== "string" || seenIds.has(banner.id)) return [];
       seenIds.add(banner.id);
       const fallback = defaultsById.get(banner.id);
-      return [{ ...(fallback || {}), ...banner }];
+      const merged = { ...(fallback || {}), ...banner };
+      return [{
+        ...merged,
+        image: safeThumbnail(merged.image) ?? "",
+        link: safeBannerDestination(merged.link),
+      }];
     });
-    return [...savedBanners, ...defaultHeroBanners.filter((banner) => !seenIds.has(banner.id))];
+    return [...savedBanners, ...defaultHeroBanners.filter((banner) => !seenIds.has(banner.id))].map((banner) => ({
+      ...banner,
+      image: safeThumbnail(banner.image) ?? "",
+      link: safeBannerDestination(banner.link),
+    }));
   } catch {
     return defaultHeroBanners;
   }
 }
 
 export function saveAdminBanners(banners) {
-  const result = safeLocalStorageSetItem(ADMIN_BANNERS_KEY, JSON.stringify(banners));
+  const serializableBanners = (Array.isArray(banners) ? banners : []).map((banner) => ({
+    ...banner,
+    image: safeThumbnail(banner?.image) ?? "",
+    link: safeBannerDestination(banner?.link),
+  }));
+  const result = safeLocalStorageSetItem(ADMIN_BANNERS_KEY, JSON.stringify(serializableBanners));
   if (result.ok) return true;
   // QuotaExceededError and other storage failures are never silently swallowed.
   if (result.quotaExceeded) throw new Error(result.message);

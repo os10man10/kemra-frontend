@@ -2,6 +2,31 @@ import { safeLocalStorageGetItem, safeLocalStorageSetItem } from "../../storageS
 
 const ADMIN_STORE_SETTINGS_KEY = "kemra-admin-demo-store-settings";
 
+export function isValidSupportEmail(value) {
+  if (typeof value !== "string" || !value) return false;
+  // Reject injection/control separators and every whitespace character; check raw input, not trimmed input.
+  if (/[\s?&#/\\]/.test(value)) return false;
+  return /^[^@]+@[^@]+\.[^@]+$/.test(value);
+}
+
+export function isWebUrl(value) {
+  if (typeof value !== "string" || !value.trim()) return true;
+  try {
+    const url = new URL(value.trim());
+    return url.protocol === "https:" || url.protocol === "http:";
+  } catch {
+    return false;
+  }
+}
+
+function sanitizeSocials(socials = {}) {
+  const merged = { ...defaultStoreSettings.socials, ...(socials || {}) };
+  return Object.fromEntries(Object.entries(merged).map(([key, value]) => [
+    key,
+    typeof value === "string" && isWebUrl(value) ? value.trim() : "",
+  ]));
+}
+
 export const defaultStoreSettings = {
   supportEmail: "support@kemra.com",
   footerDescription: "Perfume, sneakers, and watches with an ancient soul and a modern spirit.",
@@ -20,13 +45,17 @@ export function getAdminStoreSettings() {
     if (!saved) return defaultStoreSettings;
     const parsed = JSON.parse(saved);
     if (!parsed || typeof parsed !== "object") return defaultStoreSettings;
+    const savedSupportEmail = typeof parsed.supportEmail === "string" ? parsed.supportEmail : null;
     return {
       ...defaultStoreSettings,
       ...parsed,
+      supportEmail: savedSupportEmail == null
+        ? defaultStoreSettings.supportEmail
+        : isValidSupportEmail(savedSupportEmail) ? savedSupportEmail : "",
       lowStockThreshold: Number.isInteger(Number(parsed.lowStockThreshold)) && Number(parsed.lowStockThreshold) >= 1
         ? Number(parsed.lowStockThreshold)
         : defaultStoreSettings.lowStockThreshold,
-      socials: { ...defaultStoreSettings.socials, ...(parsed.socials || {}) },
+      socials: sanitizeSocials(parsed.socials || {}),
     };
   } catch {
     return defaultStoreSettings;

@@ -4,7 +4,7 @@ import "swiper/css";
 import "swiper/css/pagination";
 import { Autoplay, Pagination } from "swiper/modules";
 import { Link } from "react-router-dom";
-import { getAdminBannerMediaUrl, getAdminBanners } from "../pages/Admin/adminBanners";
+import { getAdminBannerMediaUrl, getAdminBanners, isValidBannerLink } from "../pages/Admin/adminBanners";
 
 function HeroSlider() {
   const [banners, setBanners] = useState(() => getAdminBanners().filter((banner) => banner.enabled));
@@ -75,7 +75,7 @@ function HeroSlider() {
                   <p>{String(banner.description || "").split("\n").map((line, lineIndex, lines) => (
                     <span key={`${banner.id}-description-${lineIndex}`}>{line}{lineIndex < lines.length - 1 && <br />}</span>
                   ))}</p>
-                  <Link to={banner.link || "/"} className="btn">{banner.buttonLabel || "Shop Now"}</Link>
+                  <Link to={isValidBannerLink(banner.link) ? banner.link.trim() : "/"} className="btn">{banner.buttonLabel || "Shop Now"}</Link>
                 </div>
                 {banner.mediaType === "video" && src ? (
                   <video

@@ -2,7 +2,7 @@ import { useState } from "react";
 import { Link } from "react-router-dom";
 import { FiArrowLeft, FiMail, FiSave } from "react-icons/fi";
 import { FaFacebookF, FaInstagram, FaTiktok, FaWhatsapp } from "react-icons/fa6";
-import { defaultStoreSettings, getAdminStoreSettings, saveAdminStoreSettings } from "./adminStoreSettings";
+import { defaultStoreSettings, getAdminStoreSettings, isValidSupportEmail, isWebUrl, saveAdminStoreSettings } from "./adminStoreSettings";
 import "./AdminStoreSettingsPage.css";
 
 const socialFields = [
@@ -11,16 +11,6 @@ const socialFields = [
   { key: "whatsapp", label: "WhatsApp", icon: <FaWhatsapp aria-hidden="true" /> },
   { key: "tiktok", label: "TikTok", icon: <FaTiktok aria-hidden="true" /> },
 ];
-
-function isWebUrl(value) {
-  if (!value.trim()) return true;
-  try {
-    const url = new URL(value);
-    return url.protocol === "https:" || url.protocol === "http:";
-  } catch {
-    return false;
-  }
-}
 
 function AdminStoreSettingsPage() {
   const [settings, setSettings] = useState(() => getAdminStoreSettings());
@@ -35,8 +25,8 @@ function AdminStoreSettingsPage() {
   const save = (event) => {
     event.preventDefault();
     setError("");
-    if (!settings.supportEmail.trim() || !/^\S+@\S+\.\S+$/.test(settings.supportEmail.trim())) {
-      setError("Enter a valid customer support email address.");
+    if (!isValidSupportEmail(settings.supportEmail)) {
+      setError("Enter a valid customer support email address. Support email cannot contain spaces, ?, &, #, /, or a backslash.");
       return;
     }
     if (!Number.isInteger(Number(settings.lowStockThreshold)) || Number(settings.lowStockThreshold) < 1 || Number(settings.lowStockThreshold) > 999) {
@@ -48,7 +38,14 @@ function AdminStoreSettingsPage() {
       setError(`${invalidSocial.label} needs a valid http or https link, or leave it empty to hide it.`);
       return;
     }
-    if (!saveAdminStoreSettings(settings)) {
+    let saved;
+    try {
+      saved = saveAdminStoreSettings(settings);
+    } catch (saveError) {
+      setError(saveError.message || "The browser could not save these store settings.");
+      return;
+    }
+    if (!saved) {
       setError("The browser could not save these store settings.");
       return;
     }

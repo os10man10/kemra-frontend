@@ -1,5 +1,6 @@
+import { useState } from "react";
 import { FaFacebookF, FaInstagram, FaTiktok, FaWhatsapp } from "react-icons/fa6";
-import { getAdminStoreSettings } from "./Admin/adminStoreSettings";
+import { getAdminStoreSettings, isValidSupportEmail, isWebUrl } from "./Admin/adminStoreSettings";
 import "./ContactPage.css";
 
 const channelDefinitions = [
@@ -31,22 +32,30 @@ const channelDefinitions = [
 
 function ContactPage() {
   const settings = getAdminStoreSettings();
+  const [formMessage, setFormMessage] = useState(null);
   const contactChannels = channelDefinitions
     .map((channel) => ({ ...channel, href: settings.socials[channel.key] }))
-    .filter((channel) => channel.href);
+    .filter((channel) => Boolean(channel.href) && isWebUrl(channel.href));
 
   const handleSubmit = (event) => {
     event.preventDefault();
+    setFormMessage(null);
+    if (!isValidSupportEmail(settings.supportEmail)) {
+      setFormMessage("A valid support email address must be configured before opening a message.");
+      return;
+    }
+
     const form = new FormData(event.currentTarget);
-    const name = form.get("name");
-    const email = form.get("email");
-    const subject = form.get("subject");
-    const message = form.get("message");
+    const name = String(form.get("name") ?? "");
+    const email = String(form.get("email") ?? "");
+    const subject = String(form.get("subject") ?? "").trim() || "Kemra website inquiry";
+    const message = String(form.get("message") ?? "");
     const body = `Name: ${name}\nEmail: ${email}\n\n${message}`;
-    const mailto = new URL(`mailto:${settings.supportEmail}`);
-    mailto.searchParams.set("subject", subject || "Kemra website inquiry");
-    mailto.searchParams.set("body", body);
-    window.location.href = mailto.toString();
+    // Manual query construction uses percent-encoding; URLSearchParams would emit '+' for spaces.
+    const mailto = `mailto:${settings.supportEmail}`
+      + `?subject=${encodeURIComponent(subject)}`
+      + `&body=${encodeURIComponent(body)}`;
+    window.location.assign(mailto);
   };
 
   return (
@@ -108,6 +117,7 @@ function ContactPage() {
             </label>
           </div>
 
+          {formMessage && <p className="contact-form__error" role="alert">{formMessage}</p>}
           <button className="contact-form__submit" type="submit">
             Send message <span aria-hidden="true">→</span>
           </button>

@@ -3,7 +3,7 @@ import { useEffect, useState } from "react";
 import { getProductCategories } from "../services/products";
 import { FaFacebookF, FaInstagram, FaTiktok, FaWhatsapp } from "react-icons/fa6";
 
-import { getAdminStoreSettings } from "../pages/Admin/adminStoreSettings";
+import { getAdminStoreSettings, isWebUrl } from "../pages/Admin/adminStoreSettings";
 import "./SiteFooter.css";
 
 const socialDefinitions = [
@@ -18,7 +18,7 @@ function SiteFooter() {
   const settings = getAdminStoreSettings();
   const socialLinks = socialDefinitions
     .map((social) => ({ ...social, href: settings.socials[social.key] }))
-    .filter((social) => social.href);
+    .filter((social) => Boolean(social.href) && isWebUrl(social.href));
   const [collections, setCollections] = useState([]);
   useEffect(() => {
     const c = new AbortController();

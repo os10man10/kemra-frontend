@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import { Link } from "react-router-dom";
 import { FiArrowDown, FiArrowLeft, FiArrowUp, FiEye, FiEyeOff, FiPlus, FiSave, FiTrash2, FiUpload } from "react-icons/fi";
-import { deleteAdminBannerMedia, getAdminBanners, saveAdminBanners, storeAdminBannerMedia } from "./adminBanners";
+import { deleteAdminBannerMedia, getAdminBanners, isValidBannerLink, saveAdminBanners, storeAdminBannerMedia } from "./adminBanners";
 import "./AdminBannersPage.css";
 
 async function prepareBannerImage(file) {
@@ -115,15 +115,26 @@ function AdminBannersPage() {
 
   const save = () => {
     setError("");
-    if (banners.some((banner) => !banner.eyebrow.trim() || !banner.title.trim() || !banner.link.trim())) {
-      setError("Complete the brand name, headline, and destination link for each banner.");
+    if (banners.some((banner) => !banner.eyebrow.trim() || !banner.title.trim())) {
+      setError("Complete the brand name and headline for each banner.");
+      return;
+    }
+    if (banners.some((banner) => !isValidBannerLink(banner.link))) {
+      setError("Destination links must be internal paths starting with / and must not start with //.");
       return;
     }
     if (banners.some((banner) => banner.enabled && !banner.image && !banner.mediaId)) {
       setError("Add an image or video before showing a new banner on the storefront.");
       return;
     }
-    if (!saveAdminBanners(banners)) {
+    let saved;
+    try {
+      saved = saveAdminBanners(banners);
+    } catch (saveError) {
+      setError(saveError.message || "The browser could not save these banners. Try a smaller image or video.");
+      return;
+    }
+    if (!saved) {
       setError("The browser could not save these banners. Try a smaller image or video.");
       return;
     }
