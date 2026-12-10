@@ -28,4 +28,10 @@ public sealed class Discount
     public DateOnly? EndsAt { get; set; }
 
     public bool IsActive { get; set; } = true;
+
+    /// <summary>Server-owned count of orders that consumed this code at creation. Never accepted from admin write DTOs.</summary>
+    public int UsageCount { get; set; }
+
+    /// <summary>Global redemption cap; null means unlimited. When set it must be at least 1.</summary>
+    public int? MaxUsageCount { get; set; }
 }

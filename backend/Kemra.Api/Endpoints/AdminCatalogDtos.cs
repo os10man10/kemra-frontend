@@ -1,3 +1,5 @@
+using System.Text.Json.Serialization;
+
 namespace Kemra.Api.Endpoints;
 
 /// <summary>
@@ -286,16 +288,59 @@ public sealed record AdminDiscountDto(
     decimal MinimumSubtotal,
     DateOnly? StartsAt,
     DateOnly? EndsAt,
-    bool IsActive);
+    bool IsActive,
+    int? MaxUsageCount,
+    int UsageCount);
 
-public sealed record AdminSaveDiscountRequest(
-    string? Code,
-    string? DiscountType,
-    decimal Value,
-    decimal MinimumSubtotal,
-    DateOnly? StartsAt,
-    DateOnly? EndsAt,
-    bool IsActive);
+/// <summary>
+/// Create/update payload for an admin discount. <see cref="MaxUsageCount"/> is
+/// presence-aware: omitted preserves the server value, explicit null clears the cap
+/// (unlimited), and a value replaces it. UsageCount is server-owned and never accepted.
+/// </summary>
+public sealed record AdminSaveDiscountRequest
+{
+    public string? Code { get; init; }
+    public string? DiscountType { get; init; }
+    public decimal Value { get; init; }
+    public decimal MinimumSubtotal { get; init; }
+    public DateOnly? StartsAt { get; init; }
+    public DateOnly? EndsAt { get; init; }
+    public bool IsActive { get; init; }
+    public Optional<int?> MaxUsageCount { get; init; }
+
+    /// <summary>
+    /// Binding constructor. A parameterless constructor is intentionally selected for both
+    /// System.Text.Json and OpenAPI so that an absent property remains
+    /// <see cref="Optional{T}.None"/> without the schema exporter serializing a constructor
+    /// default through the custom converter (which breaks /openapi/v1.json generation).
+    /// Mirrors <see cref="AdminPatchProductRequest"/>.
+    /// </summary>
+    [JsonConstructor]
+    public AdminSaveDiscountRequest()
+    {
+    }
+
+    /// <summary>Convenience constructor for callers that supply every field explicitly.</summary>
+    public AdminSaveDiscountRequest(
+        string? Code,
+        string? DiscountType,
+        decimal Value,
+        decimal MinimumSubtotal,
+        DateOnly? StartsAt,
+        DateOnly? EndsAt,
+        bool IsActive,
+        Optional<int?> MaxUsageCount = default)
+    {
+        this.Code = Code;
+        this.DiscountType = DiscountType;
+        this.Value = Value;
+        this.MinimumSubtotal = MinimumSubtotal;
+        this.StartsAt = StartsAt;
+        this.EndsAt = EndsAt;
+        this.IsActive = IsActive;
+        this.MaxUsageCount = MaxUsageCount;
+    }
+}
 
 public sealed record DiscountValidationDto(bool Valid, string Message, decimal DiscountAmount);
 

@@ -1,6 +1,7 @@
 using Kemra.Api.Data;
 using Kemra.Api.Models;
 using Microsoft.AspNetCore.RateLimiting;
+using Microsoft.Data.SqlClient;
 using Microsoft.EntityFrameworkCore;
 using System.Security.Cryptography;
 using System.Text;
@@ -160,6 +161,8 @@ public static class CatalogEndpoints
             var today = StoreLocalToday();
             if ((discount.StartsAt is { } starts && starts > today) || (discount.EndsAt is { } ends && ends < today))
                 return Results.Ok(new DiscountValidationDto(false, "That discount is outside its validity dates.", 0));
+            if (discount.MaxUsageCount is { } maxUsageCount && discount.UsageCount >= maxUsageCount)
+                return Results.Ok(new DiscountValidationDto(false, "This discount code has reached its usage limit.", 0));
             if (amount < discount.MinimumSubtotal)
                 return Results.Ok(new DiscountValidationDto(false, $"Add {discount.MinimumSubtotal - amount:0.00} more to use this code.", 0));
             var discountAmount = discount.DiscountType == "percentage"
@@ -303,10 +306,25 @@ public static class CatalogEndpoints
                 {
                     var discount = await db.Discounts.FirstOrDefaultAsync(item => item.Code == normalizedCode, cancellationToken);
                     var today = StoreLocalToday();
-                    if (discount is null || !discount.IsActive || (discount.StartsAt is { } starts && starts > today) || (discount.EndsAt is { } ends && ends < today)
-                        || order.Subtotal < discount.MinimumSubtotal)
+                    if (discount is null || !discount.IsActive || (discount.StartsAt is { } starts && starts > today) || (discount.EndsAt is { } ends && ends < today))
                         return Results.ValidationProblem(new Dictionary<string, string[]> { ["discountCode"] = ["This discount code is unavailable for this order."] });
+                    if (discount.MaxUsageCount is { } maxUsageCount && discount.UsageCount >= maxUsageCount)
+                        return Results.ValidationProblem(new Dictionary<string, string[]> { ["discountCode"] = ["This discount code has reached its usage limit."] });
+                    if (order.Subtotal < discount.MinimumSubtotal)
+                        return Results.ValidationProblem(new Dictionary<string, string[]> { ["discountCode"] = ["This discount code is unavailable for this order."] });
+
+                    // Atomic consumption inside this transaction: the conditional update
+                    // serializes on the discount row, so concurrent checkouts cannot both
+                    // take the last permitted use. Any later failure in this transaction
+                    // (including race replay rollback) undoes the increment with it.
+                    var consumed = await db.Discounts
+                        .Where(item => item.Id == discount.Id && (item.MaxUsageCount == null || item.UsageCount < item.MaxUsageCount))
+                        .ExecuteUpdateAsync(setter => setter.SetProperty(item => item.UsageCount, item => item.UsageCount + 1), cancellationToken);
+                    if (consumed == 0)
+                        return Results.ValidationProblem(new Dictionary<string, string[]> { ["discountCode"] = ["This discount code has reached its usage limit."] });
+
                     order.DiscountCodeSnapshot = discount.Code;
+                    order.DiscountId = discount.Id;
                     order.DiscountAmount = discount.DiscountType == "percentage"
                         ? decimal.Round(order.Subtotal * discount.Value / 100m, 2, MidpointRounding.AwayFromZero)
                         : Math.Min(order.Subtotal, discount.Value);
@@ -339,11 +357,25 @@ public static class CatalogEndpoints
             }
             catch (DbUpdateConcurrencyException)
             {
-                return Results.Conflict(new { detail = "Stock changed during checkout. Refresh the cart and try again." });
+                return await ReplayCheckoutAfterRaceAsync(
+                    () => transaction.RollbackAsync(CancellationToken.None),
+                    db.ChangeTracker.Clear,
+                    () => db.Orders.AsNoTracking().Include(order => order.Items)
+                        .FirstOrDefaultAsync(order => order.IdempotencyKey == key, CancellationToken.None),
+                    requestHash)
+                    ?? Results.Conflict(new { detail = "Stock changed during checkout. Refresh the cart and try again." });
             }
-            catch (DbUpdateException)
+            catch (DbUpdateException exception) when (IsUniqueIndexViolation(exception))
             {
-                return Results.Conflict(new { detail = "The order could not be reserved. Please retry checkout." });
+                // A concurrent request with the same key committed between our read + insert.
+                // Roll back this transaction and re-read the committed order; never create a duplicate.
+                return await ReplayCheckoutAfterRaceAsync(
+                    () => transaction.RollbackAsync(CancellationToken.None),
+                    db.ChangeTracker.Clear,
+                    () => db.Orders.AsNoTracking().Include(order => order.Items)
+                        .FirstOrDefaultAsync(order => order.IdempotencyKey == key, CancellationToken.None),
+                    requestHash)
+                    ?? Results.Conflict(new { detail = "The order could not be reserved. Please retry checkout." });
             }
         })
         .RequireCsrf()
@@ -357,6 +389,36 @@ public static class CatalogEndpoints
         .ProducesProblem(StatusCodes.Status429TooManyRequests);
 
         return endpoints;
+    }
+
+    private static bool IsUniqueIndexViolation(DbUpdateException exception)
+    {
+        for (Exception? current = exception; current is not null; current = current.InnerException)
+        {
+            if (current is SqlException sql && sql.Number is 2601 or 2627) return true;
+        }
+
+        return false;
+    }
+
+    private static async Task<IResult?> ReplayCheckoutAfterRaceAsync(
+        Func<Task> rollback,
+        Action clearTracked,
+        Func<Task<Order?>> findExisting,
+        string requestHash)
+    {
+        await rollback();
+        clearTracked();
+        var existingAfterRace = await findExisting();
+        return CheckoutReplayResult(existingAfterRace, requestHash);
+    }
+
+    private static IResult? CheckoutReplayResult(Order? existingAfterRace, string requestHash)
+    {
+        if (existingAfterRace is null) return null;
+        return string.Equals(existingAfterRace.RequestHash, requestHash, StringComparison.Ordinal)
+            ? Results.Json(ToReceipt(existingAfterRace), statusCode: StatusCodes.Status200OK)
+            : Results.Conflict(new { detail = "This Idempotency-Key was already used for a different checkout request." });
     }
 
     private static CheckoutOrderReceiptDto ToReceipt(Order order) => new(

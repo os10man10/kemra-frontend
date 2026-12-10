@@ -23,6 +23,15 @@ public sealed class Order
     /// </summary>
     public string? DiscountCodeSnapshot { get; set; }
 
+    /// <summary>
+    /// Discount row this order consumed at creation; null for orders without a code
+    /// and for historical orders predating usage tracking. Usage restoration on
+    /// cancellation keys on this id, never on the snapshot text.
+    /// </summary>
+    public int? DiscountId { get; set; }
+
+    public Discount? Discount { get; set; }
+
     public decimal ShippingAmount { get; set; }
 
     public decimal TaxAmount { get; set; }

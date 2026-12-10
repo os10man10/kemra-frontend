@@ -40,7 +40,8 @@ public sealed class OptionalOpenApiSchemaTransformer : IOpenApiSchemaTransformer
         }
 
         if (context.JsonPropertyInfo.AttributeProvider is not PropertyInfo property
-            || property.DeclaringType != typeof(AdminPatchProductRequest)
+            || (property.DeclaringType != typeof(AdminPatchProductRequest)
+                && property.DeclaringType != typeof(AdminSaveDiscountRequest))
             || !TryGetOptionalValueType(context.JsonPropertyInfo.PropertyType, out var valueType)
             || !TryMapValueType(valueType, out var schemaType))
         {

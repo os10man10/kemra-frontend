@@ -25,6 +25,21 @@ public static class KemraApi
 {
     public const string CorsPolicyName = "KemraFrontend";
 
+    /// <summary>
+    /// CORS origins actually applied. Explicit configuration always wins. In
+    /// Development only, an empty/missing configuration (e.g. the API launched
+    /// from a working directory where appsettings.Development.json was not
+    /// loaded) falls back to the four local Vite origins so the storefront dev
+    /// origins are never silently blocked. Production gets no fallback.
+    /// </summary>
+    public static string[] ResolveCorsOrigins(string? environmentName, string[]? configuredOrigins)
+    {
+        if (configuredOrigins is { Length: > 0 }) return configuredOrigins;
+        return string.Equals(environmentName, "Development", StringComparison.OrdinalIgnoreCase)
+            ? ["http://localhost:5173", "http://127.0.0.1:5173", "http://localhost:4173", "http://127.0.0.1:4173"]
+            : [];
+    }
+
     /// <summary>Minimum admin password length, shared with the local Owner provisioning command.</summary>
     public const int AdminPasswordMinimumLength = 12;
 
@@ -92,11 +107,12 @@ public static class KemraApi
         builder.Services.Configure<Kemra.Api.Media.MediaStorageOptions>(builder.Configuration.GetSection(Kemra.Api.Media.MediaStorageOptions.Section));
         var mediaOptions = new Kemra.Api.Media.MediaStorageOptions();
         builder.Configuration.GetSection(Kemra.Api.Media.MediaStorageOptions.Section).Bind(mediaOptions);
-        builder.Services.AddSingleton<Kemra.Api.Media.IMediaStorageProvider>(_ => Kemra.Api.Media.MediaStorageProviderFactory.Create(mediaOptions, builder.Configuration));
+        builder.Services.AddSingleton<Kemra.Api.Media.IMediaStorageProvider>(_ => Kemra.Api.Media.MediaStorageProviderFactory.Create(mediaOptions, builder.Configuration, builder.Environment.EnvironmentName));
 
-        var allowedOrigins = builder.Configuration
+        var configuredOrigins = builder.Configuration
             .GetSection("Cors:AllowedOrigins")
             .Get<string[]>() ?? [];
+        var allowedOrigins = ResolveCorsOrigins(builder.Environment.EnvironmentName, configuredOrigins);
 
         builder.Services.AddCors(options =>
         {
@@ -305,7 +321,10 @@ public static class KemraApi
         app.UseAuthorization();
         app.MapHealthEndpoints();
         app.MapCatalogEndpoints();
+        app.MapStoreSettingsEndpoints();
         app.MapMediaEndpoints();
+        app.MapBannerEndpoints();
+        app.MapPublicBannerEndpoints();
         app.MapAuthEndpoints();
         app.MapAdminCatalogEndpoints();
 

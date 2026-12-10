@@ -24,6 +24,8 @@ public sealed class MediaStorageOptions
     /// <summary>Root directory for the local provider. Must be absolute; created if missing. No secrets.</summary>
     public string LocalRoot { get; set; } = "";
     public long MaxUploadBytes { get; set; } = 10 * 1024 * 1024;
+    /// <summary>Video upload ceiling (MP4/WebM), independent of the image limit above.</summary>
+    public long MaxVideoBytes { get; set; } = 50 * 1024 * 1024;
 }
 
 /// <summary>
@@ -34,6 +36,8 @@ public sealed class LocalFileMediaStorageProvider : IMediaStorageProvider
 {
     private readonly string _root;
     public string Name => "local";
+    /// <summary>Resolved absolute storage root (logged at startup; contains no secrets).</summary>
+    public string RootPath => _root;
 
     public LocalFileMediaStorageProvider(string root)
     {
@@ -102,17 +106,56 @@ public sealed class LocalFileMediaStorageProvider : IMediaStorageProvider
 
 public static class MediaStorageProviderFactory
 {
-    public static IMediaStorageProvider Create(MediaStorageOptions options, IConfiguration configuration)
+    public static IMediaStorageProvider Create(MediaStorageOptions options, IConfiguration configuration, string? environmentName = null)
     {
         switch ((options.StorageProvider ?? "local").Trim().ToLowerInvariant())
         {
             case "local":
-                var root = string.IsNullOrWhiteSpace(options.LocalRoot)
-                    ? Path.Combine(AppContext.BaseDirectory, "App_Data", "media")
-                    : options.LocalRoot;
-                return new LocalFileMediaStorageProvider(root);
+                var isDevelopment = string.Equals(environmentName, "Development", StringComparison.OrdinalIgnoreCase);
+                var configuredRoot = options.LocalRoot?.Trim();
+                string root;
+                if (string.IsNullOrWhiteSpace(configuredRoot))
+                {
+                    if (isDevelopment)
+                    {
+                        throw new InvalidOperationException(
+                            "Media:LocalRoot must be configured in Development to a permanent absolute path "
+                            + "(appsettings.Development.json Media:LocalRoot or Media__LocalRoot env var); "
+                            + "the AppContext.BaseDirectory/bin fallback is disabled in Development.");
+                    }
+                    root = Path.Combine(AppContext.BaseDirectory, "App_Data", "media");
+                }
+                else
+                {
+                    if (isDevelopment && !Path.IsPathRooted(configuredRoot))
+                    {
+                        throw new InvalidOperationException(
+                            $"Media:LocalRoot must be an absolute path in Development (was '{configuredRoot}').");
+                    }
+                    root = configuredRoot;
+                }
+
+                var provider = new LocalFileMediaStorageProvider(root);
+                ValidateWritable(provider.RootPath);
+                Console.WriteLine($"[MediaStorage] Local media root: {provider.RootPath}");
+                return provider;
             default:
                 throw new InvalidOperationException("Media:StorageProvider must be 'local'; no external cloud provider is configured.");
+        }
+    }
+
+    private static void ValidateWritable(string root)
+    {
+        var probe = Path.Combine(root, ".kemra-write-probe-" + Guid.NewGuid().ToString("N") + ".tmp");
+        try
+        {
+            File.WriteAllBytes(probe, []);
+            File.Delete(probe);
+        }
+        catch (Exception ex)
+        {
+            throw new InvalidOperationException(
+                $"Media storage root '{root}' is not writable ({ex.GetType().Name}); fix Media:LocalRoot permissions.", ex);
         }
     }
 }

@@ -186,16 +186,42 @@ namespace Kemra.Api.Data.Migrations
 
                     SqlServerPropertyBuilderExtensions.UseIdentityColumn(b.Property<int>("Id"));
 
+                    b.Property<string>("AltText")
+                        .HasMaxLength(160)
+                        .HasColumnType("nvarchar(160)");
+
                     b.Property<int?>("CategoryId")
                         .HasColumnType("int");
 
                     b.Property<int?>("CollectionId")
                         .HasColumnType("int");
 
-                    b.Property<string>("CtaLabel")
+                    b.Property<string>("ContentAlignment")
                         .IsRequired()
+                        .ValueGeneratedOnAdd()
+                        .HasMaxLength(16)
+                        .HasColumnType("nvarchar(16)")
+                        .HasDefaultValue("left");
+
+                    b.Property<DateTimeOffset>("CreatedAt")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("datetimeoffset")
+                        .HasDefaultValueSql("SYSUTCDATETIME()");
+
+                    b.Property<string>("CtaLabel")
                         .HasMaxLength(64)
                         .HasColumnType("nvarchar(64)");
+
+                    b.Property<string>("CtaLink")
+                        .HasMaxLength(256)
+                        .HasColumnType("nvarchar(256)");
+
+                    b.Property<DateTimeOffset?>("EndsAt")
+                        .HasColumnType("datetimeoffset");
+
+                    b.Property<string>("Eyebrow")
+                        .HasMaxLength(60)
+                        .HasColumnType("nvarchar(60)");
 
                     b.Property<bool>("IsVisible")
                         .ValueGeneratedOnAdd()
@@ -205,20 +231,57 @@ namespace Kemra.Api.Data.Migrations
                     b.Property<int>("MediaAssetId")
                         .HasColumnType("int");
 
+                    b.Property<int>("OverlayOpacity")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("int")
+                        .HasDefaultValue(48);
+
                     b.Property<int>("Position")
                         .HasColumnType("int");
 
                     b.Property<int?>("PosterMediaAssetId")
                         .HasColumnType("int");
 
+                    b.Property<byte[]>("RowVersion")
+                        .IsConcurrencyToken()
+                        .ValueGeneratedOnAddOrUpdate()
+                        .HasColumnType("rowversion");
+
+                    b.Property<bool>("ShowButton")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("bit")
+                        .HasDefaultValue(true);
+
+                    b.Property<bool>("ShowDescription")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("bit")
+                        .HasDefaultValue(true);
+
+                    b.Property<bool>("ShowEyebrow")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("bit")
+                        .HasDefaultValue(true);
+
+                    b.Property<bool>("ShowTitle")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("bit")
+                        .HasDefaultValue(true);
+
+                    b.Property<DateTimeOffset?>("StartsAt")
+                        .HasColumnType("datetimeoffset");
+
                     b.Property<string>("Subtitle")
                         .HasMaxLength(1000)
                         .HasColumnType("nvarchar(1000)");
 
                     b.Property<string>("Title")
-                        .IsRequired()
                         .HasMaxLength(256)
                         .HasColumnType("nvarchar(256)");
+
+                    b.Property<DateTimeOffset>("UpdatedAt")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("datetimeoffset")
+                        .HasDefaultValueSql("SYSUTCDATETIME()");
 
                     b.HasKey("Id");
 
@@ -237,13 +300,22 @@ namespace Kemra.Api.Data.Migrations
                     b.HasIndex("IsVisible", "Position")
                         .HasDatabaseName("IX_Banners_IsVisible_Position");
 
+                    b.HasIndex("IsVisible", "StartsAt", "EndsAt")
+                        .HasDatabaseName("IX_Banners_Visibility_Window");
+
                     b.ToTable("Banners", null, t =>
                         {
-                            t.HasCheckConstraint("CK_Banners_Destination_ExactlyOne", "([CategoryId] IS NOT NULL AND [CollectionId] IS NULL) OR ([CategoryId] IS NULL AND [CollectionId] IS NOT NULL)");
+                            t.HasCheckConstraint("CK_Banners_ContentAlignment", "[ContentAlignment] IN ('left', 'center', 'right')");
+
+                            t.HasCheckConstraint("CK_Banners_Destination_NotBoth", "[CategoryId] IS NULL OR [CollectionId] IS NULL");
+
+                            t.HasCheckConstraint("CK_Banners_OverlayOpacity", "[OverlayOpacity] BETWEEN 0 AND 100");
 
                             t.HasCheckConstraint("CK_Banners_Position", "[Position] >= 0");
 
                             t.HasCheckConstraint("CK_Banners_Poster_NotPrimary", "[PosterMediaAssetId] IS NULL OR [PosterMediaAssetId] <> [MediaAssetId]");
+
+                            t.HasCheckConstraint("CK_Banners_Schedule_Window", "[EndsAt] IS NULL OR [StartsAt] IS NULL OR [EndsAt] >= [StartsAt]");
                         });
                 });
 
@@ -377,6 +449,9 @@ namespace Kemra.Api.Data.Migrations
                         .HasColumnType("bit")
                         .HasDefaultValue(true);
 
+                    b.Property<int?>("MaxUsageCount")
+                        .HasColumnType("int");
+
                     b.Property<decimal>("MinimumSubtotal")
                         .ValueGeneratedOnAdd()
                         .HasColumnType("decimal(18,2)")
@@ -384,6 +459,11 @@ namespace Kemra.Api.Data.Migrations
 
                     b.Property<DateOnly?>("StartsAt")
                         .HasColumnType("date");
+
+                    b.Property<int>("UsageCount")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("int")
+                        .HasDefaultValue(0);
 
                     b.Property<decimal>("Value")
                         .HasColumnType("decimal(18,2)");
@@ -400,11 +480,15 @@ namespace Kemra.Api.Data.Migrations
 
                             t.HasCheckConstraint("CK_Discounts_Date_Order", "[EndsAt] IS NULL OR [StartsAt] IS NULL OR [EndsAt] >= [StartsAt]");
 
+                            t.HasCheckConstraint("CK_Discounts_MaxUsageCount_Positive", "[MaxUsageCount] IS NULL OR [MaxUsageCount] >= 1");
+
                             t.HasCheckConstraint("CK_Discounts_MinimumSubtotal_NonNegative", "[MinimumSubtotal] >= 0");
 
                             t.HasCheckConstraint("CK_Discounts_Percentage_Max", "[DiscountType] <> 'percentage' OR [Value] <= 100");
 
                             t.HasCheckConstraint("CK_Discounts_Type", "[DiscountType] IN ('percentage', 'fixed')");
+
+                            t.HasCheckConstraint("CK_Discounts_UsageCount_NonNegative", "[UsageCount] >= 0");
 
                             t.HasCheckConstraint("CK_Discounts_Value_Positive", "[Value] > 0");
                         });
@@ -617,6 +701,9 @@ namespace Kemra.Api.Data.Migrations
                         .HasMaxLength(20)
                         .HasColumnType("nvarchar(20)");
 
+                    b.Property<int?>("DiscountId")
+                        .HasColumnType("int");
+
                     b.Property<string>("FulfillmentStatus")
                         .IsRequired()
                         .HasMaxLength(32)
@@ -669,6 +756,9 @@ namespace Kemra.Api.Data.Migrations
                         .HasColumnType("datetimeoffset");
 
                     b.HasKey("Id");
+
+                    b.HasIndex("DiscountId")
+                        .HasDatabaseName("IX_Orders_DiscountId");
 
                     b.HasIndex("IdempotencyKey")
                         .IsUnique()
@@ -1692,7 +1782,14 @@ namespace Kemra.Api.Data.Migrations
 
             modelBuilder.Entity("Kemra.Api.Models.Order", b =>
                 {
+                    b.HasOne("Kemra.Api.Models.Discount", "Discount")
+                        .WithMany()
+                        .HasForeignKey("DiscountId")
+                        .OnDelete(DeleteBehavior.Restrict);
+
                     b.Navigation("CustomerSnapshot");
+
+                    b.Navigation("Discount");
 
                     b.Navigation("Events");
 

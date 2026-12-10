@@ -429,26 +429,47 @@ public sealed class KemraDbContext : IdentityDbContext<ApplicationUser, Applicat
             {
                 table.HasCheckConstraint("CK_Banners_Position", "[Position] >= 0");
                 table.HasCheckConstraint(
-                    "CK_Banners_Destination_ExactlyOne",
-                    "([CategoryId] IS NOT NULL AND [CollectionId] IS NULL) OR ([CategoryId] IS NULL AND [CollectionId] IS NOT NULL)");
+                    "CK_Banners_Destination_NotBoth",
+                    "[CategoryId] IS NULL OR [CollectionId] IS NULL");
                 table.HasCheckConstraint(
                     "CK_Banners_Poster_NotPrimary",
                     "[PosterMediaAssetId] IS NULL OR [PosterMediaAssetId] <> [MediaAssetId]");
+                table.HasCheckConstraint(
+                    "CK_Banners_ContentAlignment",
+                    "[ContentAlignment] IN ('left', 'center', 'right')");
+                table.HasCheckConstraint(
+                    "CK_Banners_OverlayOpacity",
+                    "[OverlayOpacity] BETWEEN 0 AND 100");
+                table.HasCheckConstraint(
+                    "CK_Banners_Schedule_Window",
+                    "[EndsAt] IS NULL OR [StartsAt] IS NULL OR [EndsAt] >= [StartsAt]");
             });
 
             // A CHECK here cannot read MediaAssets.Kind. Service validation must ensure
             // that a poster is an image and is compatible with the primary media type.
             entity.HasKey(banner => banner.Id);
             entity.Property(banner => banner.Id).UseIdentityColumn();
-            entity.Property(banner => banner.Title).IsRequired().HasMaxLength(256);
+            entity.Property(banner => banner.Title).HasMaxLength(256);
             entity.Property(banner => banner.Subtitle).HasMaxLength(1000);
-            entity.Property(banner => banner.CtaLabel).IsRequired().HasMaxLength(64);
+            entity.Property(banner => banner.Eyebrow).HasMaxLength(60);
+            entity.Property(banner => banner.CtaLabel).HasMaxLength(64);
+            entity.Property(banner => banner.CtaLink).HasMaxLength(256);
+            entity.Property(banner => banner.AltText).HasMaxLength(160);
             entity.Property(banner => banner.MediaAssetId).IsRequired();
             entity.Property(banner => banner.PosterMediaAssetId);
             entity.Property(banner => banner.CategoryId);
             entity.Property(banner => banner.CollectionId);
             entity.Property(banner => banner.Position).IsRequired();
             entity.Property(banner => banner.IsVisible).IsRequired().HasDefaultValue(false);
+            entity.Property(banner => banner.ShowEyebrow).IsRequired().HasDefaultValue(true);
+            entity.Property(banner => banner.ShowTitle).IsRequired().HasDefaultValue(true);
+            entity.Property(banner => banner.ShowDescription).IsRequired().HasDefaultValue(true);
+            entity.Property(banner => banner.ShowButton).IsRequired().HasDefaultValue(true);
+            entity.Property(banner => banner.ContentAlignment).IsRequired().HasMaxLength(16).HasDefaultValue("left");
+            entity.Property(banner => banner.OverlayOpacity).IsRequired().HasDefaultValue(48);
+            entity.Property(banner => banner.RowVersion).IsRowVersion();
+            entity.Property(banner => banner.CreatedAt).IsRequired().HasDefaultValueSql("SYSUTCDATETIME()");
+            entity.Property(banner => banner.UpdatedAt).IsRequired().HasDefaultValueSql("SYSUTCDATETIME()");
 
             entity.HasIndex(banner => banner.MediaAssetId)
                 .HasDatabaseName("IX_Banners_MediaAssetId");
@@ -460,6 +481,8 @@ public sealed class KemraDbContext : IdentityDbContext<ApplicationUser, Applicat
                 .HasDatabaseName("IX_Banners_CollectionId");
             entity.HasIndex(banner => new { banner.IsVisible, banner.Position })
                 .HasDatabaseName("IX_Banners_IsVisible_Position");
+            entity.HasIndex(banner => new { banner.IsVisible, banner.StartsAt, banner.EndsAt })
+                .HasDatabaseName("IX_Banners_Visibility_Window");
 
             entity.HasOne(banner => banner.MediaAsset)
                 .WithMany()
@@ -617,6 +640,12 @@ public sealed class KemraDbContext : IdentityDbContext<ApplicationUser, Applicat
             entity.HasIndex(order => order.IdempotencyKey)
                 .IsUnique()
                 .HasDatabaseName("IX_Orders_IdempotencyKey");
+            entity.HasIndex(order => order.DiscountId)
+                .HasDatabaseName("IX_Orders_DiscountId");
+            entity.HasOne(order => order.Discount)
+                .WithMany()
+                .HasForeignKey(order => order.DiscountId)
+                .OnDelete(DeleteBehavior.Restrict);
         });
     }
 
@@ -767,6 +796,10 @@ public sealed class KemraDbContext : IdentityDbContext<ApplicationUser, Applicat
                 table.HasCheckConstraint(
                     "CK_Discounts_Date_Order",
                     "[EndsAt] IS NULL OR [StartsAt] IS NULL OR [EndsAt] >= [StartsAt]");
+                table.HasCheckConstraint("CK_Discounts_UsageCount_NonNegative", "[UsageCount] >= 0");
+                table.HasCheckConstraint(
+                    "CK_Discounts_MaxUsageCount_Positive",
+                    "[MaxUsageCount] IS NULL OR [MaxUsageCount] >= 1");
             });
             entity.HasKey(discount => discount.Id);
             entity.Property(discount => discount.Id).UseIdentityColumn();
@@ -779,6 +812,8 @@ public sealed class KemraDbContext : IdentityDbContext<ApplicationUser, Applicat
             entity.Property(discount => discount.StartsAt).HasColumnType("date");
             entity.Property(discount => discount.EndsAt).HasColumnType("date");
             entity.Property(discount => discount.IsActive).IsRequired().HasDefaultValue(true);
+            entity.Property(discount => discount.UsageCount).IsRequired().HasDefaultValue(0);
+            entity.Property(discount => discount.MaxUsageCount);
 
             entity.HasIndex(discount => discount.Code)
                 .IsUnique()

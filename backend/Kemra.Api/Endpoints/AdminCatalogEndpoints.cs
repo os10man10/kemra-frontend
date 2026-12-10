@@ -10,6 +10,7 @@ using Kemra.Api.Models;
 using Microsoft.Data.SqlClient;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.EntityFrameworkCore.Storage;
+using Microsoft.Extensions.Logging;
 using Microsoft.Net.Http.Headers;
 
 namespace Kemra.Api.Endpoints;
@@ -52,6 +53,22 @@ public static class AdminCatalogEndpoints
     public const string MaxProductImagesConfigKey = "Catalog:MaxProductImages";
     public const int ProductImageUrlMaxLength = 2048;
 
+    /// <summary>Stable reason codes for admin-originated inventory movements.</summary>
+    public const string AdminAdjustmentMovementReason = "AdminAdjustment";
+
+    /// <summary>Opening stock recorded when a product or variant is created with an initial quantity.</summary>
+    public const string InitialStockMovementReason = "InitialStock";
+
+    // Known SQL Server unique index names. Unique violations are only mapped to a specific
+    // business conflict when the failing index can be identified from the provider error.
+    public const string ProductSeoHandleIndex = "IX_Products_SeoHandle";
+    public const string VariantSkuIndex = "IX_Variants_Sku";
+    public const string VariantBarcodeIndex = "IX_Variants_Barcode";
+    public const string VariantOptionsHashIndex = "IX_Variants_ProductId_OptionsHash";
+    public const string InventoryProductLevelIndex = "IX_Inventory_ProductId_ProductLevel";
+    public const string InventoryVariantLevelIndex = "IX_Inventory_ProductId_VariantId_VariantLevel";
+    public const string InventoryMovementBatchInventoryIndex = "IX_InventoryMovements_BatchId_InventoryId";
+
     /// <summary>
     /// External URL associations use the existing MediaAssets metadata table. No bytes are
     /// uploaded or stored; this provider key only identifies a reusable external reference.
@@ -90,7 +107,7 @@ public static class AdminCatalogEndpoints
         discounts.MapGet("", async (KemraDbContext db, CancellationToken cancellationToken) =>
         {
             var items = await db.Discounts.AsNoTracking().OrderBy(item => item.Code)
-                .Select(item => new AdminDiscountDto(item.Id, item.Code, item.DiscountType, item.Value, item.MinimumSubtotal, item.StartsAt, item.EndsAt, item.IsActive))
+                .Select(item => new AdminDiscountDto(item.Id, item.Code, item.DiscountType, item.Value, item.MinimumSubtotal, item.StartsAt, item.EndsAt, item.IsActive, item.MaxUsageCount, item.UsageCount))
                 .ToListAsync(cancellationToken);
             return Results.Ok(items);
         })
@@ -103,7 +120,7 @@ public static class AdminCatalogEndpoints
         discounts.MapPost("", async (AdminSaveDiscountRequest request, KemraDbContext db, CancellationToken cancellationToken) =>
         {
             if (!TryValidateDiscount(request, out var code, out var type, out var errors)) return Results.ValidationProblem(errors);
-            var discount = new Discount { Code = code, DiscountType = type, Value = request.Value, MinimumSubtotal = request.MinimumSubtotal, StartsAt = request.StartsAt, EndsAt = request.EndsAt, IsActive = request.IsActive };
+            var discount = new Discount { Code = code, DiscountType = type, Value = request.Value, MinimumSubtotal = request.MinimumSubtotal, StartsAt = request.StartsAt, EndsAt = request.EndsAt, IsActive = request.IsActive, MaxUsageCount = request.MaxUsageCount.IsPresent ? request.MaxUsageCount.Value : null };
             db.Discounts.Add(discount);
             try { await db.SaveChangesAsync(cancellationToken); }
             catch (DbUpdateException exception) when (IsUniqueIndexViolation(exception)) { return Results.Conflict(new { detail = "A discount with this code already exists." }); }
@@ -129,6 +146,12 @@ public static class AdminCatalogEndpoints
             discount.StartsAt = request.StartsAt;
             discount.EndsAt = request.EndsAt;
             discount.IsActive = request.IsActive;
+            // Presence-aware full replacement: omitted preserves the stored limit,
+            // explicit null clears it to unlimited, a value replaces it.
+            if (request.MaxUsageCount.IsPresent)
+            {
+                discount.MaxUsageCount = request.MaxUsageCount.Value;
+            }
             try { await db.SaveChangesAsync(cancellationToken); }
             catch (DbUpdateException exception) when (IsUniqueIndexViolation(exception)) { return Results.Conflict(new { detail = "A discount with this code already exists." }); }
             return Results.Ok(ToAdminDiscountDto(discount));
@@ -165,6 +188,7 @@ public static class AdminCatalogEndpoints
             HttpRequest httpRequest,
             HttpResponse httpResponse,
             KemraDbContext db,
+            ILoggerFactory loggerFactory,
             CancellationToken cancellationToken) =>
         {
             var ifMatch = ValidateIfMatchSyntax(httpRequest);
@@ -248,6 +272,24 @@ public static class AdminCatalogEndpoints
                         Reason = "OrderCancelled", OrderId = order.Id, Note = request.Note, CreatedAt = now
                     });
                 }
+
+                if (order.DiscountId is { } discountId)
+                {
+                    // Restore the consumed use exactly once, inside this same transaction
+                    // and keyed by the discount id (never the snapshot text). Zero rows
+                    // means the counter drifted: roll the whole cancellation back and
+                    // surface a safe, logged 503 instead of losing the restoration.
+                    var restored = await db.Discounts
+                        .Where(item => item.Id == discountId && item.UsageCount > 0)
+                        .ExecuteUpdateAsync(setter => setter.SetProperty(item => item.UsageCount, item => item.UsageCount - 1), cancellationToken);
+                    if (restored == 0)
+                    {
+                        loggerFactory.CreateLogger("DiscountUsageRestoration")
+                            .LogError("Discount usage restoration failed for order {OrderId} discount {DiscountId}", order.Id, discountId);
+                        await transaction.RollbackAsync(CancellationToken.None);
+                        return Results.Problem(statusCode: StatusCodes.Status503ServiceUnavailable, title: "The order could not be updated.", detail: "The order store is unavailable.");
+                    }
+                }
             }
 
             order.OrderStatus = nextOrderStatus;
@@ -270,6 +312,13 @@ public static class AdminCatalogEndpoints
             {
                 return Results.Problem(statusCode: 412, title: "The order or stock changed. Reload and retry.");
             }
+            catch (DbUpdateException)
+            {
+                // This path writes InventoryMovements (ship/cancel). Report other store
+                // failures as unavailable instead of leaking SQL or claiming a version conflict.
+                await transaction.RollbackAsync(CancellationToken.None);
+                return Results.Problem(statusCode: StatusCodes.Status503ServiceUnavailable, title: "The order could not be updated.", detail: "The order store is unavailable.");
+            }
             SetProductTag(httpResponse, order.RowVersion);
             return Results.Ok(ToAdminOrderDto(order));
         })
@@ -283,7 +332,8 @@ public static class AdminCatalogEndpoints
         .ProducesProblem(StatusCodes.Status404NotFound)
         .ProducesProblem(StatusCodes.Status409Conflict)
         .ProducesProblem(StatusCodes.Status412PreconditionFailed)
-        .ProducesProblem(StatusCodes.Status428PreconditionRequired);
+        .ProducesProblem(StatusCodes.Status428PreconditionRequired)
+        .ProducesProblem(StatusCodes.Status503ServiceUnavailable);
 
         catalog.MapGet(CategoriesRelativeRoute, async (
             KemraDbContext db,
@@ -338,10 +388,21 @@ public static class AdminCatalogEndpoints
                 return Results.ValidationProblem(errors);
             }
 
-            if (values!.ImageMediaAssetId is { } createImageId
-                && !await db.MediaAssets.AnyAsync(m => m.Id == createImageId, cancellationToken))
+            if (values!.ImageMediaAssetId is { } createImageId)
             {
-                return CategoryReferenceInvalid("imageMediaAssetId", "Image media asset does not exist.");
+                var createImageKind = await db.MediaAssets
+                    .Where(m => m.Id == createImageId)
+                    .Select(m => m.Kind)
+                    .FirstOrDefaultAsync(cancellationToken);
+                if (createImageKind is null)
+                {
+                    return CategoryReferenceInvalid("imageMediaAssetId", "Image media asset does not exist.");
+                }
+
+                if (!string.Equals(createImageKind, "Image", StringComparison.OrdinalIgnoreCase))
+                {
+                    return CategoryReferenceInvalid("imageMediaAssetId", "Image media asset must be an image.");
+                }
             }
 
             if (values.ParentId is { } createParentId
@@ -410,10 +471,21 @@ public static class AdminCatalogEndpoints
                 return CategoryNotFound();
             }
 
-            if (values!.ImageMediaAssetId is { } updateImageId
-                && !await db.MediaAssets.AnyAsync(m => m.Id == updateImageId, cancellationToken))
+            if (values!.ImageMediaAssetId is { } updateImageId)
             {
-                return CategoryReferenceInvalid("imageMediaAssetId", "Image media asset does not exist.");
+                var updateImageKind = await db.MediaAssets
+                    .Where(m => m.Id == updateImageId)
+                    .Select(m => m.Kind)
+                    .FirstOrDefaultAsync(cancellationToken);
+                if (updateImageKind is null)
+                {
+                    return CategoryReferenceInvalid("imageMediaAssetId", "Image media asset does not exist.");
+                }
+
+                if (!string.Equals(updateImageKind, "Image", StringComparison.OrdinalIgnoreCase))
+                {
+                    return CategoryReferenceInvalid("imageMediaAssetId", "Image media asset must be an image.");
+                }
             }
 
             if (values.ParentId is { } updateParentId && updateParentId == id)
@@ -669,10 +741,21 @@ public static class AdminCatalogEndpoints
                 return Results.ValidationProblem(errors);
             }
 
-            if (values!.ImageMediaAssetId is { } createCollectionImageId
-                && !await db.MediaAssets.AnyAsync(m => m.Id == createCollectionImageId, cancellationToken))
+            if (values!.ImageMediaAssetId is { } createCollectionImageId)
             {
-                return CollectionReferenceInvalid("imageMediaAssetId", "Image media asset does not exist.");
+                var createCollectionImageKind = await db.MediaAssets
+                    .Where(m => m.Id == createCollectionImageId)
+                    .Select(m => m.Kind)
+                    .FirstOrDefaultAsync(cancellationToken);
+                if (createCollectionImageKind is null)
+                {
+                    return CollectionReferenceInvalid("imageMediaAssetId", "Image media asset does not exist.");
+                }
+
+                if (!string.Equals(createCollectionImageKind, "Image", StringComparison.OrdinalIgnoreCase))
+                {
+                    return CollectionReferenceInvalid("imageMediaAssetId", "Image media asset must be an image.");
+                }
             }
 
             var collection = new Collection
@@ -733,10 +816,21 @@ public static class AdminCatalogEndpoints
                 return CollectionNotFound();
             }
 
-            if (values!.ImageMediaAssetId is { } updateCollectionImageId
-                && !await db.MediaAssets.AnyAsync(m => m.Id == updateCollectionImageId, cancellationToken))
+            if (values!.ImageMediaAssetId is { } updateCollectionImageId)
             {
-                return CollectionReferenceInvalid("imageMediaAssetId", "Image media asset does not exist.");
+                var updateCollectionImageKind = await db.MediaAssets
+                    .Where(m => m.Id == updateCollectionImageId)
+                    .Select(m => m.Kind)
+                    .FirstOrDefaultAsync(cancellationToken);
+                if (updateCollectionImageKind is null)
+                {
+                    return CollectionReferenceInvalid("imageMediaAssetId", "Image media asset does not exist.");
+                }
+
+                if (!string.Equals(updateCollectionImageKind, "Image", StringComparison.OrdinalIgnoreCase))
+                {
+                    return CollectionReferenceInvalid("imageMediaAssetId", "Image media asset must be an image.");
+                }
             }
 
             collection.Slug = values.Slug;
@@ -1162,10 +1256,15 @@ public static class AdminCatalogEndpoints
                 return Results.ValidationProblem(new Dictionary<string, string[]> { ["changes"] = ["A product inventory row can only appear once in a batch."] });
             if (changes.Any(change => (change.Reason?.Trim().Length ?? 0) is 0 or > 32 || (change.Note?.Length ?? 0) > 2000))
                 return Results.ValidationProblem(new Dictionary<string, string[]> { ["changes"] = ["Each change needs a reason of up to 32 characters and a note of up to 2000 characters."] });
+            if (changes.Any(change => string.Equals(change.Reason?.Trim(), "Other", StringComparison.OrdinalIgnoreCase) && string.IsNullOrWhiteSpace(change.Note)))
+                return Results.ValidationProblem(new Dictionary<string, string[]> { ["changes"] = ["Add a note when the reason is Other."] });
 
             await using var transaction = await db.Database.BeginTransactionAsync(cancellationToken);
-            var results = new List<AdminInventoryAdjustmentResult>(changes.Count);
             var batchId = Guid.NewGuid();
+
+            // Validate the whole batch before mutating any tracked row. This keeps early
+            // validation returns free of partial inventory or movement changes.
+            var prepared = new List<(AdminInventoryAdjustmentInput Change, Inventory? Inventory, int PreviousOnHand, int PreviousReserved)>(changes.Count);
             foreach (var change in changes)
             {
                 var product = await db.Products.AsNoTracking()
@@ -1181,19 +1280,37 @@ public static class AdminCatalogEndpoints
                 var inventory = await db.Inventories.FirstOrDefaultAsync(
                     item => item.ProductId == change.ProductId && item.VariantId == change.VariantId,
                     cancellationToken);
-                if (inventory is not null && !string.IsNullOrWhiteSpace(change.InventoryETag)
-                    && !string.Equals(Convert.ToBase64String(inventory.RowVersion ?? []), change.InventoryETag, StringComparison.Ordinal))
-                    return Results.Conflict(new { detail = "Inventory changed in another session. Reload and retry." });
+                if (inventory is not null)
+                {
+                    if (string.IsNullOrWhiteSpace(change.InventoryETag))
+                        return Results.Conflict(new { detail = "Inventory ETag is required for an existing row. Reload and retry." });
+                    if (!string.Equals(Convert.ToBase64String(inventory.RowVersion ?? []), change.InventoryETag, StringComparison.Ordinal))
+                        return Results.Conflict(new { detail = "Inventory changed in another session. Reload and retry." });
+                }
 
                 var previousOnHand = inventory?.OnHand ?? 0;
                 var previousReserved = inventory?.Reserved ?? 0;
-                if (change.OnHand < previousReserved)
+                if (!IsOnHandAtLeastReserved(change.OnHand, previousReserved))
                     return Results.Conflict(new { detail = "On-hand stock cannot be lower than reserved stock." });
+                prepared.Add((change, inventory, previousOnHand, previousReserved));
+            }
+
+            var results = new List<AdminInventoryAdjustmentResult>(prepared.Count);
+            foreach (var item in prepared)
+            {
+                var change = item.Change;
+                var inventory = item.Inventory;
                 if (inventory is null)
                 {
-                    inventory = new Inventory { ProductId = change.ProductId, VariantId = change.VariantId, OnHand = change.OnHand, Reserved = 0, UpdatedAt = DateTimeOffset.UtcNow };
+                    inventory = new Inventory
+                    {
+                        ProductId = change.ProductId,
+                        VariantId = change.VariantId,
+                        OnHand = change.OnHand,
+                        Reserved = 0,
+                        UpdatedAt = DateTimeOffset.UtcNow
+                    };
                     db.Inventories.Add(inventory);
-                    await db.SaveChangesAsync(cancellationToken);
                 }
                 else
                 {
@@ -1201,23 +1318,26 @@ public static class AdminCatalogEndpoints
                     inventory.UpdatedAt = DateTimeOffset.UtcNow;
                 }
 
-                db.InventoryMovements.Add(new InventoryMovement
+                if (TryCreateInventoryMovement(
+                        inventory,
+                        item.PreviousOnHand,
+                        change.OnHand,
+                        item.PreviousReserved,
+                        item.PreviousReserved,
+                        AdminAdjustmentMovementReason,
+                        batchId,
+                        out var movement))
                 {
-                    InventoryId = inventory.Id,
-                    OnHandBefore = previousOnHand,
-                    OnHandAfter = change.OnHand,
-                    ReservedBefore = previousReserved,
-                    ReservedAfter = previousReserved,
-                    Reason = change.Reason!.Trim(),
-                    Note = string.IsNullOrWhiteSpace(change.Note) ? null : change.Note.Trim(),
-                    BatchId = batchId,
-                    CreatedAt = DateTimeOffset.UtcNow
-                });
-                results.Add(new AdminInventoryAdjustmentResult(change.ProductId, change.VariantId, change.OnHand, previousReserved, ""));
+                    movement!.Note = string.IsNullOrWhiteSpace(change.Note) ? null : change.Note.Trim();
+                    db.InventoryMovements.Add(movement);
+                }
+
+                results.Add(new AdminInventoryAdjustmentResult(change.ProductId, change.VariantId, change.OnHand, item.PreviousReserved, ""));
             }
 
             try
             {
+                // One SaveChanges covers every inventory row and movement in the batch.
                 await db.SaveChangesAsync(cancellationToken);
                 for (var index = 0; index < results.Count; index++)
                 {
@@ -1231,7 +1351,23 @@ public static class AdminCatalogEndpoints
             }
             catch (DbUpdateConcurrencyException)
             {
+                await transaction.RollbackAsync(CancellationToken.None);
                 return Results.Conflict(new { detail = "Inventory changed in another session. Reload and retry." });
+            }
+            catch (DbUpdateException exception) when (IsInventoryUniqueIndexViolation(exception))
+            {
+                await transaction.RollbackAsync(CancellationToken.None);
+                return Results.Conflict(new { detail = "Inventory for this product or option was created in another session. Reload and retry." });
+            }
+            catch (DbUpdateException exception) when (IsUniqueIndexViolation(exception))
+            {
+                await transaction.RollbackAsync(CancellationToken.None);
+                return Results.Conflict(new { detail = "Inventory conflicts with an existing unique value. Reload and retry." });
+            }
+            catch (DbUpdateException)
+            {
+                await transaction.RollbackAsync(CancellationToken.None);
+                return InventorySaveUnavailable();
             }
 
             return Results.Ok(results);
@@ -1360,6 +1496,10 @@ public static class AdminCatalogEndpoints
                     UpdatedAt = DateTimeOffset.UtcNow
                 };
                 db.Inventories.Add(inventory);
+                if (TryCreateInventoryMovement(inventory, 0, quantity, 0, 0, InitialStockMovementReason, null, out var openingMovement))
+                {
+                    db.InventoryMovements.Add(openingMovement!);
+                }
             }
 
             db.Products.Add(product);
@@ -1439,26 +1579,59 @@ public static class AdminCatalogEndpoints
 
                     foreach (var (variant, variantInput) in createdVariants)
                     {
-                        db.Inventories.Add(new Inventory
+                        var variantInventory = new Inventory
                         {
                             ProductId = product.Id,
                             VariantId = variant.Id,
                             OnHand = variantInput.InventoryQuantity,
                             Reserved = 0,
                             UpdatedAt = DateTimeOffset.UtcNow
-                        });
+                        };
+                        db.Inventories.Add(variantInventory);
+                        if (TryCreateInventoryMovement(
+                                variantInventory,
+                                0,
+                                variantInput.InventoryQuantity,
+                                0,
+                                0,
+                                InitialStockMovementReason,
+                                null,
+                                out var openingMovement))
+                        {
+                            db.InventoryMovements.Add(openingMovement!);
+                        }
                     }
                 }
 
                 await db.SaveChangesAsync(cancellationToken);
                 await transaction.CommitAsync(cancellationToken);
             }
+            catch (DbUpdateConcurrencyException)
+            {
+                // Create takes no client-supplied product version, so there is no precondition
+                // to fail with 412; a rowversion failure on new rows stays store-unavailable
+                // (unchanged semantics, pinned by the H-01 unit checks).
+                await transaction.RollbackAsync(CancellationToken.None);
+                return ProductSaveUnavailable();
+            }
+            catch (DbUpdateException exception) when (IsUniqueIndexViolation(exception, ProductSeoHandleIndex))
+            {
+                await transaction.RollbackAsync(CancellationToken.None);
+                return ProductSeoHandleConflict();
+            }
+            catch (DbUpdateException exception) when (IsVariantUniqueIndexViolation(exception))
+            {
+                await transaction.RollbackAsync(CancellationToken.None);
+                return Results.Conflict(new { detail = "An option SKU, barcode, or combination conflicts with existing catalog data." });
+            }
             catch (DbUpdateException exception) when (IsUniqueIndexViolation(exception))
             {
-                return Results.Conflict(new { detail = "The product URL, SKU, barcode, or option combination conflicts with existing catalog data." });
+                await transaction.RollbackAsync(CancellationToken.None);
+                return ProductUniqueConflict();
             }
             catch (DbUpdateException)
             {
+                await transaction.RollbackAsync(CancellationToken.None);
                 return ProductSaveUnavailable();
             }
 
@@ -1578,9 +1751,16 @@ public static class AdminCatalogEndpoints
                 var inventory = await db.Inventories.FirstOrDefaultAsync(item => item.ProductId == id && item.VariantId == variant.Id, cancellationToken);
                 if (inventory is not null && update.InventoryQuantity.HasValue && (string.IsNullOrWhiteSpace(update.InventoryETag)
                     || !string.Equals(Convert.ToBase64String(inventory.RowVersion ?? []), update.InventoryETag, StringComparison.Ordinal)))
+                {
+                    await transaction.RollbackAsync(CancellationToken.None);
                     return Results.Conflict(new { detail = "An option's inventory changed in another session. Reload and retry." });
-                if (inventory is not null && update.InventoryQuantity is { } requestedQuantity && requestedQuantity < inventory.Reserved)
+                }
+                if (inventory is not null && update.InventoryQuantity is { } requestedQuantity
+                    && !IsOnHandAtLeastReserved(requestedQuantity, inventory.Reserved))
+                {
+                    await transaction.RollbackAsync(CancellationToken.None);
                     return Results.Conflict(new { detail = "On-hand stock cannot be lower than reserved stock." });
+                }
 
                 variant.Sku = string.IsNullOrWhiteSpace(update.Sku) ? null : update.Sku.Trim();
                 variant.Price = update.Price;
@@ -1596,19 +1776,16 @@ public static class AdminCatalogEndpoints
                 {
                     inventory = new Inventory { ProductId = id, VariantId = variant.Id, OnHand = quantity, Reserved = 0, UpdatedAt = DateTimeOffset.UtcNow };
                     db.Inventories.Add(inventory);
-                    await db.SaveChangesAsync(cancellationToken);
                 }
                 else
                 {
                     inventory.OnHand = quantity;
                     inventory.UpdatedAt = DateTimeOffset.UtcNow;
                 }
-                if (before != quantity) db.InventoryMovements.Add(new InventoryMovement
+                if (TryCreateInventoryMovement(inventory, before, quantity, reserved, reserved, AdminAdjustmentMovementReason, batchId, out var movement))
                 {
-                    Inventory = inventory, OnHandBefore = before, OnHandAfter = quantity,
-                    ReservedBefore = reserved, ReservedAfter = reserved,
-                    Reason = "AdminAdjustment", BatchId = batchId, CreatedAt = DateTimeOffset.UtcNow
-                });
+                    db.InventoryMovements.Add(movement!);
+                }
             }
             product.Price = activePrices.Count > 0 ? activePrices.Min() : updates.Min(item => item.Price);
             db.Entry(product).Property(item => item.Price).IsModified = true;
@@ -1619,11 +1796,28 @@ public static class AdminCatalogEndpoints
             }
             catch (DbUpdateConcurrencyException)
             {
+                await transaction.RollbackAsync(CancellationToken.None);
                 return Results.Problem(statusCode: StatusCodes.Status412PreconditionFailed, title: "The product or inventory changed. Reload and retry.");
+            }
+            catch (DbUpdateException exception) when (IsVariantUniqueIndexViolation(exception))
+            {
+                await transaction.RollbackAsync(CancellationToken.None);
+                return Results.Conflict(new { detail = "An option SKU, barcode, or combination conflicts with existing data. Reload and retry." });
+            }
+            catch (DbUpdateException exception) when (IsInventoryUniqueIndexViolation(exception))
+            {
+                await transaction.RollbackAsync(CancellationToken.None);
+                return Results.Conflict(new { detail = "An option inventory row conflicts with existing data. Reload and retry." });
+            }
+            catch (DbUpdateException exception) when (IsUniqueIndexViolation(exception))
+            {
+                await transaction.RollbackAsync(CancellationToken.None);
+                return ProductUniqueConflict();
             }
             catch (DbUpdateException)
             {
-                return Results.Conflict(new { detail = "The product options could not be saved." });
+                await transaction.RollbackAsync(CancellationToken.None);
+                return ProductUpdateUnavailable();
             }
             SetProductTag(httpResponse, product.RowVersion);
             return Results.NoContent();
@@ -1794,6 +1988,16 @@ public static class AdminCatalogEndpoints
                 stock => stock.ProductId == id && stock.VariantId == null,
                 cancellationToken);
 
+            // Simple-product stock can only be lowered to at least the reserved quantity,
+            // regardless of publication status. Products with options are rejected above, so
+            // this check covers the draft/archived paths that sale-readiness skips.
+            if (productValues.InventoryQuantity is { } requestedSimpleQuantity
+                && inventory is not null
+                && !IsOnHandAtLeastReserved(requestedSimpleQuantity, inventory.Reserved))
+            {
+                return Results.Conflict(new { detail = "On-hand stock cannot be lower than reserved stock." });
+            }
+
             var variantInventory = productVariants.Count == 0
                 ? new Dictionary<int, Inventory>()
                 : await db.Inventories
@@ -1817,7 +2021,7 @@ public static class AdminCatalogEndpoints
                     }
 
                     if (currentInventory is not null && update.InventoryQuantity is { } requestedQuantity
-                        && requestedQuantity < currentInventory.Reserved)
+                        && !IsOnHandAtLeastReserved(requestedQuantity, currentInventory.Reserved))
                     {
                         return Results.Conflict(new { detail = "On-hand stock cannot be lower than reserved stock." });
                     }
@@ -1860,17 +2064,38 @@ public static class AdminCatalogEndpoints
                 }
                 catch (InvalidOperationException exception)
                 {
-                    await optionTransaction.RollbackAsync(cancellationToken);
+                    await optionTransaction.RollbackAsync(CancellationToken.None);
                     await optionTransaction.DisposeAsync();
                     optionTransaction = null;
                     return Results.ValidationProblem(new Dictionary<string, string[]> { ["variants"] = [exception.Message] });
                 }
-                catch (DbUpdateException)
+                catch (DbUpdateConcurrencyException)
                 {
-                    await optionTransaction.RollbackAsync(cancellationToken);
+                    await optionTransaction.RollbackAsync(CancellationToken.None);
+                    await optionTransaction.DisposeAsync();
+                    optionTransaction = null;
+                    return ProductConcurrencyConflict();
+                }
+                catch (DbUpdateException exception) when (IsVariantUniqueIndexViolation(exception))
+                {
+                    await optionTransaction.RollbackAsync(CancellationToken.None);
                     await optionTransaction.DisposeAsync();
                     optionTransaction = null;
                     return Results.Conflict(new { detail = "The option set conflicts with a saved product record. Reload and review its SKU values." });
+                }
+                catch (DbUpdateException exception) when (IsUniqueIndexViolation(exception))
+                {
+                    await optionTransaction.RollbackAsync(CancellationToken.None);
+                    await optionTransaction.DisposeAsync();
+                    optionTransaction = null;
+                    return ProductUniqueConflict();
+                }
+                catch (DbUpdateException)
+                {
+                    await optionTransaction.RollbackAsync(CancellationToken.None);
+                    await optionTransaction.DisposeAsync();
+                    optionTransaction = null;
+                    return ProductSaveUnavailable();
                 }
 
                 productVariants = product.Variants.ToList();
@@ -1893,7 +2118,7 @@ public static class AdminCatalogEndpoints
             {
                 if (optionTransaction is not null)
                 {
-                    await optionTransaction.RollbackAsync(cancellationToken);
+                    await optionTransaction.RollbackAsync(CancellationToken.None);
                     await optionTransaction.DisposeAsync();
                     optionTransaction = null;
                 }
@@ -1931,7 +2156,7 @@ public static class AdminCatalogEndpoints
             {
                 if (optionTransaction is not null)
                 {
-                    await optionTransaction.RollbackAsync(cancellationToken);
+                    await optionTransaction.RollbackAsync(CancellationToken.None);
                     await optionTransaction.DisposeAsync();
                     optionTransaction = null;
                 }
@@ -2011,25 +2236,25 @@ public static class AdminCatalogEndpoints
                         currentInventory.UpdatedAt = DateTimeOffset.UtcNow;
                     }
 
-                    if (before != requestedQuantity)
+                    if (TryCreateInventoryMovement(
+                            currentInventory,
+                            before,
+                            requestedQuantity,
+                            reserved,
+                            reserved,
+                            AdminAdjustmentMovementReason,
+                            batchId,
+                            out var movement))
                     {
-                        db.InventoryMovements.Add(new InventoryMovement
-                        {
-                            Inventory = currentInventory,
-                            OnHandBefore = before,
-                            OnHandAfter = requestedQuantity,
-                            ReservedBefore = reserved,
-                            ReservedAfter = reserved,
-                            Reason = "AdminAdjustment",
-                            BatchId = batchId,
-                            CreatedAt = DateTimeOffset.UtcNow
-                        });
+                        db.InventoryMovements.Add(movement!);
                     }
                 }
             }
 
             if (productValues.InventoryQuantity is { } quantity)
             {
+                var before = inventory?.OnHand ?? 0;
+                var reserved = inventory?.Reserved ?? 0;
                 if (inventory is null)
                 {
                     inventory = new Inventory
@@ -2047,6 +2272,19 @@ public static class AdminCatalogEndpoints
                     inventory.OnHand = quantity;
                     inventory.UpdatedAt = DateTimeOffset.UtcNow;
                 }
+
+                if (TryCreateInventoryMovement(
+                        inventory,
+                        before,
+                        quantity,
+                        reserved,
+                        reserved,
+                        AdminAdjustmentMovementReason,
+                        Guid.NewGuid(),
+                        out var movement))
+                {
+                    db.InventoryMovements.Add(movement!);
+                }
             }
 
             try
@@ -2061,17 +2299,22 @@ public static class AdminCatalogEndpoints
             }
             catch (DbUpdateConcurrencyException)
             {
-                if (optionTransaction is not null) await optionTransaction.RollbackAsync(cancellationToken);
+                if (optionTransaction is not null) await optionTransaction.RollbackAsync(CancellationToken.None);
                 return ProductConcurrencyConflict();
+            }
+            catch (DbUpdateException exception) when (IsUniqueIndexViolation(exception, ProductSeoHandleIndex))
+            {
+                if (optionTransaction is not null) await optionTransaction.RollbackAsync(CancellationToken.None);
+                return ProductSeoHandleConflict();
             }
             catch (DbUpdateException exception) when (IsUniqueIndexViolation(exception))
             {
-                if (optionTransaction is not null) await optionTransaction.RollbackAsync(cancellationToken);
-                return ProductSeoHandleConflict();
+                if (optionTransaction is not null) await optionTransaction.RollbackAsync(CancellationToken.None);
+                return ProductUniqueConflict();
             }
             catch (DbUpdateException)
             {
-                if (optionTransaction is not null) await optionTransaction.RollbackAsync(cancellationToken);
+                if (optionTransaction is not null) await optionTransaction.RollbackAsync(CancellationToken.None);
                 return ProductUpdateUnavailable();
             }
 
@@ -2225,9 +2468,13 @@ public static class AdminCatalogEndpoints
             {
                 return ProductConcurrencyConflict();
             }
-            catch (DbUpdateException exception) when (IsUniqueIndexViolation(exception))
+            catch (DbUpdateException exception) when (IsUniqueIndexViolation(exception, ProductSeoHandleIndex))
             {
                 return ProductSeoHandleConflict();
+            }
+            catch (DbUpdateException exception) when (IsUniqueIndexViolation(exception))
+            {
+                return ProductUniqueConflict();
             }
             catch (DbUpdateException)
             {
@@ -4028,9 +4275,9 @@ public static class AdminCatalogEndpoints
     }
 
     private static AdminDiscountDto ToAdminDiscountDto(Discount discount) =>
-        new(discount.Id, discount.Code, discount.DiscountType, discount.Value, discount.MinimumSubtotal, discount.StartsAt, discount.EndsAt, discount.IsActive);
+        new(discount.Id, discount.Code, discount.DiscountType, discount.Value, discount.MinimumSubtotal, discount.StartsAt, discount.EndsAt, discount.IsActive, discount.MaxUsageCount, discount.UsageCount);
 
-    private static bool TryValidateDiscount(
+    public static bool TryValidateDiscount(
         AdminSaveDiscountRequest request,
         out string code,
         out string type,
@@ -4049,6 +4296,8 @@ public static class AdminCatalogEndpoints
             errors["minimumSubtotal"] = ["Minimum subtotal cannot be negative."];
         if (request.StartsAt is { } starts && request.EndsAt is { } ends && ends < starts)
             errors["endsAt"] = ["The end date must be on or after the start date."];
+        if (request.MaxUsageCount.IsPresent && !request.MaxUsageCount.IsNull && request.MaxUsageCount.Value is < 1)
+            errors["maxUsageCount"] = ["Maximum uses must be at least 1, or leave it empty for unlimited use."];
         return errors.Count == 0;
     }
 
@@ -4176,6 +4425,44 @@ public static class AdminCatalogEndpoints
     public static string FormatProductTag(byte[] rowVersion) =>
         "\"" + Convert.ToBase64String(rowVersion) + "\"";
 
+    /// <summary>On-hand stock must always cover the quantity already reserved for orders.</summary>
+    public static bool IsOnHandAtLeastReserved(int onHand, int reserved) => onHand >= reserved;
+
+    /// <summary>
+    /// Builds an inventory movement for a real OnHand change. Returns false for a no-op so
+    /// callers never persist phantom history. Reserved values are copied unchanged; only
+    /// order/release flows are allowed to change them.
+    /// </summary>
+    public static bool TryCreateInventoryMovement(
+        Inventory inventory,
+        int onHandBefore,
+        int onHandAfter,
+        int reservedBefore,
+        int reservedAfter,
+        string reason,
+        Guid? batchId,
+        out InventoryMovement? movement)
+    {
+        movement = null;
+        if (onHandBefore == onHandAfter)
+        {
+            return false;
+        }
+
+        movement = new InventoryMovement
+        {
+            Inventory = inventory,
+            OnHandBefore = onHandBefore,
+            OnHandAfter = onHandAfter,
+            ReservedBefore = reservedBefore,
+            ReservedAfter = reservedAfter,
+            Reason = reason,
+            BatchId = batchId,
+            CreatedAt = DateTimeOffset.UtcNow
+        };
+        return true;
+    }
+
     private static void SetProductTag(HttpResponse response, byte[]? rowVersion)
     {
         if (rowVersion is { Length: > 0 })
@@ -4213,6 +4500,19 @@ public static class AdminCatalogEndpoints
             statusCode: StatusCodes.Status503ServiceUnavailable,
             title: "Product could not be updated.",
             detail: "The product store is unavailable.");
+
+    /// <summary>A unique value conflicts with an existing record, without claiming a specific field.</summary>
+    private static IResult ProductUniqueConflict() =>
+        Results.Problem(
+            statusCode: StatusCodes.Status409Conflict,
+            title: "Product conflicts with an existing unique value.",
+            detail: "Another record already uses one of this product's unique values.");
+
+    private static IResult InventorySaveUnavailable() =>
+        Results.Problem(
+            statusCode: StatusCodes.Status503ServiceUnavailable,
+            title: "Inventory could not be saved.",
+            detail: "The inventory store is unavailable.");
 
     private static IResult ProductVariantEditConflict() =>
         Results.Problem(
@@ -4276,6 +4576,68 @@ public static class AdminCatalogEndpoints
         for (Exception? current = exception; current is not null; current = current.InnerException)
         {
             if (current is SqlException sql && sql.Number is 2601 or 2627)
+            {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    /// <summary>
+    /// True only when the provider reports a unique violation for the named index/constraint.
+    /// Used before mapping a failure to a specific business conflict.
+    /// </summary>
+    public static bool IsUniqueIndexViolation(int sqlErrorNumber, string? sqlMessage, string indexName) =>
+        sqlErrorNumber is 2601 or 2627
+        && sqlMessage?.Contains(indexName, StringComparison.OrdinalIgnoreCase) == true;
+
+    /// <summary>True only when a unique violation names the expected index/constraint.</summary>
+    public static bool IsUniqueIndexViolation(DbUpdateException exception, string indexName)
+    {
+        for (Exception? current = exception; current is not null; current = current.InnerException)
+        {
+            if (current is SqlException sql && IsUniqueIndexViolation(sql.Number, sql.Message, indexName))
+            {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    /// <summary>True only when a unique violation names a known variant option index.</summary>
+    public static bool IsVariantUniqueIndexViolation(int sqlErrorNumber, string? sqlMessage) =>
+        IsUniqueIndexViolation(sqlErrorNumber, sqlMessage, VariantSkuIndex)
+        || IsUniqueIndexViolation(sqlErrorNumber, sqlMessage, VariantBarcodeIndex)
+        || IsUniqueIndexViolation(sqlErrorNumber, sqlMessage, VariantOptionsHashIndex);
+
+    /// <summary>True only when a unique violation names a known inventory index.</summary>
+    public static bool IsInventoryUniqueIndexViolation(int sqlErrorNumber, string? sqlMessage) =>
+        IsUniqueIndexViolation(sqlErrorNumber, sqlMessage, InventoryProductLevelIndex)
+        || IsUniqueIndexViolation(sqlErrorNumber, sqlMessage, InventoryVariantLevelIndex)
+        || IsUniqueIndexViolation(sqlErrorNumber, sqlMessage, InventoryMovementBatchInventoryIndex);
+
+    /// <summary>True only when a unique violation names a known variant option index.</summary>
+    public static bool IsVariantUniqueIndexViolation(DbUpdateException exception)
+    {
+        for (Exception? current = exception; current is not null; current = current.InnerException)
+        {
+            if (current is SqlException sql && IsVariantUniqueIndexViolation(sql.Number, sql.Message))
+            {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    /// <summary>True only when a unique violation names a known inventory index.</summary>
+    public static bool IsInventoryUniqueIndexViolation(DbUpdateException exception)
+    {
+        for (Exception? current = exception; current is not null; current = current.InnerException)
+        {
+            if (current is SqlException sql && IsInventoryUniqueIndexViolation(sql.Number, sql.Message))
             {
                 return true;
             }
