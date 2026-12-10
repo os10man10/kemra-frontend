@@ -23,7 +23,7 @@ function toUiOrder(order, responseEtag = null) {
   return {
     id: order.orderNumber,
     databaseId: order.id,
-    etag: responseEtag || order.etag || "",
+    etag: responseEtag || order.eTag || "",
     createdAt: order.createdAt,
     updatedAt: order.updatedAt,
     currencyCode: order.currencyCode,
@@ -103,6 +103,6 @@ export async function createCheckoutOrder({ customer, items, discountCode, payme
     }),
   });
   const payload = await readJson(response);
-  if (!response.ok) throw new AdminOrdersApiError(payload?.detail || payload?.errors?.items?.[0] || "The order could not be placed. Check your cart and try again.", response.status);
+  if (!response.ok) throw new AdminOrdersApiError(payload?.detail || payload?.errors?.discountCode?.[0] || payload?.errors?.items?.[0] || "The order could not be placed. Check your cart and try again.", response.status);
   return toUiOrder(payload);
 }

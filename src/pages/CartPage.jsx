@@ -2,6 +2,7 @@ import { Link } from "react-router-dom";
 import { FaMinus, FaPlus, FaTrash } from "react-icons/fa6";
 import { useCart } from "../context/CartContext";
 import DiscountCodeField from "../components/DiscountCodeField";
+import { formatMoney } from "../money";
 import "./cart.css";
 
 const variantLabels = { color: "Color", size: "Size", volume: "Size" };
@@ -42,7 +43,7 @@ function CartPage() {
                       <span key={key}>{variantLabels[key] || key}: {value}</span>
                     ))}
                   </div>
-                  <p className="cart-item-price">${Number(item.price).toFixed(2)}</p>
+                  <p className="cart-item-price">{formatMoney(item.price)}</p>
                   {(item.stock === 0 || item.quantity === 0) && <p className="cart-item-stock-warning">Out of stock — remove this item to continue.</p>}
                   <div className="cart-item-actions">
                     <div className="cart-quantity-control" aria-label={`Quantity for ${item.title}`}>
@@ -59,7 +60,7 @@ function CartPage() {
                     </button>
                   </div>
                 </div>
-                <p className="cart-item-total">{item.stock === 0 || item.quantity === 0 ? "Unavailable" : `$${(item.price * item.quantity).toFixed(2)}`}</p>
+                <p className="cart-item-total">{item.stock === 0 || item.quantity === 0 ? "Unavailable" : formatMoney(item.price * item.quantity)}</p>
               </article>
             ))}
           </div>
@@ -67,10 +68,10 @@ function CartPage() {
           <aside className="cart-summary">
             <h2>Order summary</h2>
             <DiscountCodeField />
-            <div className="cart-summary-line"><span>Subtotal</span><strong>${subtotal.toFixed(2)}</strong></div>
-            {discountAmount > 0 && <div className="cart-summary-line cart-summary-discount"><span>Discount</span><strong>−${discountAmount.toFixed(2)}</strong></div>}
+            <div className="cart-summary-line"><span>Subtotal</span><strong>{formatMoney(subtotal)}</strong></div>
+            {discountAmount > 0 && <div className="cart-summary-line cart-summary-discount"><span>Discount</span><strong>−{formatMoney(discountAmount)}</strong></div>}
             <div className="cart-summary-line"><span>Shipping</span><span>Calculated later</span></div>
-            <div className="cart-summary-total"><span>Total</span><strong>${total.toFixed(2)}</strong></div>
+            <div className="cart-summary-total"><span>Total</span><strong>{formatMoney(total)}</strong></div>
             {unavailableItems.length > 0 ? (
               <>
                 <p className="cart-checkout-warning" role="status">

@@ -24,7 +24,7 @@ function Home() {
       .then((items) => {
         if (controller.signal.aborted) return;
         const home = items
-          .filter((c) => c.parentId == null && !c.isComingSoon)
+          .filter((c) => c.parentId == null && !c.isComingSoon && c.showOnHome)
           .sort((a, b) => (a.position ?? 0) - (b.position ?? 0) || a.slug.localeCompare(b.slug));
         setCollections(home);
       })

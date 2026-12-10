@@ -246,7 +246,39 @@ export async function getProducts({ limit = 0, page = 1, pageSize, signal } = {}
   return limit > 0 ? products.slice(0, limit) : products;
 }
 
+const ALL_PRODUCTS_PAGE_SIZE = 50;
+
+// Fetch every page (size 50) until the server-reported TotalPages, in
+// server order (the backend pages disjoint slices, so concatenation has
+// no duplicates or gaps). Used only by explicit limit:0 callers; an
+// aborted signal or a failed page request stops the loop by propagating.
+async function fetchAllProductPages(params, signal) {
+  const products = [];
+  let page = 1;
+  let totalPages = 1;
+  let total = 0;
+  while (page <= totalPages) {
+    const data = await requestCatalog("/products", {
+      signal,
+      params: { ...params, page, pageSize: ALL_PRODUCTS_PAGE_SIZE },
+    });
+    const items = Array.isArray(data?.Items ?? data?.items) ? (data.Items ?? data.items) : (Array.isArray(data) ? data : []);
+    products.push(...items.map(adaptProductListItem));
+    total = numOrNull(data?.Total ?? data?.total) ?? total;
+    totalPages = numOrNull(data?.TotalPages ?? data?.totalPages) ?? page;
+    page += 1;
+  }
+  return { products, total: total || products.length, totalPages };
+}
+
 export async function getProductsByCategory(category, { audience, limit, page, pageSize, collectionSlug, signal } = {}) {
+  if (limit === 0) {
+    const { products } = await fetchAllProductPages(
+      { categorySlug: category, collectionSlug, audienceCode: audience || undefined },
+      signal,
+    );
+    return products;
+  }
   const data = await requestCatalog("/products", {
     signal,
     params: {
@@ -263,6 +295,13 @@ export async function getProductsByCategory(category, { audience, limit, page, p
 }
 
 export async function searchProducts(query, { limit, page, pageSize, categorySlug, collectionSlug, audienceCode, signal } = {}) {
+  if (limit === 0) {
+    const { products, total, totalPages } = await fetchAllProductPages(
+      { search: query.trim(), categorySlug, collectionSlug, audienceCode },
+      signal,
+    );
+    return { products, total, page: 1, pageSize: ALL_PRODUCTS_PAGE_SIZE, totalPages };
+  }
   const data = await requestCatalog("/products", {
     signal,
     params: { search: query.trim(), categorySlug, collectionSlug, audienceCode, page, pageSize },
@@ -298,6 +337,32 @@ export async function getProductCategories({ signal } = {}) {
   list.sort((a, b) => (a.position ?? 0) - (b.position ?? 0) || a.slug.localeCompare(b.slug));
   for (const cat of list) cat.children.sort((a, b) => (a.position ?? 0) - (b.position ?? 0) || a.slug.localeCompare(b.slug));
   return list;
+}
+
+export function adaptCollection(c) {
+  return {
+    id: numOrNull(c?.Id ?? c?.id),
+    slug: strOrNull(c?.Slug ?? c?.slug),
+    name: strOrNull(c?.Name ?? c?.name),
+    description: strOrNull(c?.Description ?? c?.description),
+    position: numOrNull(c?.Position ?? c?.position) ?? 0,
+    homeEnabled: Boolean(c?.HomeEnabled ?? c?.homeEnabled),
+    navigationEnabled: Boolean(c?.NavigationEnabled ?? c?.navigationEnabled),
+    imageMediaAssetId: c?.ImageMediaAssetId ?? c?.imageMediaAssetId ?? null,
+    imageUrl: resolveMediaUrl(c?.ImageUrl ?? c?.imageUrl) ?? null,
+    productCount: numOrNull(c?.ProductCount ?? c?.productCount) ?? 0,
+  };
+}
+
+export async function getProductCollections({ signal } = {}) {
+  const data = await requestCatalog("/collections", { signal });
+  const items = Array.isArray(data) ? data : (Array.isArray(data?.items) ? data.items : []);
+  return items.map(adaptCollection).filter((c) => c.slug);
+}
+
+export async function getProductsByCollection(collectionSlug, { signal } = {}) {
+  const { products } = await fetchAllProductPages({ collectionSlug }, signal);
+  return products;
 }
 
 // Convenience: top-level main departments (no parent) with nested children.

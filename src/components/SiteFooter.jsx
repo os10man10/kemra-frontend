@@ -3,7 +3,8 @@ import { useEffect, useState } from "react";
 import { getProductCategories } from "../services/products";
 import { FaFacebookF, FaInstagram, FaTiktok, FaWhatsapp } from "react-icons/fa6";
 
-import { getAdminStoreSettings, isWebUrl } from "../pages/Admin/adminStoreSettings";
+import { isWebUrl } from "../pages/Admin/adminStoreSettings";
+import { emptyServerStoreSettings, getPublicStoreSettings } from "../services/storeSettings";
 import "./SiteFooter.css";
 
 const socialDefinitions = [
@@ -15,14 +16,21 @@ const socialDefinitions = [
 
 function SiteFooter() {
   const { pathname } = useLocation();
-  const settings = getAdminStoreSettings();
+  const [settings, setSettings] = useState(emptyServerStoreSettings);
   const socialLinks = socialDefinitions
-    .map((social) => ({ ...social, href: settings.socials[social.key] }))
+    .map((social) => ({ ...social, href: settings.socials?.[social.key] }))
     .filter((social) => Boolean(social.href) && isWebUrl(social.href));
   const [collections, setCollections] = useState([]);
   useEffect(() => {
     const c = new AbortController();
-    getProductCategories({ signal: c.signal }).then((items) => { if (!c.signal.aborted) setCollections(items); }).catch(() => {});
+    Promise.allSettled([
+      getProductCategories({ signal: c.signal }),
+      getPublicStoreSettings({ signal: c.signal }),
+    ]).then(([categoryResult, settingsResult]) => {
+      if (c.signal.aborted) return;
+      if (categoryResult.status === "fulfilled") setCollections(categoryResult.value);
+      if (settingsResult.status === "fulfilled") setSettings(settingsResult.value);
+    });
     return () => c.abort();
   }, []);
 
@@ -42,7 +50,7 @@ function SiteFooter() {
         <nav className="site-footer__nav" aria-label="Footer navigation">
           <h2>Explore</h2>
           {collections.map((collection) => (
-            <Link key={collection.slug} to={collection.homeEnabled ? `/#${collection.slug}` : `/category/${collection.slug}`}>
+            <Link key={collection.slug} to={`/category/${collection.slug}`}>
               {collection.name}
             </Link>
           ))}

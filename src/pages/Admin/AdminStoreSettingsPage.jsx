@@ -1,8 +1,10 @@
-import { useState } from "react";
+import { useCallback, useEffect, useState } from "react";
 import { Link } from "react-router-dom";
 import { FiArrowLeft, FiMail, FiSave } from "react-icons/fi";
 import { FaFacebookF, FaInstagram, FaTiktok, FaWhatsapp } from "react-icons/fa6";
-import { defaultStoreSettings, getAdminStoreSettings, isValidSupportEmail, isWebUrl, saveAdminStoreSettings } from "./adminStoreSettings";
+import { isValidSupportEmail, isWebUrl } from "./adminStoreSettings";
+import { setLowStockThreshold } from "./adminCatalog";
+import { emptyServerStoreSettings, getServerStoreSettings, saveServerStoreSettings } from "../../services/storeSettings";
 import "./AdminStoreSettingsPage.css";
 
 const socialFields = [
@@ -13,18 +15,50 @@ const socialFields = [
 ];
 
 function AdminStoreSettingsPage() {
-  const [settings, setSettings] = useState(() => getAdminStoreSettings());
+  const [settings, setSettings] = useState(emptyServerStoreSettings);
   const [notice, setNotice] = useState("");
   const [error, setError] = useState("");
+  const [loading, setLoading] = useState(true);
+  const [isLoaded, setIsLoaded] = useState(false);
+
+  const loadSettings = useCallback(async () => {
+    try {
+      const saved = await getServerStoreSettings();
+      setSettings(saved);
+      setLowStockThreshold(saved.lowStockThreshold);
+      setIsLoaded(true);
+      setError("");
+      return true;
+    } catch (loadError) {
+      setIsLoaded(false);
+      setError(loadError.message || "Store settings could not be loaded.");
+      return false;
+    } finally {
+      setLoading(false);
+    }
+  }, []);
+
+  useEffect(() => {
+    let active = true;
+    getServerStoreSettings()
+      .then((saved) => { if (active) { setSettings(saved); setLowStockThreshold(saved.lowStockThreshold); setIsLoaded(true); } })
+      .catch((loadError) => { if (active) { setIsLoaded(false); setError(loadError.message || "Store settings could not be loaded."); } })
+      .finally(() => { if (active) setLoading(false); });
+    return () => { active = false; };
+  }, []);
 
   const updateSocial = (key, value) => {
     setSettings((current) => ({ ...current, socials: { ...current.socials, [key]: value } }));
     setNotice("");
   };
 
-  const save = (event) => {
+  const save = async (event) => {
     event.preventDefault();
     setError("");
+    if (!isLoaded) {
+      setError("Store settings have not loaded yet. Reload them before saving.");
+      return;
+    }
     if (!isValidSupportEmail(settings.supportEmail)) {
       setError("Enter a valid customer support email address. Support email cannot contain spaces, ?, &, #, /, or a backslash.");
       return;
@@ -40,22 +74,27 @@ function AdminStoreSettingsPage() {
     }
     let saved;
     try {
-      saved = saveAdminStoreSettings(settings);
+      saved = await saveServerStoreSettings(settings);
     } catch (saveError) {
-      setError(saveError.message || "The browser could not save these store settings.");
+      setError(saveError.message || "Store settings could not be saved.");
       return;
     }
-    if (!saved) {
-      setError("The browser could not save these store settings.");
-      return;
-    }
-    setNotice("Store settings saved in this browser preview.");
+    setSettings(saved);
+    setLowStockThreshold(saved.lowStockThreshold);
+    setNotice("Store settings saved.");
   };
 
-  const reset = () => {
-    setSettings(defaultStoreSettings);
+  const reset = async () => {
     setNotice("");
     setError("");
+    try {
+      const saved = await getServerStoreSettings();
+      setSettings(saved);
+      setLowStockThreshold(saved.lowStockThreshold);
+      setIsLoaded(true);
+    } catch (loadError) {
+      setError(loadError.message || "Store settings could not be reloaded.");
+    }
   };
 
   return (
@@ -67,12 +106,16 @@ function AdminStoreSettingsPage() {
           <h1>Store settings</h1>
           <p>Manage how customers reach Kemra and the links shown in your footer.</p>
         </div>
-        <button className="admin-store-settings-save" type="submit" form="admin-store-settings-form"><FiSave aria-hidden="true" /> Save changes</button>
+        <button className="admin-store-settings-save" type="submit" form="admin-store-settings-form" disabled={!isLoaded}><FiSave aria-hidden="true" /> Save changes</button>
       </header>
 
-      <p className="admin-store-settings-note">These settings are saved in this browser for the current preview. Once the backend is connected, the same controls can save store-wide settings for every device.</p>
+      <p className="admin-store-settings-note">Settings are read from and saved to the Kemra Admin API for the single store. Store-wide persistence requires the existing StoreSettings table in the deployed database. No external services are called.</p>
+      {loading && <p className="admin-store-settings-note" role="status">Loading store settings.</p>}
       {notice && <p className="admin-store-settings-feedback" role="status">{notice}</p>}
       {error && <p className="admin-store-settings-error" role="alert">{error}</p>}
+      {!isLoaded && !loading && (
+        <p className="admin-store-settings-note" role="status">Settings are not loaded yet, so saving is disabled until they load successfully. <button type="button" className="admin-settings-reset" onClick={() => { setLoading(true); setNotice(""); void loadSettings(); }}>Retry loading settings</button></p>
+      )}
 
       <form id="admin-store-settings-form" className="admin-store-settings-form" onSubmit={save}>
         <section className="admin-settings-card" aria-labelledby="admin-inventory-settings-title">
@@ -90,9 +133,10 @@ function AdminStoreSettingsPage() {
               value={settings.lowStockThreshold}
               onChange={(event) => { setSettings((current) => ({ ...current, lowStockThreshold: event.target.value })); setNotice(""); }}
               required
+              disabled={!isLoaded}
             />
           </label>
-          <p className="admin-settings-hint">For example, set 4 to flag stock from 1 to 4 pieces. This browser preview saves the setting locally; the backend must enforce inventory during checkout.</p>
+          <p className="admin-settings-hint">For example, set 4 to flag stock from 1 to 4 pieces. Saved to the store settings API above; the backend must enforce inventory during checkout.</p>
         </section>
 
         <section className="admin-settings-card" aria-labelledby="admin-contact-settings-title">
@@ -102,7 +146,7 @@ function AdminStoreSettingsPage() {
           </div>
           <label className="admin-settings-field">
             <span>Support email</span>
-            <input type="email" value={settings.supportEmail} onChange={(event) => { setSettings((current) => ({ ...current, supportEmail: event.target.value })); setNotice(""); }} required />
+            <input type="email" value={settings.supportEmail} onChange={(event) => { setSettings((current) => ({ ...current, supportEmail: event.target.value })); setNotice(""); }} required disabled={!isLoaded} />
           </label>
         </section>
 
@@ -115,7 +159,7 @@ function AdminStoreSettingsPage() {
             {socialFields.map((field) => (
               <label className="admin-settings-field" key={field.key}>
                 <span>{field.icon}{field.label}</span>
-                <input type="url" value={settings.socials[field.key] || ""} onChange={(event) => updateSocial(field.key, event.target.value)} placeholder={`https://${field.key}.com/…`} />
+                <input type="url" value={settings.socials[field.key] || ""} onChange={(event) => updateSocial(field.key, event.target.value)} placeholder={`https://${field.key}.com/…`} disabled={!isLoaded} />
               </label>
             ))}
           </div>
@@ -129,14 +173,14 @@ function AdminStoreSettingsPage() {
           </div>
           <label className="admin-settings-field">
             <span>Description</span>
-            <textarea rows="3" maxLength={220} value={settings.footerDescription} onChange={(event) => { setSettings((current) => ({ ...current, footerDescription: event.target.value })); setNotice(""); }} />
+            <textarea rows="3" maxLength={220} value={settings.footerDescription} onChange={(event) => { setSettings((current) => ({ ...current, footerDescription: event.target.value })); setNotice(""); }} disabled={!isLoaded} />
           </label>
           <p className="admin-settings-character-count">{settings.footerDescription.length} / 220</p>
         </section>
 
         <div className="admin-store-settings-bottom-actions">
-          <button type="button" className="admin-settings-reset" onClick={reset}>Restore current defaults</button>
-          <button type="submit" className="admin-store-settings-save"><FiSave aria-hidden="true" /> Save changes</button>
+          <button type="button" className="admin-settings-reset" onClick={reset} disabled={loading}>Reload saved settings</button>
+          <button type="submit" className="admin-store-settings-save" disabled={!isLoaded}><FiSave aria-hidden="true" /> Save changes</button>
         </div>
       </form>
     </div>

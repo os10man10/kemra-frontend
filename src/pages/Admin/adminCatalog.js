@@ -1,11 +1,15 @@
-import { getAdminStoreSettings } from "./adminStoreSettings";
 import { safeLocalStorageGetItem, safeLocalStorageSetItem, safeThumbnail } from "../../storageSafety";
 
 const ADMIN_CATALOG_KEY = "kemra-admin-demo-catalog";
+let serverLowStockThreshold = 4;
 
 export function getLowStockThreshold() {
-  const threshold = Number(getAdminStoreSettings().lowStockThreshold);
-  return Number.isInteger(threshold) && threshold >= 1 ? threshold : 4;
+  return Number.isInteger(serverLowStockThreshold) && serverLowStockThreshold >= 1 ? serverLowStockThreshold : 4;
+}
+
+export function setLowStockThreshold(value) {
+  const threshold = Number(value);
+  serverLowStockThreshold = Number.isInteger(threshold) && threshold >= 1 && threshold <= 999 ? threshold : 4;
 }
 
 function inventoryCount(value) {

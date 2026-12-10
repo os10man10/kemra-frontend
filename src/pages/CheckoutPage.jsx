@@ -2,6 +2,7 @@ import { useRef, useState } from "react";
 import { Link } from "react-router-dom";
 import { useCart } from "../context/CartContext";
 import DiscountCodeField from "../components/DiscountCodeField";
+import { formatMoney } from "../money";
 import { createCheckoutOrder } from "./Admin/adminOrders";
 import "./checkout.css";
 
@@ -83,7 +84,7 @@ function CheckoutPage() {
         <div className="checkout-confirmation" role="status" aria-live="polite">
           <header className="checkout-confirmation__heading">
             <span className="checkout-success__mark" aria-hidden="true">✓</span>
-            <p className="checkout-eyebrow">Checkout preview</p>
+            <p className="checkout-eyebrow">Order confirmed</p>
             <h2>Order placed</h2>
             <p>Your order was saved. Cash on delivery is selected; shipping will be confirmed separately and is not included in this total.</p>
             {demoOrder && <span className="checkout-order-number">Order {demoOrder.id}</span>}
@@ -118,14 +119,14 @@ function CheckoutPage() {
                       ))}
                       <small>Qty: {item.quantity}</small>
                     </div>
-                    <strong className="checkout-summary__price">${(item.price * item.quantity).toFixed(2)}</strong>
+                    <strong className="checkout-summary__price">{formatMoney(item.price * item.quantity, demoOrder?.currencyCode)}</strong>
                   </article>
                 ))}
               </div>
-              <div className="checkout-summary__line"><span>Subtotal</span><strong>${confirmationSubtotal.toFixed(2)}</strong></div>
-              {confirmationDiscountAmount > 0 && <div className="checkout-summary__line checkout-summary__discount"><span>Discount {confirmationDiscountCode && `(${confirmationDiscountCode})`}</span><strong>−${confirmationDiscountAmount.toFixed(2)}</strong></div>}
+              <div className="checkout-summary__line"><span>Subtotal</span><strong>{formatMoney(confirmationSubtotal, demoOrder?.currencyCode)}</strong></div>
+              {confirmationDiscountAmount > 0 && <div className="checkout-summary__line checkout-summary__discount"><span>Discount {confirmationDiscountCode && `(${confirmationDiscountCode})`}</span><strong>−{formatMoney(confirmationDiscountAmount, demoOrder?.currencyCode)}</strong></div>}
               <div className="checkout-summary__line"><span>Shipping</span><span>Calculated later</span></div>
-              <div className="checkout-summary__total"><span>Total</span><strong>${confirmationTotal.toFixed(2)}</strong></div>
+              <div className="checkout-summary__total"><span>Total</span><strong>{formatMoney(confirmationTotal, demoOrder?.currencyCode)}</strong></div>
               <p className="checkout-demo-note">No online payment was collected. Shipping fees will be confirmed separately.</p>
             </aside>
           </div>
@@ -221,14 +222,14 @@ function CheckoutPage() {
                     ))}
                     <small>Qty: {item.quantity}</small>
                   </div>
-                  <strong className="checkout-summary__price">${(item.price * item.quantity).toFixed(2)}</strong>
+                  <strong className="checkout-summary__price">{formatMoney(item.price * item.quantity)}</strong>
                 </article>
               ))}
             </div>
-            <div className="checkout-summary__line"><span>Subtotal</span><strong>${subtotal.toFixed(2)}</strong></div>
-            {discountAmount > 0 && <div className="checkout-summary__line checkout-summary__discount"><span>Discount {discountCode && `(${discountCode})`}</span><strong>−${discountAmount.toFixed(2)}</strong></div>}
+            <div className="checkout-summary__line"><span>Subtotal</span><strong>{formatMoney(subtotal)}</strong></div>
+            {discountAmount > 0 && <div className="checkout-summary__line checkout-summary__discount"><span>Discount {discountCode && `(${discountCode})`}</span><strong>−{formatMoney(discountAmount)}</strong></div>}
             <div className="checkout-summary__line"><span>Shipping</span><span>Calculated later</span></div>
-            <div className="checkout-summary__total"><span>Total</span><strong>${total.toFixed(2)}</strong></div>
+            <div className="checkout-summary__total"><span>Total</span><strong>{formatMoney(total)}</strong></div>
             <Link className="checkout-summary__back" to="/cart">Edit cart</Link>
           </aside>
         </div>

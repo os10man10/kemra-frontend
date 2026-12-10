@@ -87,28 +87,28 @@ const dashboardSections = [
   {
     title: "Customers",
     description: "Review customer profiles, order history, and repeat purchases.",
-    status: "Preview data",
+    status: "From latest orders",
     icon: <FiUsers aria-hidden="true" />,
     to: "/admin/customers",
   },
   {
     title: "Analytics",
     description: "Explore sales, order, customer, and product performance.",
-    status: "Preview data",
+    status: "From latest orders",
     icon: <FiBarChart2 aria-hidden="true" />,
     to: "/admin/analytics",
   },
   {
     title: "Shipping & tracking",
-    description: "Review fulfillment stages, carriers, and shipment tracking.",
-    status: "Preview data",
+    description: "Review fulfillment stages from server orders.",
+    status: "From latest orders",
     icon: <FiTruck aria-hidden="true" />,
     to: "/admin/shipping",
   },
   {
     title: "Store settings",
     description: "Edit contact details, social links, and the footer description.",
-    status: "Browser only",
+    status: "Server managed",
     icon: <FiSettings aria-hidden="true" />,
     to: "/admin/settings",
   },
@@ -213,7 +213,7 @@ function AdminPage() {
         <section className="admin-stats" aria-label="Store summary">
           <MetricCard to="/admin/products" icon={<FiPackage aria-hidden="true" />} label="Published products" status={productSummary.status} value={productSummary.products.length} loading="Loading catalog" error="Catalog unavailable" note="Visible in your store" />
           <MetricCard to="/admin/orders" icon={<FiShoppingBag aria-hidden="true" />} label="New orders" status={orderSummary.status} value={newOrderCount} loading="Loading orders" error="Orders unavailable" note="Awaiting review" attention={newOrderCount > 0} />
-          <MetricCard to="/admin/products?inventory=low&status=active" icon={<FiInbox aria-hidden="true" />} label="Low stock" status={productSummary.status} value={lowStockCount} loading="Loading stock" error="Stock unavailable" note={`1–${getLowStockThreshold()} available`} attention={lowStockCount > 0} />
+          <MetricCard to="/admin/inventory" icon={<FiInbox aria-hidden="true" />} label="Low stock" status={productSummary.status} value={lowStockCount} loading="Loading stock" error="Stock unavailable" note={`1–${getLowStockThreshold()} available`} attention={lowStockCount > 0} />
           <MetricCard to="/admin/departments" icon={<FiGrid aria-hidden="true" />} label="Store sections" status={departmentSummary.status} value={mainDepartments.length} loading="Loading sections" error="Sections unavailable" note={`${childDepartmentCount} subcategories`} />
         </section>
 
@@ -299,7 +299,7 @@ function AdminPage() {
         </section>
 
         <p className="admin-disclaimer" role="note">
-          Customer directory, analytics, and shipping workspaces are illustrative previews and are not connected to the backend. Existing catalog, inventory, and order workspaces continue to use their current data sources.
+          Customer directory, analytics, and shipping are derived from the latest 200 server orders; customer accounts, carriers, and tracking are not available yet. Existing catalog, inventory, and order workspaces continue to use their current data sources.
         </p>
       </div>
     </div>

@@ -16,6 +16,7 @@ import FavoritesPage from "./pages/FavoritesPage";
 import ProductDetails from "./pages/productDetails/productDetails";
 import SearchResults from "./pages/SearchResults";
 import CategoryPage from "./pages/CategoryPage";
+import CollectionPage from "./pages/CollectionPage";
 import NotFoundPage from "./pages/NotFoundPage";
 import AboutPage from "./pages/AboutPage";
 import ContactPage from "./pages/ContactPage";
@@ -218,6 +219,7 @@ function AppShell() {
                   <Route path="/contact" element={<ContactPage />} />
                   <Route path="/search" element={<SearchResults />} />
                   <Route path="/category/:category" element={<CategoryPage />} />
+                  <Route path="/collection/:slug" element={<CollectionPage />} />
                   <Route path="/products/:id" element={<ProductDetails />} />
                   <Route path="*" element={<NotFoundPage />} />
                 </Routes>

@@ -339,6 +339,112 @@
   line-height: 1.5;
 }
 
+.admin-banner-picker-open {
+  min-height: 38px;
+  padding: 0 12px;
+  border: 1px solid #b6a982;
+  border-radius: 7px;
+  color: #526a5e;
+  background: #fff;
+  font: inherit;
+  font-size: 11px;
+  font-weight: 650;
+  cursor: pointer;
+}
+
+.admin-banner-clear {
+  justify-self: start;
+  padding: 0;
+  border: 0;
+  color: #963d32;
+  background: transparent;
+  font: inherit;
+  font-size: 10px;
+  cursor: pointer;
+}
+
+.admin-banner-poster-thumb {
+  display: block;
+  width: 100%;
+  height: 64px;
+  margin-top: 8px;
+  border-radius: 7px;
+  object-fit: cover;
+}
+
+.admin-banner-show-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px 14px;
+}
+
+.admin-banner-show-row label {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  color: #526a5e;
+  font-size: 11px;
+}
+
+.admin-banner-picker {
+  padding: 10px;
+  border: 1px solid #e3ddcf;
+  border-radius: 9px;
+  background: #fbf9f4;
+}
+
+.admin-banner-picker__head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  margin-bottom: 8px;
+  color: #526a5e;
+  font-size: 11px;
+  font-weight: 650;
+}
+
+.admin-banner-picker__head button {
+  display: grid;
+  width: 28px;
+  height: 28px;
+  place-items: center;
+  border: 1px solid #e3ddcf;
+  border-radius: 7px;
+  color: #526a5e;
+  background: #fff;
+  cursor: pointer;
+}
+
+.admin-banner-picker__grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(96px, 1fr));
+  gap: 8px;
+}
+
+.admin-banner-picker__item {
+  display: grid;
+  gap: 4px;
+  padding: 4px;
+  border: 1px solid #e7e4dc;
+  border-radius: 8px;
+  background: #fff;
+  font: inherit;
+  font-size: 9px;
+  color: #526a5e;
+  cursor: pointer;
+  text-align: left;
+}
+
+.admin-banner-picker__item img,
+.admin-banner-picker__item video {
+  display: block;
+  width: 100%;
+  height: 56px;
+  border-radius: 6px;
+  object-fit: cover;
+  background: #f5f3ed;
+}
+
 @media (max-width: 760px) {
   .admin-banners-page {
     padding: 24px 16px 36px;

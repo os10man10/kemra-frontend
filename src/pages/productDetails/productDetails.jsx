@@ -5,7 +5,7 @@ import { useParams } from "react-router-dom";
 import { useCart } from "../../context/CartContext";
 import { getProductVariantInventory, getProductVariantOptions } from "../../productVariants";
 import { useRatings } from "../../RatingContext";
-import RatingStars from "../../components/RatingStars";
+import { formatMoney } from "../../money";
 import { getProduct } from "../../services/products";
 import "./productDetails.css";
 
@@ -154,7 +154,7 @@ function ProductDetails() {
 
     const wasAdded = addToCart({ ...product, price: selectedPrice, stock: selectedStock }, selectedVariantValues, quantity);
     setCartFeedback(wasAdded
-      ? `${wasAdded} × ${product.title} added to your demo cart.`
+      ? `${wasAdded} × ${product.title} added to your cart.`
       : `You can’t add more ${product.title}; the available stock limit has been reached.`);
   };
 
@@ -195,11 +195,6 @@ function ProductDetails() {
 
           <h1 className="product-details-title">{product.title}</h1>
 
-          <div className="product-details-rating">
-            <RatingStars rating={product.rating} />
-            <span className="product-details-rating-label">Customer rating</span>
-          </div>
-
           <div className="product-user-rating">
             <span className="product-user-rating-title">Your rating</span>
             {ratingStorageError && <p role="alert">{ratingStorageError}</p>}
@@ -231,8 +226,8 @@ function ProductDetails() {
           </div>
 
           <div className="product-details-price-row">
-            <p className="product-details-price">${Number(selectedPrice).toFixed(2)}</p>
-            {selectedCompareAtPrice > selectedPrice && <del className="product-details-compare-at">${selectedCompareAtPrice.toFixed(2)}</del>}
+            <p className="product-details-price">{formatMoney(selectedPrice)}</p>
+            {selectedCompareAtPrice > selectedPrice && <del className="product-details-compare-at">{formatMoney(selectedCompareAtPrice)}</del>}
             {(selectedCompareAtPrice > selectedPrice || product.discountPercentage > 0) && (
               <span className="product-details-discount">
                 {selectedCompareAtPrice > selectedPrice
@@ -337,7 +332,7 @@ function ProductDetails() {
             {cartFeedback}
           </p>
           <p className="product-cart-demo-note">
-            Demo cart only — checkout will be available when the store backend is connected.
+            Stock is confirmed when your order is placed.
           </p>
 
           {product.tags?.length > 0 && (

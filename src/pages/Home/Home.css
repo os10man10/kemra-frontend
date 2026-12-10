@@ -29,6 +29,13 @@
   border-radius: 14px;
 }
 
+.hero .hero-overlay {
+  position: absolute;
+  inset: 0;
+  z-index: 0;
+  pointer-events: none;
+}
+
 .hero .swiper-slide .content {
   position: absolute;
   z-index: 1;
@@ -147,6 +154,7 @@
     border-radius: 10px;
   }
 
+  .hero .swiper-slide > img,
   .hero .swiper-slide > video {
     display: block;
     width: 100%;

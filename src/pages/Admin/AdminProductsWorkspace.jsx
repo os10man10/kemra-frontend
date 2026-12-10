@@ -10,13 +10,16 @@ import {
   updateAdminProduct,
 } from "../../services/adminProducts";
 import { listAdminMedia, uploadAdminMedia } from "../../services/adminMedia";
+import { formatMoney } from "../../money";
 import "./AdminProductsWorkspace.css";
 
 const blankForm = () => ({ title: "", categoryId: "", departmentId: "", audienceCategoryId: "", audienceId: 5, brand: "", price: "", compareAtPrice: "", costPerItem: "", inventoryQuantity: "", status: "draft", description: "", tags: "", seoTitle: "", seoDescription: "", seoHandle: "", images: [], optionGroups: [{ label: "", valuesText: "" }], variants: [] });
-const idForAudience = (category) => {
+export const idForAudience = (category) => {
   const text = `${category?.name || ""} ${category?.slug || ""}`.toLowerCase();
-  if (/men|رجالي|رجال/.test(text)) return 1;
-  if (/women|حريمي|نسائي/.test(text)) return 2;
+  // Women before Men, with English word boundaries: "women" contains the
+  // substring "men", and unrelated words like "moment" must not match.
+  if (/\bwomen\b|حريمي|نسائي/.test(text)) return 2;
+  if (/\bmen\b|رجالي|رجال/.test(text)) return 1;
   if (/kids|children|أطفال|اطفال/.test(text)) return 3;
   if (/mix|unisex|ميكس|مختلط/.test(text)) return 4;
   return 5;
@@ -269,7 +272,7 @@ export default function AdminProductsWorkspace() {
         </select>
         <span>{shown.length ? `${(page - 1) * pageInfo.pageSize + 1}–${(page - 1) * pageInfo.pageSize + shown.length} of ${pageInfo.total}` : `${pageInfo.total} products`}</span>
       </div>
-      {loading ? <p className="apw-state" role="status">Loading products…</p> : shown.length === 0 ? <div className="apw-empty"><FiPackage /><strong>No products found</strong><span>{categoryError ? "Product results are independent of department data." : "Try another search or status filter."}</span><button onClick={startCreate} disabled={Boolean(categoryError)}>Add first product</button></div> : <div className="apw-table-wrap"><table><thead><tr><th>Product</th><th>Category path</th><th>Price</th><th>Stock</th><th>Status</th><th>Actions</th></tr></thead><tbody>{shown.map((p) => <tr key={p.id}><td><div className="apw-product">{p.primaryImageUrl ? <img src={p.primaryImageUrl} alt="" loading="lazy" /> : <span className="apw-thumb"><FiPackage /></span>}<div><strong>{p.title}</strong><small>{p.brand || "No brand"}{p.hasVariants ? " · Options" : ""}</small></div></div></td><td>{p.categoryPath || "Uncategorized"}</td><td>${Number(p.price || 0).toFixed(2)}</td><td>{p.stock ?? "—"}</td><td><span className={`apw-status is-${p.publicationStatus}`}>{p.publicationStatus}</span></td><td><div className="apw-actions"><button title={categoryError ? "Departments must load before editing a product." : "Edit"} aria-label={`Edit ${p.title}`} disabled={Boolean(categoryError)} onClick={() => startEdit(p)}><FiEdit2 /></button><button title="Archive" aria-label={`Archive ${p.title}`} disabled={Boolean(categoryError) || p.publicationStatus === "archived"} onClick={() => archive(p)}><FiArchive /></button></div></td></tr>)}</tbody></table></div>}
+      {loading ? <p className="apw-state" role="status">Loading products…</p> : shown.length === 0 ? <div className="apw-empty"><FiPackage /><strong>No products found</strong><span>{categoryError ? "Product results are independent of department data." : "Try another search or status filter."}</span><button onClick={startCreate} disabled={Boolean(categoryError)}>Add first product</button></div> : <div className="apw-table-wrap"><table><thead><tr><th>Product</th><th>Category path</th><th>Price</th><th>Stock</th><th>Status</th><th>Actions</th></tr></thead><tbody>{shown.map((p) => <tr key={p.id}><td><div className="apw-product">{p.primaryImageUrl ? <img src={p.primaryImageUrl} alt="" loading="lazy" /> : <span className="apw-thumb"><FiPackage /></span>}<div><strong>{p.title}</strong><small>{p.brand || "No brand"}{p.hasVariants ? " · Options" : ""}</small></div></div></td><td>{p.categoryPath || "Uncategorized"}</td><td>{formatMoney(p.price)}</td><td>{p.stock ?? "—"}</td><td><span className={`apw-status is-${p.publicationStatus}`}>{p.publicationStatus}</span></td><td><div className="apw-actions"><button title={categoryError ? "Departments must load before editing a product." : "Edit"} aria-label={`Edit ${p.title}`} disabled={Boolean(categoryError)} onClick={() => startEdit(p)}><FiEdit2 /></button><button title="Archive" aria-label={`Archive ${p.title}`} disabled={Boolean(categoryError) || p.publicationStatus === "archived"} onClick={() => archive(p)}><FiArchive /></button></div></td></tr>)}</tbody></table></div>}
       {!loading && pageInfo.totalPages > 1 && <nav className="apw-pagination" aria-label="Product pages"><span>Page {page} of {pageInfo.totalPages}</span><div><button type="button" className="apw-secondary" disabled={page <= 1} onClick={() => { setPage((current) => Math.max(1, current - 1)); setLoading(true); }}>Previous</button><button type="button" className="apw-secondary" disabled={page >= pageInfo.totalPages} onClick={() => { setPage((current) => Math.min(pageInfo.totalPages, current + 1)); setLoading(true); }}>Next</button></div></nav>}
     </section>
 

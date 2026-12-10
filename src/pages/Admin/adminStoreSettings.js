@@ -4,6 +4,8 @@ const ADMIN_STORE_SETTINGS_KEY = "kemra-admin-demo-store-settings";
 
 export function isValidSupportEmail(value) {
   if (typeof value !== "string" || !value) return false;
+  // Match the backend limits exactly: at most 256 characters, no separators or whitespace.
+  if (value.length > 256) return false;
   // Reject injection/control separators and every whitespace character; check raw input, not trimmed input.
   if (/[\s?&#/\\]/.test(value)) return false;
   return /^[^@]+@[^@]+\.[^@]+$/.test(value);
@@ -11,8 +13,10 @@ export function isValidSupportEmail(value) {
 
 export function isWebUrl(value) {
   if (typeof value !== "string" || !value.trim()) return true;
+  const trimmed = value.trim();
+  if (trimmed.length > 2048) return false;
   try {
-    const url = new URL(value.trim());
+    const url = new URL(trimmed);
     return url.protocol === "https:" || url.protocol === "http:";
   } catch {
     return false;

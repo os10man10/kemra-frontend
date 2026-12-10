@@ -33,10 +33,11 @@ function DiscountCodeField() {
     setFeedbackType("success");
   };
 
-  const statusMessage = discountCode && !discountAmount && discountMessage
+  const inputMatchesApplied = Boolean(discountCode) && code.trim().toUpperCase() === discountCode;
+  const statusMessage = inputMatchesApplied && !discountAmount && discountMessage
     ? discountMessage
     : feedback;
-  const statusType = discountCode && !discountAmount && discountMessage
+  const statusType = inputMatchesApplied && !discountAmount && discountMessage
     ? "error"
     : feedbackType;
 
@@ -54,7 +55,7 @@ function DiscountCodeField() {
             autoComplete="off"
             aria-describedby={statusMessage ? "discount-code-status" : undefined}
           />
-          {discountCode && code.trim().toUpperCase() === discountCode ? (
+          {inputMatchesApplied ? (
             <button className="discount-code-remove" type="button" onClick={remove} aria-label="Remove discount code"><FiX aria-hidden="true" /></button>
           ) : (
             <button type="submit" disabled={isApplying || isDiscountValidating}>{isApplying ? "Checking…" : "Apply"}</button>

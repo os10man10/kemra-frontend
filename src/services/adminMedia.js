@@ -28,14 +28,17 @@ function messageFor(status, payload) {
   if (status === 401) return "Your Owner session has expired. Sign in again.";
   if (status === 403) return "This account cannot manage media.";
   if (status === 404) return "The media item no longer exists.";
-  if (status === 409) return "This image is used and cannot be deleted.";
+  if (status === 409) return "This media asset is used and cannot be deleted.";
   if (status === 503) return "The media service is temporarily unavailable.";
   return "The media request could not be completed.";
 }
 
-export async function listAdminMedia({ search = "", page = 1, pageSize = 24, signal } = {}) {
+export async function listAdminMedia({ search = "", kind, page = 1, pageSize = 24, signal } = {}) {
   const params = new URLSearchParams();
   if (search.trim()) params.set("search", search.trim());
+  // Optional kind filter ("Image" | "Video" | "All"). Omitting it keeps the backend
+  // default ("Image"), so existing Products/Collections callers are unchanged.
+  if (typeof kind === "string" && kind.trim()) params.set("kind", kind.trim());
   params.set("page", String(page));
   params.set("pageSize", String(pageSize));
   const response = await fetch(`${MEDIA_PATH}?${params.toString()}`, {
@@ -50,7 +53,7 @@ export async function listAdminMedia({ search = "", page = 1, pageSize = 24, sig
 }
 
 export async function uploadAdminMedia(file, { altText = "" } = {}) {
-  if (!(file instanceof Blob)) throw new AdminMediaApiError("Choose an image file to upload.", 400);
+  if (!(file instanceof Blob)) throw new AdminMediaApiError("Choose a media file to upload.", 400);
   const form = new FormData();
   form.append("file", file, file.name || "upload");
   if (altText.trim()) form.append("altText", altText.trim());

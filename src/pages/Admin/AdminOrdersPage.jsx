@@ -8,6 +8,7 @@ import {
   listAdminOrders,
   updateAdminOrder,
 } from "./adminOrders";
+import { formatMoney } from "../../money";
 import "./AdminOrdersPage.css";
 
 const filters = ["All", ...fulfillmentStatuses];
@@ -86,7 +87,7 @@ function AdminOrdersPage() {
         {loadError ? <div className="admin-orders-empty" role="alert"><strong>Orders could not be loaded</strong><span>{loadError}</span></div> : isLoading ? (
           <p className="admin-orders-empty" role="status">Loading orders…</p>
         ) : visibleOrders.length === 0 ? (
-          <div className="admin-orders-empty"><FiPackage aria-hidden="true" /><strong>{orders.length ? "No matching orders" : "No orders yet"}</strong><span>{orders.length ? "Try another status or search term." : "Place a demo order through the storefront checkout to see it here."}</span></div>
+          <div className="admin-orders-empty"><FiPackage aria-hidden="true" /><strong>{orders.length ? "No matching orders" : "No orders yet"}</strong><span>{orders.length ? "Try another status or search term." : "Place an order through the storefront checkout to see it here."}</span></div>
         ) : (
           <div className="admin-orders-list">
             {visibleOrders.map((order) => (
@@ -102,7 +103,7 @@ function AdminOrdersPage() {
                 <div className="admin-order-card__details">
                   <div><small>Customer</small><strong>{order.customer?.name || "Guest"}</strong><span>{order.customer?.phone || order.customer?.email || "No contact details"}</span></div>
                   <div><small>Items</small><strong>{(order.items || []).reduce((sum, item) => sum + Number(item.quantity || 0), 0)} items</strong><span>{(order.items || []).map((item) => item.title).join(", ")}</span></div>
-                  <div><small>Total</small><strong>${Number(order.total || 0).toFixed(2)}</strong><span>{order.discountCode ? `${order.discountCode} applied` : "No discount"}</span></div>
+                  <div><small>Total</small><strong>{formatMoney(order.total, order.currencyCode)}</strong><span>{order.discountCode ? `${order.discountCode} applied` : "No discount"}</span></div>
                 </div>
                 <details className="admin-order-card__more">
                   <summary>View order details</summary>
@@ -112,7 +113,7 @@ function AdminOrdersPage() {
                         <div className="admin-order-item" key={item.cartKey || item.productId}>
                           <img src={item.thumbnail} alt="" />
                           <div><strong>{item.title}</strong><span>Qty: {item.quantity}{Object.entries(item.variants || {}).map(([key, value]) => ` · ${key}: ${value}`).join("")}</span></div>
-                          <strong>${(Number(item.price) * Number(item.quantity)).toFixed(2)}</strong>
+                          <strong>{formatMoney(item.price * item.quantity, order.currencyCode)}</strong>
                         </div>
                       ))}
                     </div>
@@ -122,9 +123,9 @@ function AdminOrdersPage() {
                       <div><dt>Payment</dt><dd>{order.paymentStatus}</dd></div>
                       <div><dt>Order status</dt><dd>{order.orderStatus}</dd></div>
                       <div><dt>Fulfillment</dt><dd>{order.fulfillmentStatus}</dd></div>
-                      <div><dt>Subtotal</dt><dd>${Number(order.subtotal || 0).toFixed(2)}</dd></div>
-                      {Number(order.discountAmount) > 0 && <div><dt>Discount</dt><dd>−${Number(order.discountAmount).toFixed(2)}</dd></div>}
-                      <div><dt>Total</dt><dd>${Number(order.total || 0).toFixed(2)}</dd></div>
+                      <div><dt>Subtotal</dt><dd>{formatMoney(order.subtotal, order.currencyCode)}</dd></div>
+                      {Number(order.discountAmount) > 0 && <div><dt>Discount</dt><dd>−{formatMoney(order.discountAmount, order.currencyCode)}</dd></div>}
+                      <div><dt>Total</dt><dd>{formatMoney(order.total, order.currencyCode)}</dd></div>
                     </dl>
                   </div>
                 </details>

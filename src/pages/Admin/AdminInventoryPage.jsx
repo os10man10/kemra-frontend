@@ -2,8 +2,10 @@ import { useCallback, useEffect, useMemo, useState } from "react";
 import { Link } from "react-router-dom";
 import { FiArrowLeft, FiEdit2, FiPackage, FiSearch, FiX } from "react-icons/fi";
 import { listAdminDepartments } from "../../services/adminDepartments";
-import { getLowStockThreshold } from "./adminCatalog";
+import { getLowStockThreshold, setLowStockThreshold } from "./adminCatalog";
 import { adjustAdminInventory, listAdminInventoryMovements, listAllAdminProducts } from "../../services/adminProducts";
+import { validateAdjustmentDraft, validateBulkDraft } from "./adminInventoryValidation";
+import { getServerStoreSettings } from "../../services/storeSettings";
 import "./AdminInventoryPage.css";
 
 function inventoryRows(products, collections) {
@@ -67,6 +69,7 @@ function AdminInventoryPage() {
   const [loadError, setLoadError] = useState("");
   const [retryToken, setRetryToken] = useState(0);
   const [inventoryHistory, setInventoryHistory] = useState([]);
+  const [historyError, setHistoryError] = useState("");
   const [adjustmentRow, setAdjustmentRow] = useState(null);
   const [adjustmentQuantity, setAdjustmentQuantity] = useState("");
   const [adjustmentReason, setAdjustmentReason] = useState("");
@@ -76,9 +79,22 @@ function AdminInventoryPage() {
   const [notice, setNotice] = useState("");
   const [selectedRowIds, setSelectedRowIds] = useState([]);
   const [isBulkEditorOpen, setIsBulkEditorOpen] = useState(false);
+  const [threshold, setThreshold] = useState(getLowStockThreshold());
   const [bulkDrafts, setBulkDrafts] = useState({});
   const [isSavingBulk, setIsSavingBulk] = useState(false);
   const [bulkError, setBulkError] = useState("");
+
+  useEffect(() => {
+    let active = true;
+    getServerStoreSettings()
+      .then((settings) => {
+        if (!active) return;
+        setLowStockThreshold(settings.lowStockThreshold);
+        setThreshold(getLowStockThreshold());
+      })
+      .catch(() => {});
+    return () => { active = false; };
+  }, []);
 
   useEffect(() => {
     const controller = new AbortController();
@@ -99,25 +115,44 @@ function AdminInventoryPage() {
     return () => controller.abort();
   }, [retryToken]);
 
-  const loadProducts = useCallback(async () => {
-    const controller = new AbortController();
-    setIsLoading(true);
-    setLoadError("");
-    try {
-      const catalog = await listAllAdminProducts({ signal: controller.signal });
-      if (!controller.signal.aborted) setProducts(catalog.map(mapAdminInventoryProduct));
-    } catch {
-      if (!controller.signal.aborted) {
-        setLoadError("Inventory could not be loaded. Check your connection and try again.");
-        setProducts([]);
-      }
-    } finally {
-      if (!controller.signal.aborted) setIsLoading(false);
-    }
-  }, []);
+  const inventoryCollections = useMemo(
+    () => collections.map((d) => ({ slug: d.slug, name: d.name })),
+    [collections]
+  );
 
-  const rows = useMemo(() => inventoryRows(products, collections.map((d) => ({ slug: d.slug, name: d.name }))), [products, collections]);
-  const threshold = getLowStockThreshold();
+  // Refresh products and history after a save attempt. Save success is reported separately, so
+  // a refresh failure never turns a committed inventory change into a false "save failed".
+  const reloadInventory = useCallback(async ({ matchRow = null, saved = true } = {}) => {
+    let matched = null;
+    setHistoryError("");
+    try {
+      const catalog = await listAllAdminProducts();
+      const refreshedProducts = catalog.map(mapAdminInventoryProduct);
+      setProducts(refreshedProducts);
+      setLoadError("");
+      if (matchRow) {
+        matched = inventoryRows(refreshedProducts, inventoryCollections).find((item) => item.id === matchRow.id) || null;
+        if (matched) setAdjustmentRow(matched);
+      }
+    } catch {
+      setHistoryError(saved
+        ? "Inventory was saved, but the latest quantities could not be reloaded. Refresh the page to see them."
+        : "Current inventory could not be reloaded. Refresh the page before retrying.");
+    }
+
+    try {
+      setInventoryHistory(await listAdminInventoryMovements());
+    } catch {
+      setHistoryError(saved
+        ? "Inventory was saved, but recent activity could not be refreshed. Refresh the page to see it."
+        : "Current inventory activity could not be refreshed.");
+    }
+
+    return matched;
+  }, [inventoryCollections]);
+
+  const rows = useMemo(() => inventoryRows(products, inventoryCollections), [products, inventoryCollections]);
+  // `threshold` mirrors server-synced adminCatalog low-stock state for reactive rendering.
   const visibleRows = useMemo(() => {
     const query = search.trim().toLowerCase();
     const filtered = rows.filter((row) => {
@@ -167,6 +202,8 @@ function AdminInventoryPage() {
   );
 
   const openAdjustment = (row) => {
+    setNotice("");
+    setHistoryError("");
     setAdjustmentRow(row);
     setAdjustmentQuantity(String(row.quantity ?? ""));
     setAdjustmentReason("");
@@ -184,25 +221,46 @@ function AdminInventoryPage() {
     event.preventDefault();
     if (!adjustmentRow) return;
     setAdjustmentError("");
+    setHistoryError("");
+    setNotice("");
+
+    const quantityText = String(adjustmentQuantity ?? "").trim();
+    const validationError = validateAdjustmentDraft({ quantityText, reason: adjustmentReason, note: adjustmentNote });
+    if (validationError) {
+      setAdjustmentError(validationError);
+      return;
+    }
+
+    const submittedRow = adjustmentRow;
     setIsSavingAdjustment(true);
     try {
       await adjustAdminInventory([{
-        productId: Number(adjustmentRow.productId),
-        variantId: adjustmentRow.variantId,
-        onHand: Number(adjustmentQuantity),
+        productId: Number(submittedRow.productId),
+        variantId: submittedRow.variantId,
+        onHand: Number(quantityText),
         reason: adjustmentReason,
         note: adjustmentNote,
-        inventoryETag: adjustmentRow.inventoryETag,
+        inventoryETag: submittedRow.inventoryETag,
       }]);
-      await loadProducts();
-      setInventoryHistory(await listAdminInventoryMovements());
-      setNotice(`${adjustmentRow.title} inventory saved to the Admin API.`);
-      setAdjustmentRow(null);
     } catch (error) {
-      setAdjustmentError(error.message || "The inventory quantity could not be saved.");
-    } finally {
+      if (error.status === 409) {
+        const reloaded = await reloadInventory({ matchRow: submittedRow, saved: false });
+        setAdjustmentError(`${error.message || "The inventory changed before it could be saved."} ${reloaded
+          ? "The current quantity and ETag were reloaded; review your draft and apply again."
+          : "Reload the page before retrying."}`);
+      } else {
+        setAdjustmentError(error.message || "The inventory quantity could not be saved.");
+      }
       setIsSavingAdjustment(false);
+      return;
     }
+
+    // The server committed. Report success before attempting any refresh; a later refresh
+    // failure is shown separately and is never described as a failed save.
+    setNotice(`${submittedRow.title} inventory saved to the Admin API.`);
+    setAdjustmentRow(null);
+    setIsSavingAdjustment(false);
+    await reloadInventory({ saved: true });
   };
 
   const allVisibleSelected = visibleRows.length > 0 && visibleRows.every((row) => selectedRowIds.includes(row.id));
@@ -222,6 +280,8 @@ function AdminInventoryPage() {
   };
 
   const openBulkEditor = () => {
+    setNotice("");
+    setHistoryError("");
     const drafts = {};
     selectedVisibleRows.forEach((row) => {
       drafts[row.id] = {
@@ -252,15 +312,9 @@ function AdminInventoryPage() {
     const errors = [];
     selectedVisibleRows.forEach((row) => {
       const draft = bulkDrafts[row.id] || {};
-      const quantityText = String(draft.quantity ?? "").trim();
-      if (!/^\d+$/.test(quantityText) || Number(quantityText) < 0) {
-        errors.push("Every selected row needs a whole quantity of 0 or more.");
-      }
-      if (!draft.reason) {
-        errors.push("Choose a reason for every selected row.");
-      }
-      if (String(draft.reason || "").trim() === "Other" && !String(draft.note || "").trim()) {
-        errors.push("Add a short note for every row with the reason Other.");
+      const error = validateBulkDraft({ quantityText: draft.quantity, reason: draft.reason, note: draft.note });
+      if (error) {
+        errors.push(error);
       }
     });
     return errors;
@@ -269,6 +323,8 @@ function AdminInventoryPage() {
   const saveBulk = async (event) => {
     event.preventDefault();
     setBulkError("");
+    setHistoryError("");
+    setNotice("");
     const validationErrors = bulkValidationErrors();
     if (selectedVisibleRows.length === 0) {
       setBulkError("No rows are selected.");
@@ -289,19 +345,26 @@ function AdminInventoryPage() {
     }));
 
     setIsSavingBulk(true);
+    let savedRows;
     try {
-      const savedRows = await adjustAdminInventory(changes);
-      setInventoryHistory(await listAdminInventoryMovements());
-      setIsBulkEditorOpen(false);
-      setSelectedRowIds([]);
-      await loadProducts();
-      setNotice(`Inventory saved to the Admin API for ${savedRows.length} item${savedRows.length === 1 ? "" : "s"}.`);
+      savedRows = await adjustAdminInventory(changes);
     } catch (error) {
-      setBulkError(error.message || "The inventory changes could not be saved.");
-      await loadProducts();
-    } finally {
+      if (error.status === 409) {
+        await reloadInventory({ saved: false });
+        setBulkError(`${error.message || "One or more rows changed before they could be saved."} Current quantities and ETags were reloaded; review your drafts and apply again.`);
+      } else {
+        setBulkError(error.message || "The inventory changes could not be saved.");
+      }
       setIsSavingBulk(false);
+      return;
     }
+
+    // The server committed the whole batch. Report success before refreshing the lists.
+    setIsBulkEditorOpen(false);
+    setSelectedRowIds([]);
+    setNotice(`Inventory saved to the Admin API for ${savedRows.length} item${savedRows.length === 1 ? "" : "s"}.`);
+    setIsSavingBulk(false);
+    await reloadInventory({ saved: true });
   };
 
   return (
@@ -325,6 +388,7 @@ function AdminInventoryPage() {
 
       <p className="admin-inventory-note">Stock is loaded from and saved to the Admin API. Product options have separate quantities; locations and incoming stock are not configured.</p>
       {notice && <p className="admin-inventory-notice" role="status">{notice}</p>}
+      {historyError && <p className="admin-inventory-dialog-error" role="alert">{historyError}</p>}
 
       <section className="admin-inventory-panel" aria-label="Inventory list">
         <div className="admin-inventory-summary">
@@ -432,9 +496,9 @@ function AdminInventoryPage() {
           <form onSubmit={saveAdjustment}>
             <label><span>New quantity</span><input type="number" min="0" step="1" required value={adjustmentQuantity} onChange={(event) => setAdjustmentQuantity(event.target.value)} autoFocus /></label>
             <label><span>Reason</span><select required value={adjustmentReason} onChange={(event) => setAdjustmentReason(event.target.value)}><option value="">Choose a reason</option><option value="Inventory correction">Inventory correction</option><option value="Inventory count">Inventory count</option><option value="Received">Received</option><option value="Return restock">Return restock</option><option value="Damaged">Damaged</option><option value="Theft or loss">Theft or loss</option><option value="Promotion or donation">Promotion or donation</option><option value="Other">Other</option></select></label>
-            <label><span>Note <small>(optional)</small></span><textarea rows="3" maxLength="160" value={adjustmentNote} onChange={(event) => setAdjustmentNote(event.target.value)} placeholder="Add a short note about this adjustment" /></label>
+            <label><span>Note <small>(optional)</small></span><textarea rows="3" maxLength="2000" value={adjustmentNote} onChange={(event) => setAdjustmentNote(event.target.value)} placeholder="Add a short note about this adjustment (required for Other)" /></label>
             {adjustmentError && <p className="admin-inventory-dialog-error" role="alert">{adjustmentError}</p>}
-            <p className="admin-inventory-dialog-hint">This demo adjustment is saved in this browser and added to inventory activity. It does not update a real store or database.</p>
+            <p className="admin-inventory-dialog-hint">Changes are saved to the Admin API in one transaction. A stale inventory ETag is rejected and must be reloaded before retrying.</p>
             <footer><button type="button" onClick={closeAdjustment} disabled={isSavingAdjustment}>Cancel</button><button type="submit" disabled={isSavingAdjustment}>{isSavingAdjustment ? "Saving…" : "Save adjustment"}</button></footer>
           </form>
         </section>
@@ -496,7 +560,7 @@ function AdminInventoryPage() {
                       <td data-label="Note">
                         <textarea
                           rows="2"
-                          maxLength="160"
+                          maxLength="2000"
                           disabled={isSavingBulk}
                           value={draft.note || ""}
                           onChange={(event) => updateBulkDraft(row.id, "note", event.target.value)}
@@ -532,7 +596,7 @@ function AdminInventoryPage() {
               </div>
 
               <p className="admin-inventory-dialog-hint">
-                {selectedVisibleRows.length} item{selectedVisibleRows.length === 1 ? "" : "s"} selected. Quantity must be a whole number of 0 or more; each row requires a reason. This demo saves changes in this browser and adds them to inventory activity.
+                {selectedVisibleRows.length} item{selectedVisibleRows.length === 1 ? "" : "s"} selected. Quantity must be a whole number of 0 or more; each row requires a reason, and Other requires a note. Changes are saved to the Admin API in one batch.
               </p>
               <footer>
                 <button type="button" onClick={closeBulkEditor} disabled={isSavingBulk}>Cancel</button>

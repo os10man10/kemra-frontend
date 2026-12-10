@@ -26,6 +26,15 @@
   text-transform: capitalize;
 }
 
+.category-page-hero-image {
+  display: block;
+  width: min(100%, 720px);
+  max-height: 280px;
+  margin: 14px auto 0;
+  border-radius: 12px;
+  object-fit: cover;
+}
+
 .category-page-heading > p:last-child:not(.category-page-eyebrow) {
   margin-top: 8px;
   color: var(--text-color);

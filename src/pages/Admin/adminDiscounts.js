@@ -16,6 +16,8 @@ function mapDiscount(discount) {
     startsAt: discount.startsAt || "",
     endsAt: discount.endsAt || "",
     active: Boolean(discount.isActive),
+    maxUsageCount: discount.maxUsageCount ?? null,
+    usageCount: discount.usageCount ?? 0,
   };
 }
 
@@ -54,6 +56,7 @@ export async function saveAdminDiscount(discount, id = null) {
       startsAt: discount.startsAt || null,
       endsAt: discount.endsAt || null,
       isActive: Boolean(discount.active),
+      maxUsageCount: discount.maxUsageCount === "" || discount.maxUsageCount == null ? null : Number(discount.maxUsageCount),
     }),
   });
   const payload = await readJson(response);

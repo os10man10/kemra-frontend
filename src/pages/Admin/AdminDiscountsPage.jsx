@@ -12,6 +12,7 @@ const emptyDiscount = {
   startsAt: "",
   endsAt: "",
   active: true,
+  maxUsageCount: "",
 };
 
 function AdminDiscountsPage() {
@@ -66,6 +67,11 @@ function AdminDiscountsPage() {
       setError("The end date must be on or after the start date.");
       return;
     }
+    const maxUsageCount = form.maxUsageCount === "" ? null : Number(form.maxUsageCount);
+    if (form.maxUsageCount !== "" && (!Number.isInteger(maxUsageCount) || maxUsageCount < 1)) {
+      setError("Maximum uses must be a whole number of at least 1, or leave it empty for unlimited use.");
+      return;
+    }
     if (discounts.some((discount) => normalizeDiscountCode(discount.code) === code && discount.id !== editingId)) {
       setError("That code already exists. Choose a different code.");
       return;
@@ -80,6 +86,7 @@ function AdminDiscountsPage() {
       startsAt: form.startsAt,
       endsAt: form.endsAt,
       active: form.active,
+      maxUsageCount,
     };
     try {
       const saved = await saveAdminDiscount(nextDiscount, editingId);
@@ -95,7 +102,7 @@ function AdminDiscountsPage() {
 
   const editDiscount = (discount) => {
     setEditingId(discount.id);
-    setForm({ ...emptyDiscount, ...discount, value: String(discount.value), minimumSubtotal: discount.minimumSubtotal ? String(discount.minimumSubtotal) : "" });
+    setForm({ ...emptyDiscount, ...discount, value: String(discount.value), minimumSubtotal: discount.minimumSubtotal ? String(discount.minimumSubtotal) : "", maxUsageCount: discount.maxUsageCount == null ? "" : String(discount.maxUsageCount) });
     setError("");
     setNotice("");
     window.scrollTo({ top: 0, behavior: "smooth" });
@@ -154,6 +161,10 @@ function AdminDiscountsPage() {
             <input name="minimumSubtotal" type="number" min="0" step="0.01" value={form.minimumSubtotal} onChange={updateField} placeholder="No minimum" />
           </label>
           <label className="admin-discount-field">
+            <span>Maximum uses (blank = unlimited)</span>
+            <input name="maxUsageCount" type="number" min="1" step="1" inputMode="numeric" value={form.maxUsageCount} onChange={updateField} placeholder="No limit" />
+          </label>
+          <label className="admin-discount-field">
             <span>Starts on</span>
             <input name="startsAt" type="date" value={form.startsAt} onChange={updateField} />
           </label>
@@ -176,12 +187,13 @@ function AdminDiscountsPage() {
         ) : (
           <div className="admin-discount-table-wrap">
             <table className="admin-discount-table">
-              <thead><tr><th>Code</th><th>Offer</th><th>Minimum</th><th>Validity</th><th>Status</th><th><span className="visually-hidden">Actions</span></th></tr></thead>
+              <thead><tr><th>Code</th><th>Offer</th><th>Minimum</th><th>Usage</th><th>Validity</th><th>Status</th><th><span className="visually-hidden">Actions</span></th></tr></thead>
               <tbody>{discounts.map((discount) => (
                 <tr key={discount.id}>
                   <td><strong className="admin-discount-code">{discount.code}</strong></td>
                   <td>{discount.type === "percentage" ? `${discount.value}% off` : `${Number(discount.value).toFixed(2)} off`}</td>
                   <td>{Number(discount.minimumSubtotal) > 0 ? Number(discount.minimumSubtotal).toFixed(2) : "None"}</td>
+                  <td>{discount.usageCount ?? 0} / {discount.maxUsageCount == null ? "Unlimited" : discount.maxUsageCount}</td>
                   <td>{discount.startsAt || discount.endsAt ? `${discount.startsAt || "Now"} – ${discount.endsAt || "No end"}` : "Always"}</td>
                   <td><button className={`admin-discount-status${discount.active ? " is-active" : ""}`} type="button" onClick={() => toggleDiscount(discount)}>{discount.active ? "Active" : "Paused"}</button></td>
                   <td className="admin-discount-actions"><button type="button" onClick={() => editDiscount(discount)}>Edit</button></td>

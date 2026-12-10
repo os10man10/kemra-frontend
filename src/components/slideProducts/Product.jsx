@@ -9,6 +9,7 @@ import { useFavorites } from "../../FavoritesContext";
 import { getProductVariant, getProductVariantInventory, getProductVariantOptions } from "../../productVariants";
 import { getProduct } from "../../services/products";
 import RatingStars from "../RatingStars";
+import { formatMoney } from "../../money";
 
 export function ProductSkeleton() {
   return (
@@ -134,7 +135,7 @@ function Product({ item }) {
         <div className="star">
           <RatingStars rating={item.rating} />
         </div>
-        <p className="price-row"><span className="price">{item.variants?.length ? `From $${Number(item.price).toFixed(2)}` : `$${Number(item.price).toFixed(2)}`}</span>{isOnSale && <del className="compare-at-price">${compareAtPrice.toFixed(2)}</del>}</p>
+        <p className="price-row"><span className="price">{item.variants?.length ? `From ${formatMoney(item.price)}` : formatMoney(item.price)}</span>{isOnSale && <del className="compare-at-price">{formatMoney(compareAtPrice)}</del>}</p>
       </Link>
 
       <div className="icons">
@@ -229,7 +230,7 @@ function Product({ item }) {
                 <button className="product-quick-add-submit" type="button" onClick={confirmQuickAdd} disabled={!getProductVariant(quickProduct, selectedVariants) && quickProduct.variants?.length > 0 || quickAddInventory.stock != null && (quickAddInventory.stock <= 0 || quantity > quickAddInventory.stock)}>
                   {quickAddInventory.stock != null && quickAddInventory.stock <= 0
                     ? "Out of stock"
-                    : `Add ${quantity} to cart · $${(quickAddInventory.price * quantity).toFixed(2)}`}
+                    : `Add ${quantity} to cart · ${formatMoney(quickAddInventory.price * quantity)}`}
                 </button>
               </>
             )}

@@ -32,48 +32,26 @@ function CategoryPageContent({ category, categoryTitle, categoryDescription, sel
   const [sortBy, setSortBy] = useState("featured");
   const [minimumPrice, setMinimumPrice] = useState("");
   const [maximumPrice, setMaximumPrice] = useState("");
-  const [inStockOnly, setInStockOnly] = useState(false);
   const title = categoryTitle || category.replaceAll("-", " ");
-  const categoryConfig = null;
-  const audienceOptions = categoryConfig?.audiences || [];
-  const audienceLabel = audienceOptions.find((audience) => audience.toLowerCase() === selectedAudience);
-  const audienceHasNoSource = Boolean(
-    audienceLabel
-    && categoryConfig?.audienceProductCategories
-    && Object.hasOwn(categoryConfig.audienceProductCategories, selectedAudience)
-    && categoryConfig.audienceProductCategories[selectedAudience].length === 0
-  );
-  const hasAudienceData = products.some((product) => product.audience || product.gender || product.targetAudience);
-  const audienceProducts = !audienceLabel || !hasAudienceData
-    ? products
-    : products.filter((product) => {
-        const productAudience = product.audience || product.gender || product.targetAudience;
-        const normalizedAudience = Array.isArray(productAudience)
-          ? productAudience.map((value) => String(value).toLowerCase())
-          : String(productAudience).toLowerCase().split(/[\s,;/|]+/);
-        if (!productAudience) return true;
-        return normalizedAudience.includes(selectedAudience);
-      });
+  // Audience filtering happens on the server via the `audience` request
+  // parameter below; there is no client-side audience filtering.
   const visibleProducts = useMemo(() => {
-    const filtered = audienceProducts.filter((product) => {
+    const filtered = products.filter((product) => {
       const matchesMinimum = minimumPrice === "" || product.price >= Number(minimumPrice);
       const matchesMaximum = maximumPrice === "" || product.price <= Number(maximumPrice);
-      const matchesStock = !inStockOnly || product.stock > 0;
-      return matchesMinimum && matchesMaximum && matchesStock;
+      return matchesMinimum && matchesMaximum;
     });
 
     if (sortBy === "price-low") filtered.sort((a, b) => a.price - b.price);
     if (sortBy === "price-high") filtered.sort((a, b) => b.price - a.price);
-    if (sortBy === "rating") filtered.sort((a, b) => b.rating - a.rating);
     return filtered;
-  }, [audienceProducts, minimumPrice, maximumPrice, inStockOnly, sortBy]);
+  }, [products, minimumPrice, maximumPrice, sortBy]);
 
-  const hasActiveFilters = minimumPrice !== "" || maximumPrice !== "" || inStockOnly;
+  const hasActiveFilters = minimumPrice !== "" || maximumPrice !== "";
 
   const clearFilters = () => {
     setMinimumPrice("");
     setMaximumPrice("");
-    setInStockOnly(false);
     setSortBy("featured");
   };
 
@@ -113,17 +91,12 @@ function CategoryPageContent({ category, categoryTitle, categoryDescription, sel
       <header className="category-page-heading">
         <p className="category-page-eyebrow">Explore collection</p>
         <h2 id="category-page-title">
-          {title}{audienceLabel ? ` · ${audienceLabel}` : ""}
+          {title}
         </h2>
         {categoryDescription ? <p>{categoryDescription}</p> : null}
-        {!loading && !error && audienceLabel && !hasAudienceData && (
-          <p className="category-page-audience-note">
-            Audience-specific results will appear when the product data includes audience details.
-          </p>
-        )}
         {!loading && !error && (
           <p>
-            Showing {visibleProducts.length} of {audienceProducts.length} products
+            Showing {visibleProducts.length} of {products.length} products
           </p>
         )}
       </header>
@@ -144,7 +117,6 @@ function CategoryPageContent({ category, categoryTitle, categoryDescription, sel
               <option value="featured">Recommended</option>
               <option value="price-low">Price: low to high</option>
               <option value="price-high">Price: high to low</option>
-              <option value="rating">Top rated</option>
             </select>
           </label>
 
@@ -173,15 +145,6 @@ function CategoryPageContent({ category, categoryTitle, categoryDescription, sel
             </label>
           </div>
 
-          <label className="category-page-stock-filter">
-            <input
-              type="checkbox"
-              checked={inStockOnly}
-              onChange={(event) => setInStockOnly(event.target.checked)}
-            />
-            <span>In stock</span>
-          </label>
-
           {(hasActiveFilters || sortBy !== "featured") && (
             <button className="category-page-clear" type="button" onClick={clearFilters}>
               Clear filters
@@ -196,10 +159,8 @@ function CategoryPageContent({ category, categoryTitle, categoryDescription, sel
       )}
       {!loading && !error && products.length === 0 && (
           <p className="category-page-message">
-          {audienceHasNoSource
-            ? "This collection is coming soon."
-            : "No products are available in this collection yet."}
-        </p>
+            No products are available in this collection yet.
+          </p>
       )}
       {!loading && !error && products.length > 0 && visibleProducts.length === 0 && (
         <p className="category-page-message">No products match these filters.</p>

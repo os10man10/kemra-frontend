@@ -5,6 +5,8 @@ import {
   createAdminDepartment,
   deleteAdminDepartment,
   listAdminDepartments,
+  moveRoot,
+  saveChangedRoots,
   updateAdminDepartment,
 } from "../../services/adminDepartments";
 import "./AdminCollectionsPage.css";
@@ -51,11 +53,12 @@ function AdminDepartmentsPage() {
   const [newChildNames, setNewChildNames] = useState({});
 
   const [savingId, setSavingId] = useState(null);
+  const [isMoving, setIsMoving] = useState(false);
 
   const load = useCallback(async () => {
     setLoading(true); setError("");
-    try { setDepartments(await listAdminDepartments()); }
-    catch (e) { setError(e.message || "Departments could not be loaded."); }
+    try { setDepartments(await listAdminDepartments()); return true; }
+    catch (e) { setError(e.message || "Departments could not be loaded."); return false; }
     finally { setLoading(false); }
   }, []);
 
@@ -137,17 +140,28 @@ function AdminDepartmentsPage() {
     } finally { setSavingId(null); }
   };
 
-  const move = async (index, direction) => {
-    const next = [...departments]; const j = index + direction;
-    if (j < 0 || j >= next.length) return;
-    [next[index], next[j]] = [next[j], next[index]];
-    const renumbered = next.map((d, i) => ({ ...d, position: i }));
-    setDepartments(renumbered);
-    // Persist new ordering for every changed department.
+  // Roots only, addressed by id. Saves sequentially; on failure it tries to
+  // compensate already-saved roots, then reloads from the server and keeps
+  // an explicit message. The two updates are not atomic on the server, so a
+  // failed compensation may leave a partial save (stated, never hidden).
+  const move = async (id, direction) => {
+    if (isMoving) return;
+    const result = moveRoot(departments, id, direction);
+    if (!result) return;
+    const originalsById = new Map(departments.map((d) => [d.id, d]));
+    setIsMoving(true);
+    setDepartments(result.departments);
     try {
-      await Promise.all(renumbered.map((d) => updateAdminDepartment(d.id, toPayload(d))));
-      setNotice("Order saved.");
-    } catch (e) { setError(e.message || "Order could not be saved."); await load(); }
+      const outcome = await saveChangedRoots(result.changed, originalsById, (d) => updateAdminDepartment(d.id, toPayload(d)));
+      if (outcome.ok) { setNotice("Order saved."); return; }
+      const base = outcome.error?.message || "Order could not be saved.";
+      const reloaded = await load();
+      setError(outcome.compensationFailed
+        ? `${base} The order change may have been partly saved.${reloaded ? " The reloaded order is shown." : " Reload the page to confirm the current order."}`
+        : reloaded
+          ? `${base} The change was undone and the saved order was reloaded.`
+          : `${base} The change was undone, but the current order could not be reloaded. Refresh the page before moving sections again.`);
+    } finally { setIsMoving(false); }
   };
 
   const remove = async (d) => {
@@ -167,6 +181,8 @@ function AdminDepartmentsPage() {
       setError(e.message || "Department could not be deleted.");
     }
   };
+
+  const rootDepartments = departments.filter((d) => d.parentId == null);
 
   return (
     <div className="admin-collections-page">
@@ -218,7 +234,7 @@ function AdminDepartmentsPage() {
       {!loading && departments.length === 0 && !isAdding ? <p>No categories yet. Create one like “Perfumes” or “Makeup”.</p> : null}
 
       <section className="admin-collections-list admin-departments-list" aria-label="Product categories">
-        {departments.filter((d) => d.parentId == null).map((d, index) => (
+        {rootDepartments.map((d, index) => (
           <article className="admin-collection-card admin-department-card" key={d.id}>
             <DepartmentEditor value={d} editing={editingIds.has(d.id)} onEdit={() => setEditingIds((current) => new Set(current).add(d.id))}
               onChange={(changes) => updateLocal(d.id, changes)} saving={savingId === d.id}
@@ -245,8 +261,8 @@ function AdminDepartmentsPage() {
               </div>
             </section>
             <div className="admin-collection-card__order" aria-label={`Order controls for ${d.name}`}>
-              <button type="button" aria-label={`Move ${d.name} up`} disabled={index === 0} onClick={() => move(index, -1)}><FiArrowUp aria-hidden="true" /></button>
-              <button type="button" aria-label={`Move ${d.name} down`} disabled={index === departments.length - 1} onClick={() => move(index, 1)}><FiArrowDown aria-hidden="true" /></button>
+              <button type="button" aria-label={`Move ${d.name} up`} disabled={index === 0 || isMoving} onClick={() => move(d.id, -1)}><FiArrowUp aria-hidden="true" /></button>
+              <button type="button" aria-label={`Move ${d.name} down`} disabled={index === rootDepartments.length - 1 || isMoving} onClick={() => move(d.id, 1)}><FiArrowDown aria-hidden="true" /></button>
               <button type="button" aria-label={`Delete ${d.name}`} onClick={() => remove(d)}><FiTrash2 aria-hidden="true" /></button>
               <button type="button" aria-label={d.isVisible ? `Hide ${d.name}` : `Show ${d.name}`} onClick={() => persist({ ...d, isVisible: !d.isVisible })}>
                 {d.isVisible ? <FiEye aria-hidden="true" /> : <FiEyeOff aria-hidden="true" />}

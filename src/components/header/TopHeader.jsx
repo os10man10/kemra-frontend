@@ -4,6 +4,7 @@ import { FaRegHeart } from "react-icons/fa";
 import { BsCart4 } from "react-icons/bs";
 import { useCart } from "../../context/CartContext";
 import { useFavorites } from "../../FavoritesContext";
+import { formatMoney } from "../../money";
 import { searchProducts } from "../../services/products";
 import { useEffect, useRef, useState } from "react";
 import "./header.css";
@@ -171,7 +172,7 @@ function TopHeader() {
                         <span className="search-suggestion-title">{product.title}</span>
                         <span className="search-suggestion-category">{product.category}</span>
                       </span>
-                      <span className="search-suggestion-price">${product.price}</span>
+                      <span className="search-suggestion-price">{formatMoney(product.price)}</span>
                     </button>
                   ))}
                   <button className="search-all-results" type="button" onClick={submitSearch}>

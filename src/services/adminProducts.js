@@ -35,13 +35,13 @@ function messageFor(status, payload) {
   const serverMessage = validationMessage(payload);
   if (serverMessage) return serverMessage;
   if (status === 401) return "Your Owner session has expired. Sign in again.";
-  if (status === 403) return "This account cannot manage products.";
-  if (status === 404) return "The product no longer exists.";
-  if (status === 409) return "The product conflicts with another record. Reload and try again.";
-  if (status === 412) return "The product changed in another session. Reload it and try again.";
-  if (status === 428) return "The product version is missing. Reload it and try again.";
-  if (status === 503) return "The product service is temporarily unavailable.";
-  return "The product request could not be completed.";
+  if (status === 403) return "This account cannot manage the catalog.";
+  if (status === 404) return "The record no longer exists.";
+  if (status === 409) return "This change conflicts with newer data. Reload and try again.";
+  if (status === 412) return "This record changed in another session. Reload it and try again.";
+  if (status === 428) return "The record version is missing. Reload it and try again.";
+  if (status === 503) return "The service is temporarily unavailable.";
+  return "The request could not be completed.";
 }
 
 async function adminFetch(path, { signal, ...options } = {}) {

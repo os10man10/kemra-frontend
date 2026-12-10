@@ -1,6 +1,7 @@
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { FaFacebookF, FaInstagram, FaTiktok, FaWhatsapp } from "react-icons/fa6";
-import { getAdminStoreSettings, isValidSupportEmail, isWebUrl } from "./Admin/adminStoreSettings";
+import { isValidSupportEmail, isWebUrl } from "./Admin/adminStoreSettings";
+import { emptyServerStoreSettings, getPublicStoreSettings } from "../services/storeSettings";
 import "./ContactPage.css";
 
 const channelDefinitions = [
@@ -31,10 +32,20 @@ const channelDefinitions = [
 ];
 
 function ContactPage() {
-  const settings = getAdminStoreSettings();
+  const [settings, setSettings] = useState(emptyServerStoreSettings);
   const [formMessage, setFormMessage] = useState(null);
+  const [settingsUnavailable, setSettingsUnavailable] = useState(false);
+
+  useEffect(() => {
+    const controller = new AbortController();
+    getPublicStoreSettings({ signal: controller.signal })
+      .then((saved) => { if (!controller.signal.aborted) setSettings(saved); })
+      .catch((error) => { if (!controller.signal.aborted && error.name !== "AbortError") setSettingsUnavailable(true); });
+    return () => controller.abort();
+  }, []);
+
   const contactChannels = channelDefinitions
-    .map((channel) => ({ ...channel, href: settings.socials[channel.key] }))
+    .map((channel) => ({ ...channel, href: settings.socials?.[channel.key] }))
     .filter((channel) => Boolean(channel.href) && isWebUrl(channel.href));
 
   const handleSubmit = (event) => {
@@ -70,6 +81,7 @@ function ContactPage() {
 
           <div className="contact-page__divider" />
           <h2 className="contact-page__channels-title">Connect with Kemra</h2>
+          {settingsUnavailable && <p className="contact-form__error" role="status">Contact settings are temporarily unavailable.</p>}
           <div className="contact-channels">
             {contactChannels.map((channel) => (
               <a

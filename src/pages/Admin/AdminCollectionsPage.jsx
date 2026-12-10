@@ -146,7 +146,7 @@ function AdminCollectionsPage() {
             </div>
 
             <div className="admin-collection-products">
-              <button type="button" onClick={() => openLinking(c)}>{linkingId === c.id ? "Hide products" : "Link products"}</button>
+              <button type="button" onClick={() => (linkingId === c.id ? setLinkingId(null) : openLinking(c))}>{linkingId === c.id ? "Hide products" : "Link products"}</button>
               {linkingId === c.id && (
                 <div>
                   <ul>
