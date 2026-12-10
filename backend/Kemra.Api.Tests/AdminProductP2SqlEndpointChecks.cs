@@ -415,6 +415,9 @@ public static class AdminProductP2SqlEndpointChecks
                 var marker = Guid.NewGuid().ToString("N");
                 int? productId = null;
                 int? categoryId = null;
+                int? inventoryId = null;
+                int? mediaAssetId = null;
+                var inventoryMovementIds = new List<int>();
                 var testPassed = false;
                 Exception? testException = null;
                 Exception? cleanupException = null;
@@ -493,6 +496,10 @@ public static class AdminProductP2SqlEndpointChecks
                             ?? throw new InvalidOperationException("Real GET before PUT did not return a strong ETag.");
                     }
 
+                    // External URL images are persisted as MediaAssets metadata rows; the exact URL
+                    // is reused to capture the created asset id for FK-safe cleanup.
+                    var imageUrl = "https://cdn.example.test/p2-" + marker + ".jpg";
+
                     var update = new AdminUpdateProductRequest(
                         Title: "P2 " + marker + " updated",
                         CategoryId: originalCategoryId,
@@ -507,7 +514,7 @@ public static class AdminProductP2SqlEndpointChecks
                         SeoHandle: "p2-" + marker,
                         PublicationStatus: "published",
                         Tags: "updated,test",
-                        Images: ["https://cdn.example.test/p2-" + marker + ".jpg"],
+                        Images: [imageUrl],
                         InventoryQuantity: 5);
 
                     using var putRequest = new HttpRequestMessage(
@@ -521,6 +528,33 @@ public static class AdminProductP2SqlEndpointChecks
                     putRequest.Headers.TryAddWithoutValidation("If-Match", currentETag);
 
                     using var putResponse = await csrfClient.SendAsync(putRequest);
+
+                    // A PUT that supplies InventoryQuantity creates the product-level Inventory
+                    // row and, with H-01, an opening/adjustment InventoryMovement. Capture both
+                    // exact IDs immediately so the finally block can remove them in FK-safe order.
+                    using (var captureScope = app.Services.CreateScope())
+                    {
+                        var captureDb = captureScope.ServiceProvider.GetRequiredService<KemraDbContext>();
+                        var capturedInventory = await captureDb.Inventories.AsNoTracking()
+                            .FirstOrDefaultAsync(item => item.ProductId == productId.Value && item.VariantId == null);
+                        if (capturedInventory is not null)
+                        {
+                            inventoryId = capturedInventory.Id;
+                            inventoryMovementIds = await captureDb.InventoryMovements.AsNoTracking()
+                                .Where(item => item.InventoryId == capturedInventory.Id)
+                                .Select(item => item.Id)
+                                .ToListAsync();
+                        }
+
+                        // The PUT materialises the external image URL as a MediaAsset row. Capture
+                        // that exact row (provider + URL) so the finally block removes it too.
+                        mediaAssetId = await captureDb.MediaAssets.AsNoTracking()
+                            .Where(item => item.StorageProvider == AdminCatalogEndpoints.ExternalMediaStorageProvider
+                                && item.Url == imageUrl)
+                            .Select(item => (int?)item.Id)
+                            .FirstOrDefaultAsync();
+                    }
+
                     testPassed = putResponse.StatusCode == HttpStatusCode.OK;
 
                     if (testPassed)
@@ -577,7 +611,9 @@ public static class AdminProductP2SqlEndpointChecks
                             productId,
                             collectionId: null,
                             categoryId,
-                            mediaAssetId: null);
+                            mediaAssetId: mediaAssetId,
+                            inventoryId: inventoryId,
+                            inventoryMovementIds: inventoryMovementIds);
                     }
                     catch (Exception exception)
                     {
@@ -1825,7 +1861,8 @@ public static class AdminProductP2SqlEndpointChecks
         int? categoryId,
         int? mediaAssetId,
         int? orderId = null,
-        int? inventoryId = null)
+        int? inventoryId = null,
+        IReadOnlyCollection<int>? inventoryMovementIds = null)
     {
         const string testMediaStorageProvider = "test";
         var categorySlug = "p2-" + marker;
@@ -1867,6 +1904,19 @@ public static class AdminProductP2SqlEndpointChecks
                 db.Orders.Remove(testOrder);
                 await db.SaveChangesAsync(cancellationToken);
             }
+        }
+
+        // Movement rows restrict on Inventory, which in turn restricts on Products. Remove the
+        // exact movement IDs captured by this test run first, then fall back to the captured
+        // inventory id so a partially observed setup still cleans up without broad deletes.
+        if (inventoryMovementIds is { Count: > 0 })
+        {
+            var exactMovementIds = inventoryMovementIds.ToList();
+            var exactMovements = await db.InventoryMovements
+                .Where(item => exactMovementIds.Contains(item.Id))
+                .ToListAsync(cancellationToken);
+            db.InventoryMovements.RemoveRange(exactMovements);
+            await db.SaveChangesAsync(cancellationToken);
         }
 
         if (inventoryId.HasValue)

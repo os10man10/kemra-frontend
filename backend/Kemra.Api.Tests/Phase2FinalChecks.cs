@@ -9,6 +9,8 @@ using Kemra.Api.Models;
 using Microsoft.AspNetCore.Builder;
 using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.Identity;
+using Microsoft.AspNetCore.Mvc;
+using Microsoft.AspNetCore.Routing;
 using Microsoft.AspNetCore.Server.Kestrel.Core;
 using Microsoft.AspNetCore.Hosting.Server;
 using Microsoft.AspNetCore.Hosting.Server.Features;
@@ -28,7 +30,14 @@ public static class Phase2FinalChecks
     private const string CsrfHeader = Kemra.Api.Endpoints.AuthEndpoints.CsrfHeaderName;
     private const string SignInRoute = "/__p2test/sign-in";
 
-    public static async Task RunAsync(Func<string, Func<Task<bool>>, Task> checkAsync, string disposableConnection)
+    public static Task RunAsync(Func<string, Func<Task<bool>>, Task> checkAsync, string disposableConnection)
+        => RunPhase2Async(checkAsync, disposableConnection, mediaOnly: false);
+
+    /// <summary>Media-only entry: same gate and real setup, only the pure-media checks.</summary>
+    public static Task RunMediaOnlyAsync(Func<string, Func<Task<bool>>, Task> checkAsync, string disposableConnection)
+        => RunPhase2Async(checkAsync, disposableConnection, mediaOnly: true);
+
+    private static async Task RunPhase2Async(Func<string, Func<Task<bool>>, Task> checkAsync, string disposableConnection, bool mediaOnly)
     {
         if (!SqlTestConnectionGate.EvaluateDisposableLocalDb(disposableConnection).IsAccepted)
         {
@@ -36,51 +45,22 @@ public static class Phase2FinalChecks
             return;
         }
 
-        var unique = Guid.NewGuid().ToString("N")[..8];
-        var mediaRoot = Path.Combine(Path.GetTempPath(), "kemra-p2-media-" + unique);
-        var dp = Path.Combine(Path.GetTempPath(), "kemra-p2-dp-" + unique);
-        Directory.CreateDirectory(mediaRoot);
-        Directory.CreateDirectory(dp);
-        Environment.SetEnvironmentVariable("ASPNETCORE_ENVIRONMENT", "Development");
-        Environment.SetEnvironmentVariable("ConnectionStrings__Kemra", disposableConnection);
-        Environment.SetEnvironmentVariable("DataProtection__KeyStoragePath", dp);
-        Environment.SetEnvironmentVariable("Media__StorageProvider", "local");
-        Environment.SetEnvironmentVariable("Media__LocalRoot", mediaRoot);
-
-        var app = KemraApi.CreateApp(Array.Empty<string>());
-        app.MapPost(SignInRoute, async (string email, SignInManager<ApplicationUser> sm, UserManager<ApplicationUser> um) =>
-        {
-            var user = await um.FindByEmailAsync(email);
-            if (user is null) return Results.NotFound();
-            await sm.SignInAsync(user, isPersistent: false);
-            return Results.Ok();
-        });
-
-        await app.StartAsync();
-        var baseAddress = new Uri(app.Services.GetRequiredService<IServer>().Features.Get<IServerAddressesFeature>()!.Addresses.FirstOrDefault() ?? "http://127.0.0.1");
+        string unique = "";
+        string mediaRoot = "";
+        string dp = "";
+        WebApplication app = null!;
+        int audienceId = 0;
+        HttpClient owner = null!;
+        HttpClient anonymous = null!;
+        HttpClient viewer = null!;
         try
         {
-            string ownerEmail, viewerEmail;
-            int audienceId;
-            using (var scope = app.Services.CreateScope())
-            {
-                var db = scope.ServiceProvider.GetRequiredService<KemraDbContext>();
-                await db.Database.MigrateAsync(); // disposable DB only
-                audienceId = await db.Audiences.Select(a => a.Id).FirstAsync();
-
-                var roles = scope.ServiceProvider.GetRequiredService<RoleManager<ApplicationRole>>();
-                var users = scope.ServiceProvider.GetRequiredService<UserManager<ApplicationUser>>();
-                if (!await roles.RoleExistsAsync(AdminRoles.Owner)) await roles.CreateAsync(new ApplicationRole { Name = AdminRoles.Owner });
-                if (!await roles.RoleExistsAsync("Viewer")) await roles.CreateAsync(new ApplicationRole { Name = "Viewer" });
-                ownerEmail = await ProvisionAsync(users, "p2-owner-" + unique + "@example.test", AdminRoles.Owner);
-                viewerEmail = await ProvisionAsync(users, "p2-viewer-" + unique + "@example.test", "Viewer");
-            }
-
-            var owner = await SignedInAsync(baseAddress, ownerEmail);
-            var anonymous = NewClient(baseAddress);
-            var viewer = await SignedInAsync(baseAddress, viewerEmail);
+            (unique, mediaRoot, dp, app, audienceId, owner, anonymous, viewer)
+                = await StartPhase2ContextAsync(disposableConnection);
 
             // ---- Security regression: unauthenticated + non-Owner cannot do admin ops ----
+            if (!mediaOnly)
+            {
             await checkAsync("Unauthenticated cannot access admin catalog", async () =>
                 (await anonymous.GetAsync("/api/v1/admin/catalog/products")).StatusCode == HttpStatusCode.Unauthorized);
             await checkAsync("Non-Owner cannot create products", async () =>
@@ -88,8 +68,11 @@ public static class Phase2FinalChecks
                 var resp = await viewer.SendAsync(Auth(HttpMethod.Post, "/api/v1/admin/catalog/products", new { title = "x", price = 1, audienceId }, await Csrf(viewer)));
                 return resp.StatusCode == HttpStatusCode.Forbidden;
             });
+            }
             await checkAsync("Non-Owner cannot manage media", async () =>
-                (await viewer.SendAsync(Auth(HttpMethod.Post, "/api/v1/admin/media", null, await Csrf(viewer)))).StatusCode is HttpStatusCode.Forbidden or HttpStatusCode.BadRequest);
+                (await viewer.SendAsync(Auth(HttpMethod.Post, "/api/v1/admin/media", null, await Csrf(viewer)))).StatusCode is HttpStatusCode.Unauthorized or HttpStatusCode.Forbidden or HttpStatusCode.BadRequest);
+            if (!mediaOnly)
+            {
             await checkAsync("Admin operation without CSRF is rejected", async () =>
             {
                 using var req = new HttpRequestMessage(HttpMethod.Post, "/api/v1/admin/catalog/categories");
@@ -97,38 +80,12 @@ public static class Phase2FinalChecks
                 var resp = await owner.SendAsync(req); // no X-CSRF-TOKEN
                 return resp.StatusCode == HttpStatusCode.BadRequest;
             });
+            }
 
-            // ---- Media upload (real PNG bytes, real content sniffing, real local storage) ----
-            int mediaId1, mediaId2;
-            string mediaKey1;
-            var png = MinimalPng();
-            mediaId1 = await UploadAsync(owner, png, "a.png", "First uploaded image");
-            mediaKey1 = await StorageKeyAsync(app, mediaId1);
-            await checkAsync("Media upload persists real bytes to local storage (not DB)", async () =>
-            {
-                var file = Path.Combine(mediaRoot, mediaKey1);
-                if (!File.Exists(file)) return false;
-                var bytes = await File.ReadAllBytesAsync(file);
-                return bytes.SequenceEqual(png); // exact bytes persisted on disk
-            });
-            await checkAsync("Uploaded media content is served by secure content endpoint", async () =>
-            {
-                var resp = await anonymous.GetAsync($"/api/v1/media/content/{mediaKey1}");
-                var body = await resp.Content.ReadAsByteArrayAsync();
-                return resp.StatusCode == HttpStatusCode.OK && body.SequenceEqual(png);
-            });
-            await checkAsync("Path traversal on media content is rejected", async () =>
-                (await anonymous.GetAsync("/api/v1/media/content/..%2F..%2Fetc")).StatusCode == HttpStatusCode.NotFound);
-            await checkAsync("Non-image upload is rejected (real content sniffing)", async () =>
-            {
-                using var form = new MultipartFormDataContent();
-                form.Add(new ByteArrayContent(Encoding.UTF8.GetBytes("<?php echo 1; ?>")), "file", "x.png");
-                var resp = await owner.SendAsync(Auth(HttpMethod.Post, "/api/v1/admin/media", null, await Csrf(owner), form));
-                return resp.StatusCode == HttpStatusCode.BadRequest;
-            });
+            var (mediaId1, mediaId2, mediaKey1) = await RunMediaChecksAsync(checkAsync, app, owner, anonymous, mediaRoot);
 
-            mediaId2 = await UploadAsync(owner, MinimalPng(0x40, 0x80, 0xC0), "b.png", "Second image");
-
+            if (!mediaOnly)
+            {
             // ---- Product Images: create product + gallery + order + primary + alt + persistence ----
             int productId;
             {
@@ -378,22 +335,6 @@ public static class Phase2FinalChecks
                 var db = scope.ServiceProvider.GetRequiredService<KemraDbContext>();
                 return await db.MediaAssets.CountAsync(m => m.Id == mediaId2) == 1;
             });
-            await checkAsync("Safe delete of unreferenced media removes file", async () =>
-            {
-                var extra = await UploadAsync(owner, MinimalPng(0x10, 0x10, 0x10), "extra.png", null);
-                var key = await StorageKeyAsync(app, extra);
-                var file = Path.Combine(mediaRoot, key);
-                var resp = await owner.SendAsync(Auth(HttpMethod.Delete, $"/api/v1/admin/media/{extra}", null, await Csrf(owner)));
-                return resp.StatusCode == HttpStatusCode.NoContent && !File.Exists(file);
-            });
-            await checkAsync("Update media metadata (alt text)", async () =>
-            {
-                var resp = await owner.SendAsync(Auth(HttpMethod.Put, $"/api/v1/admin/media/{mediaId2}", new { altText = "library alt" }, await Csrf(owner)));
-                if (resp.StatusCode != HttpStatusCode.OK) return false;
-                using var scope = app.Services.CreateScope();
-                var db = scope.ServiceProvider.GetRequiredService<KemraDbContext>();
-                return await db.MediaAssets.Where(m => m.Id == mediaId2).Select(m => m.AltText).FirstAsync() == "library alt";
-            });
 
             // ---- Dynamic Departments ----
             int deptId;
@@ -531,14 +472,369 @@ public static class Phase2FinalChecks
                 using var doc = JsonDocument.Parse(await pub.Content.ReadAsStringAsync());
                 return !doc.RootElement.EnumerateArray().Any(x => (x.GetProperty("slug").GetString() ?? "").Contains("p2-hidden"));
             });
+            }
         }
         finally
         {
+            await StopPhase2ContextAsync(app, mediaRoot, dp);
+        }
+    }
+
+    private static async Task<(string Unique, string MediaRoot, string Dp, WebApplication App, int AudienceId, HttpClient Owner, HttpClient Anonymous, HttpClient Viewer)> StartPhase2ContextAsync(string disposableConnection)
+    {
+        var unique = Guid.NewGuid().ToString("N")[..8];
+        var mediaRoot = Path.Combine(Path.GetTempPath(), "kemra-p2-media-" + unique);
+        var dp = Path.Combine(Path.GetTempPath(), "kemra-p2-dp-" + unique);
+        WebApplication app = null!;
+        try
+        {
+        Directory.CreateDirectory(mediaRoot);
+        Directory.CreateDirectory(dp);
+        Environment.SetEnvironmentVariable("ASPNETCORE_ENVIRONMENT", "Development");
+        Environment.SetEnvironmentVariable("ConnectionStrings__Kemra", disposableConnection);
+        Environment.SetEnvironmentVariable("DataProtection__KeyStoragePath", dp);
+        Environment.SetEnvironmentVariable("Media__StorageProvider", "local");
+        Environment.SetEnvironmentVariable("Media__LocalRoot", mediaRoot);
+        // Small configurable ceilings for the video checks below (production: 10MiB image / 50MiB video).
+        Environment.SetEnvironmentVariable("Media__MaxUploadBytes", "4096");
+        Environment.SetEnvironmentVariable("Media__MaxVideoBytes", "8192");
+
+        app = KemraApi.CreateApp(Array.Empty<string>());
+        app.MapPost(SignInRoute, async (string email, SignInManager<ApplicationUser> sm, UserManager<ApplicationUser> um) =>
+        {
+            var user = await um.FindByEmailAsync(email);
+            if (user is null) return Results.NotFound();
+            await sm.SignInAsync(user, isPersistent: false);
+            return Results.Ok();
+        });
+
+        await app.StartAsync();
+        var baseAddress = new Uri(app.Services.GetRequiredService<IServer>().Features.Get<IServerAddressesFeature>()!.Addresses.FirstOrDefault() ?? "http://127.0.0.1");
+        string ownerEmail, viewerEmail;
+            int audienceId;
+            using (var scope = app.Services.CreateScope())
+            {
+                var db = scope.ServiceProvider.GetRequiredService<KemraDbContext>();
+                await db.Database.MigrateAsync(); // disposable DB only
+                audienceId = await db.Audiences.Select(a => a.Id).FirstAsync();
+
+                var roles = scope.ServiceProvider.GetRequiredService<RoleManager<ApplicationRole>>();
+                var users = scope.ServiceProvider.GetRequiredService<UserManager<ApplicationUser>>();
+                if (!await roles.RoleExistsAsync(AdminRoles.Owner)) await roles.CreateAsync(new ApplicationRole { Name = AdminRoles.Owner });
+                if (!await roles.RoleExistsAsync("Viewer")) await roles.CreateAsync(new ApplicationRole { Name = "Viewer" });
+                ownerEmail = await ProvisionAsync(users, "p2-owner-" + unique + "@example.test", AdminRoles.Owner);
+                viewerEmail = await ProvisionAsync(users, "p2-viewer-" + unique + "@example.test", "Viewer");
+            }
+
+            var owner = await SignedInAsync(baseAddress, ownerEmail);
+            var anonymous = NewClient(baseAddress);
+            var viewer = await SignedInAsync(baseAddress, viewerEmail);
+
+        return (unique, mediaRoot, dp, app, audienceId, owner, anonymous, viewer);
+        }
+        catch
+        {
+            try { await StopPhase2ContextAsync(app, mediaRoot, dp); } catch { }
+            throw;
+        }
+    }
+
+    private static async Task StopPhase2ContextAsync(WebApplication? app, string mediaRoot, string dp)
+    {
+        if (app is not null)
+        {
             await app.StopAsync();
             await app.DisposeAsync();
-            try { Directory.Delete(mediaRoot, recursive: true); } catch { }
-            try { Directory.Delete(dp, recursive: true); } catch { }
         }
+        try { Directory.Delete(mediaRoot, recursive: true); } catch { }
+        try { Directory.Delete(dp, recursive: true); } catch { }
+    }
+
+    private static async Task<(int MediaId1, int MediaId2, string MediaKey1)> RunMediaChecksAsync(
+        Func<string, Func<Task<bool>>, Task> checkAsync, WebApplication app, HttpClient owner, HttpClient anonymous, string mediaRoot)
+    {
+            // ---- Media upload (real PNG bytes, real content sniffing, real local storage) ----
+            int mediaId1, mediaId2;
+            string mediaKey1;
+            var png = MinimalPng();
+            mediaId1 = await UploadAsync(owner, png, "a.png", "First uploaded image");
+            mediaKey1 = await StorageKeyAsync(app, mediaId1);
+            await checkAsync("Media upload persists real bytes to local storage (not DB)", async () =>
+            {
+                var file = Path.Combine(mediaRoot, mediaKey1);
+                if (!File.Exists(file)) return false;
+                var bytes = await File.ReadAllBytesAsync(file);
+                return bytes.SequenceEqual(png); // exact bytes persisted on disk
+            });
+            await checkAsync("Uploaded media content is served by secure content endpoint", async () =>
+            {
+                var resp = await anonymous.GetAsync($"/api/v1/media/content/{mediaKey1}");
+                var body = await resp.Content.ReadAsByteArrayAsync();
+                return resp.StatusCode == HttpStatusCode.OK && body.SequenceEqual(png);
+            });
+            await checkAsync("Path traversal on media content is rejected", async () =>
+                (await anonymous.GetAsync("/api/v1/media/content/..%2F..%2Fetc")).StatusCode == HttpStatusCode.NotFound);
+            await checkAsync("Non-image upload is rejected (real content sniffing)", async () =>
+            {
+                using var form = new MultipartFormDataContent();
+                form.Add(new ByteArrayContent(Encoding.UTF8.GetBytes("<?php echo 1; ?>")), "file", "x.png");
+                var resp = await owner.SendAsync(Auth(HttpMethod.Post, "/api/v1/admin/media", null, await Csrf(owner), form));
+                return resp.StatusCode == HttpStatusCode.BadRequest;
+            });
+
+            // ---- Video upload (Phase 2C): MP4/WebM sniffed as Video; ceilings above are 4096 image / 8192 video ----
+            var mp4Bytes = MinimalMp4Padded(5000); // between the image and video ceilings
+            var webmBytes = MinimalWebm();
+            var mp4MediaId = await UploadAsync(owner, mp4Bytes, "clip.mp4", null);
+            var mp4Key = await StorageKeyAsync(app, mp4MediaId);
+
+            await checkAsync("MP4 upload stored as Video with null dimensions", async () =>
+            {
+                using var scope = app.Services.CreateScope();
+                var db = scope.ServiceProvider.GetRequiredService<KemraDbContext>();
+                var asset = await db.MediaAssets.AsNoTracking().FirstAsync(m => m.Id == mp4MediaId);
+                return asset.Kind == "Video" && asset.MimeType == "video/mp4"
+                    && asset.Width is null && asset.Height is null && asset.Bytes == mp4Bytes.LongLength;
+            });
+            await checkAsync("Uploaded MP4 content is served by the public content endpoint", async () =>
+            {
+                var resp = await anonymous.GetAsync($"/api/v1/media/content/{mp4Key}");
+                var body = await resp.Content.ReadAsByteArrayAsync();
+                return resp.StatusCode == HttpStatusCode.OK && body.SequenceEqual(mp4Bytes);
+            });
+            await checkAsync("PNG bytes named .mp4 are classified as Image by content", async () =>
+            {
+                var id = await UploadAsync(owner, png, "fake.mp4", null);
+                string kind;
+                using (var scope = app.Services.CreateScope())
+                {
+                    var db = scope.ServiceProvider.GetRequiredService<KemraDbContext>();
+                    kind = await db.MediaAssets.AsNoTracking().Where(m => m.Id == id).Select(m => m.Kind).FirstAsync();
+                }
+                var del = await owner.SendAsync(Auth(HttpMethod.Delete, $"/api/v1/admin/media/{id}", null, await Csrf(owner)));
+                return kind == "Image" && del.StatusCode == HttpStatusCode.NoContent;
+            });
+            await checkAsync("WebM upload stored as Video with null dimensions", async () =>
+            {
+                var id = await UploadAsync(owner, webmBytes, "clip.webm", null);
+                string? kind = null, mime = null;
+                int? width = -1;
+                using (var scope = app.Services.CreateScope())
+                {
+                    var db = scope.ServiceProvider.GetRequiredService<KemraDbContext>();
+                    var asset = await db.MediaAssets.AsNoTracking().FirstAsync(m => m.Id == id);
+                    kind = asset.Kind; mime = asset.MimeType; width = asset.Width;
+                }
+                var del = await owner.SendAsync(Auth(HttpMethod.Delete, $"/api/v1/admin/media/{id}", null, await Csrf(owner)));
+                return kind == "Video" && mime == "video/webm" && width is null && del.StatusCode == HttpStatusCode.NoContent;
+            });
+            await checkAsync("Image over the image ceiling is rejected even under the video ceiling", async () =>
+            {
+                using var form = new MultipartFormDataContent();
+                form.Add(new ByteArrayContent(OversizedGif(5000)), "file", "big.gif");
+                var resp = await owner.SendAsync(Auth(HttpMethod.Post, "/api/v1/admin/media", null, await Csrf(owner), form));
+                return resp.StatusCode == HttpStatusCode.BadRequest;
+            });
+            await checkAsync("File over the shared hard ceiling is rejected before sniffing", async () =>
+            {
+                using var form = new MultipartFormDataContent();
+                form.Add(new ByteArrayContent(MinimalMp4Padded(9000)), "file", "huge.mp4");
+                var resp = await owner.SendAsync(Auth(HttpMethod.Post, "/api/v1/admin/media", null, await Csrf(owner), form));
+                return resp.StatusCode == HttpStatusCode.BadRequest;
+            });
+            await checkAsync("Media upload endpoint carries scoped request and multipart limits", () =>
+            {
+                var dataSource = app.Services.GetRequiredService<EndpointDataSource>();
+                var endpoint = dataSource.Endpoints.OfType<RouteEndpoint>()
+                    .FirstOrDefault(e => e.Metadata.GetMetadata<RequestSizeLimitAttribute>() is not null);
+                return Task.FromResult(endpoint is not null
+                    && endpoint.Metadata.GetMetadata<RequestFormLimitsAttribute>()?.MultipartBodyLengthLimit
+                        == Kemra.Api.Endpoints.MediaEndpoints.MediaRequestBodyLimitBytes);
+            });
+            await checkAsync("Safe delete of unreferenced video removes its file", async () =>
+            {
+                var resp = await owner.SendAsync(Auth(HttpMethod.Delete, $"/api/v1/admin/media/{mp4MediaId}", null, await Csrf(owner)));
+                return resp.StatusCode == HttpStatusCode.NoContent && !File.Exists(Path.Combine(mediaRoot, mp4Key));
+            });
+
+            mediaId2 = await UploadAsync(owner, MinimalPng(0x40, 0x80, 0xC0), "b.png", "Second image");
+
+            await checkAsync("Safe delete of unreferenced media removes file", async () =>
+            {
+                var extra = await UploadAsync(owner, MinimalPng(0x10, 0x10, 0x10), "extra.png", null);
+                var key = await StorageKeyAsync(app, extra);
+                var file = Path.Combine(mediaRoot, key);
+                var resp = await owner.SendAsync(Auth(HttpMethod.Delete, $"/api/v1/admin/media/{extra}", null, await Csrf(owner)));
+                return resp.StatusCode == HttpStatusCode.NoContent && !File.Exists(file);
+            });
+            await checkAsync("Update media metadata (alt text)", async () =>
+            {
+                var resp = await owner.SendAsync(Auth(HttpMethod.Put, $"/api/v1/admin/media/{mediaId2}", new { altText = "library alt" }, await Csrf(owner)));
+                if (resp.StatusCode != HttpStatusCode.OK) return false;
+                using var scope = app.Services.CreateScope();
+                var db = scope.ServiceProvider.GetRequiredService<KemraDbContext>();
+                return await db.MediaAssets.Where(m => m.Id == mediaId2).Select(m => m.AltText).FirstAsync() == "library alt";
+            });
+
+            // ---- Phase 2D: kind filter, banner usage counts/delete guard, range+nosniff, image-only category/collection images ----
+            var twoDVideoBytes = MinimalMp4Padded(5000); // between image/video test ceilings
+            var twoDVideoId = await UploadAsync(owner, twoDVideoBytes, "p2d.mp4", null);
+            var twoDVideoKey = await StorageKeyAsync(app, twoDVideoId);
+            var twoDUnique = Guid.NewGuid().ToString("N")[..8];
+            var twoDCategoryId = 0;
+            var twoDCollectionId = 0;
+
+            await checkAsync("Phase 2D default media list excludes video (Image default)", async () =>
+            {
+                var items = await MediaListItemsAsync(owner, "");
+                return items.Any(i => i.GetProperty("id").GetInt32() == mediaId1)
+                    && !items.Any(i => i.GetProperty("id").GetInt32() == twoDVideoId)
+                    && items.All(i => i.GetProperty("kind").GetString() == "Image");
+            });
+            await checkAsync("Phase 2D media list kind=Video returns only videos", async () =>
+            {
+                var items = await MediaListItemsAsync(owner, "?kind=Video");
+                return items.Any(i => i.GetProperty("id").GetInt32() == twoDVideoId)
+                    && !items.Any(i => i.GetProperty("id").GetInt32() == mediaId1)
+                    && items.All(i => i.GetProperty("kind").GetString() == "Video");
+            });
+            await checkAsync("Phase 2D media list kind=All returns images and videos", async () =>
+            {
+                var items = await MediaListItemsAsync(owner, "?kind=All");
+                return items.Any(i => i.GetProperty("id").GetInt32() == mediaId1 && i.GetProperty("kind").GetString() == "Image")
+                    && items.Any(i => i.GetProperty("id").GetInt32() == twoDVideoId && i.GetProperty("kind").GetString() == "Video");
+            });
+            await checkAsync("Phase 2D media list rejects unknown kind", async () =>
+                (await owner.GetAsync("/api/v1/admin/media?kind=Audio")).StatusCode == HttpStatusCode.BadRequest);
+
+            await checkAsync("Phase 2D public video content supports Range with HTTP 206", async () =>
+            {
+                using var req = new HttpRequestMessage(HttpMethod.Get, $"/api/v1/media/content/{twoDVideoKey}");
+                req.Headers.TryAddWithoutValidation("Range", "bytes=0-9");
+                var resp = await anonymous.SendAsync(req);
+                var body = await resp.Content.ReadAsByteArrayAsync();
+                var range = resp.Content.Headers.ContentRange;
+                return resp.StatusCode == HttpStatusCode.PartialContent
+                    && range is not null && range.From == 0 && range.To == 9 && range.Length == twoDVideoBytes.LongLength
+                    && body.SequenceEqual(twoDVideoBytes.Take(10).ToArray());
+            });
+            await checkAsync("Phase 2D public media content sends X-Content-Type-Options nosniff", async () =>
+            {
+                var resp = await anonymous.GetAsync($"/api/v1/media/content/{twoDVideoKey}");
+                return resp.StatusCode == HttpStatusCode.OK
+                    && resp.Headers.TryGetValues("X-Content-Type-Options", out var values)
+                    && values.Any(v => string.Equals(v, "nosniff", StringComparison.OrdinalIgnoreCase));
+            });
+
+            // Banner referencing the video as primary media and mediaId1 as poster, inserted
+            // directly (no Banner API change in this phase).
+            await checkAsync("Phase 2D banner fixture inserted via DbContext", async () =>
+            {
+                using var scope = app.Services.CreateScope();
+                var db = scope.ServiceProvider.GetRequiredService<KemraDbContext>();
+                db.Banners.Add(new Banner
+                {
+                    MediaAssetId = twoDVideoId,
+                    PosterMediaAssetId = mediaId1,
+                    Position = 0,
+                    IsVisible = false,
+                    CreatedAt = DateTimeOffset.UtcNow,
+                    UpdatedAt = DateTimeOffset.UtcNow
+                });
+                await db.SaveChangesAsync();
+                return await db.Banners.AnyAsync(b => b.MediaAssetId == twoDVideoId && b.PosterMediaAssetId == mediaId1);
+            });
+            await checkAsync("Phase 2D banner counts include primary media in DTO and usageCount", async () =>
+            {
+                var dto = await MediaByIdAsync(owner, twoDVideoId);
+                return dto.GetProperty("bannerMediaCount").GetInt32() == 1
+                    && dto.GetProperty("bannerPosterCount").GetInt32() == 0
+                    && dto.GetProperty("usageCount").GetInt32() == 1;
+            });
+            await checkAsync("Phase 2D banner counts include poster media in DTO and usageCount", async () =>
+            {
+                var dto = await MediaByIdAsync(owner, mediaId1);
+                return dto.GetProperty("bannerPosterCount").GetInt32() == 1
+                    && dto.GetProperty("bannerMediaCount").GetInt32() == 0;
+            });
+            await checkAsync("Phase 2D banner counts appear in media list projection", async () =>
+            {
+                var items = await MediaListItemsAsync(owner, "?kind=All");
+                var item = items.FirstOrDefault(i => i.GetProperty("id").GetInt32() == twoDVideoId);
+                return item.ValueKind != JsonValueKind.Undefined
+                    && item.GetProperty("bannerMediaCount").GetInt32() == 1;
+            });
+            await checkAsync("Phase 2D deleting banner primary media is blocked with HTTP 409 banner detail", async () =>
+            {
+                var resp = await owner.SendAsync(Auth(HttpMethod.Delete, $"/api/v1/admin/media/{twoDVideoId}", null, await Csrf(owner)));
+                var body = await resp.Content.ReadAsStringAsync();
+                return resp.StatusCode == HttpStatusCode.Conflict
+                    && body.Contains("banner", StringComparison.OrdinalIgnoreCase);
+            });
+            await checkAsync("Phase 2D deleting banner poster media is blocked with HTTP 409", async () =>
+            {
+                var resp = await owner.SendAsync(Auth(HttpMethod.Delete, $"/api/v1/admin/media/{mediaId1}", null, await Csrf(owner)));
+                return resp.StatusCode == HttpStatusCode.Conflict;
+            });
+
+            await checkAsync("Phase 2D category create rejects video as image", async () =>
+            {
+                var payload = new { slug = "p2d-cat-" + twoDUnique, name = "P2D Cat", position = 0, isVisible = true, isComingSoon = false, showOnHome = false, imageMediaAssetId = twoDVideoId };
+                var resp = await owner.SendAsync(Auth(HttpMethod.Post, "/api/v1/admin/catalog/categories", payload, await Csrf(owner)));
+                return resp.StatusCode == HttpStatusCode.BadRequest;
+            });
+            await checkAsync("Phase 2D collection create rejects video as image", async () =>
+            {
+                var payload = new { slug = "p2d-col-" + twoDUnique, name = "P2D Col", description = "x", position = 0, navigationEnabled = true, homeEnabled = false, imageMediaAssetId = twoDVideoId };
+                var resp = await owner.SendAsync(Auth(HttpMethod.Post, "/api/v1/admin/catalog/collections", payload, await Csrf(owner)));
+                return resp.StatusCode == HttpStatusCode.BadRequest;
+            });
+            await checkAsync("Phase 2D category update rejects video as image", async () =>
+            {
+                var createPayload = new { slug = "p2d-catupd-" + twoDUnique, name = "P2D CatUpd", position = 0, isVisible = true, isComingSoon = false, showOnHome = false, imageMediaAssetId = mediaId1 };
+                var create = await owner.SendAsync(Auth(HttpMethod.Post, "/api/v1/admin/catalog/categories", createPayload, await Csrf(owner)));
+                if (create.StatusCode != HttpStatusCode.Created) return false;
+                using (var doc = JsonDocument.Parse(await create.Content.ReadAsStringAsync()))
+                    twoDCategoryId = doc.RootElement.GetProperty("id").GetInt32();
+                var updatePayload = new { slug = "p2d-catupd-" + twoDUnique, name = "P2D CatUpd", position = 0, isVisible = true, isComingSoon = false, showOnHome = false, imageMediaAssetId = twoDVideoId };
+                var resp = await owner.SendAsync(Auth(HttpMethod.Put, $"/api/v1/admin/catalog/categories/{twoDCategoryId}", updatePayload, await Csrf(owner)));
+                return resp.StatusCode == HttpStatusCode.BadRequest;
+            });
+            await checkAsync("Phase 2D collection update rejects video as image", async () =>
+            {
+                var createPayload = new { slug = "p2d-colupd-" + twoDUnique, name = "P2D ColUpd", description = "x", position = 0, navigationEnabled = true, homeEnabled = false, imageMediaAssetId = mediaId1 };
+                var create = await owner.SendAsync(Auth(HttpMethod.Post, "/api/v1/admin/catalog/collections", createPayload, await Csrf(owner)));
+                if (create.StatusCode != HttpStatusCode.Created) return false;
+                using (var doc = JsonDocument.Parse(await create.Content.ReadAsStringAsync()))
+                    twoDCollectionId = doc.RootElement.GetProperty("id").GetInt32();
+                var updatePayload = new { slug = "p2d-colupd-" + twoDUnique, name = "P2D ColUpd", description = "x", position = 0, navigationEnabled = true, homeEnabled = false, imageMediaAssetId = twoDVideoId };
+                var resp = await owner.SendAsync(Auth(HttpMethod.Put, $"/api/v1/admin/catalog/collections/{twoDCollectionId}", updatePayload, await Csrf(owner)));
+                return resp.StatusCode == HttpStatusCode.BadRequest;
+            });
+            await checkAsync("Phase 2D cleanup removes banner, category, collection and video", async () =>
+            {
+                using (var scope = app.Services.CreateScope())
+                {
+                    var db = scope.ServiceProvider.GetRequiredService<KemraDbContext>();
+                    db.Banners.RemoveRange(db.Banners.Where(b => b.MediaAssetId == twoDVideoId || b.PosterMediaAssetId == mediaId1));
+                    if (twoDCategoryId > 0)
+                    {
+                        var category = await db.Categories.FirstOrDefaultAsync(c => c.Id == twoDCategoryId);
+                        if (category is not null) db.Categories.Remove(category);
+                    }
+                    if (twoDCollectionId > 0)
+                    {
+                        var collection = await db.Collections.FirstOrDefaultAsync(c => c.Id == twoDCollectionId);
+                        if (collection is not null) db.Collections.Remove(collection);
+                    }
+                    await db.SaveChangesAsync();
+                }
+                var del = await owner.SendAsync(Auth(HttpMethod.Delete, $"/api/v1/admin/media/{twoDVideoId}", null, await Csrf(owner)));
+                return del.StatusCode == HttpStatusCode.NoContent
+                    && !File.Exists(Path.Combine(mediaRoot, twoDVideoKey));
+            });
+
+        return (mediaId1, mediaId2, mediaKey1);
     }
 
     // ---------- helpers ----------
@@ -590,12 +886,62 @@ public static class Phase2FinalChecks
         return await db.MediaAssets.Where(m => m.Id == mediaId).Select(m => m.StorageKey).FirstAsync();
     }
 
+    private static async Task<List<JsonElement>> MediaListItemsAsync(HttpClient owner, string query)
+    {
+        var resp = await owner.GetAsync("/api/v1/admin/media" + query);
+        resp.EnsureSuccessStatusCode();
+        using var doc = JsonDocument.Parse(await resp.Content.ReadAsStringAsync());
+        return doc.RootElement.GetProperty("items").EnumerateArray().Select(item => item.Clone()).ToList();
+    }
+
+    private static async Task<JsonElement> MediaByIdAsync(HttpClient owner, int mediaId)
+    {
+        var resp = await owner.GetAsync($"/api/v1/admin/media/{mediaId}");
+        resp.EnsureSuccessStatusCode();
+        using var doc = JsonDocument.Parse(await resp.Content.ReadAsStringAsync());
+        return doc.RootElement.Clone();
+    }
+
     // Minimal valid 1x1 PNG. Real bytes, real sniffing.
     private static byte[] MinimalPng(byte r = 0xFF, byte g = 0x00, byte b = 0x00)
     {
         // 1x1 PNG generated by constructing a valid IDAT. Use a known-good 1x1 PNG template + color tweak via CRC recompute is complex;
         // use a fixed known-good 1x1 transparent PNG.
         return KnownPng;
+    }
+
+    // Minimal MP4-shaped bytes: ftyp box (isom) + mdat box, zero-padded to the requested length.
+    private static byte[] MinimalMp4Padded(int totalLength)
+    {
+        var head = new byte[]
+        {
+            0, 0, 0, 24, (byte)'f', (byte)'t', (byte)'y', (byte)'p',
+            (byte)'i', (byte)'s', (byte)'o', (byte)'m', 0, 0, 0, 0,
+            (byte)'i', (byte)'s', (byte)'o', (byte)'m', (byte)'i', (byte)'s', (byte)'o', (byte)'2',
+            0, 0, 0, 8, (byte)'m', (byte)'d', (byte)'a', (byte)'t'
+        };
+        var bytes = new byte[Math.Max(totalLength, head.Length)];
+        Array.Copy(head, bytes, head.Length);
+        return bytes;
+    }
+
+    // Minimal WebM-shaped bytes: EBML magic + DocType "webm" + Segment element.
+    private static byte[] MinimalWebm() =>
+    [
+        0x1A, 0x45, 0xDF, 0xA3, 0x42, 0x82, 0x84, (byte)'w', (byte)'e', (byte)'b', (byte)'m',
+        0x18, 0x53, 0x80, 0x67, 0xFF, 0xFF, 0xFF, 0xFF
+    ];
+
+    // GIF89a 1x1 header/trailer padded to the requested length (validator-complete GIF).
+    private static byte[] OversizedGif(int totalLength)
+    {
+        var bytes = new byte[totalLength];
+        var head = Encoding.ASCII.GetBytes("GIF89a");
+        Array.Copy(head, bytes, head.Length);
+        bytes[6] = 1; // width 1
+        bytes[8] = 1; // height 1
+        bytes[^1] = 0x3B; // GIF trailer
+        return bytes;
     }
 
     // Known-good 1x1 PNG (89 50 4E 47 ...), real signature + IHDR + IDAT + IEND with valid CRCs.

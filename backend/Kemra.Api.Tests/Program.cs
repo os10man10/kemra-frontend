@@ -18,8 +18,19 @@ var failures = new List<string>();
 const string P2SqlSuite = "admin-product-p2-sql";
 const string P2DeleteSqlSuite = "admin-product-delete-sql";
 const string Phase2FinalSuite = "phase2-final";
+const string Phase2MediaSuite = "phase2-media";
 const string P1UnitSuite = "admin-product-p1-unit";
 const string P2UnitSuite = "admin-product-p2-unit";
+const string H01InventorySuite = "h01-inventory-unit";
+const string H01InventorySqlSuite = "h01-inventory-sql";
+const string StoreSettingsUnitSuite = "store-settings-unit";
+const string CheckoutConcurrencyUnitSuite = "checkout-concurrency-unit";
+const string CheckoutReservationSqlSuite = "checkout-reservation-sql";
+const string DiscountUnitSuite = "discount-unit";
+const string DiscountUsageSqlSuite = "discount-usage-sql";
+const string DiscountUsageGroupASqlSuite = "discount-usage-a-sql";
+const string DiscountUsageGroupBSqlSuite = "discount-usage-b-sql";
+const string DiscountUsageGroupCSqlSuite = "discount-usage-c-sql";
 const string CategorySqlSuite = "admin-category-sql";
 const string CollectionSqlSuite = "admin-collection-sql";
 const string SqlGatePolicySuite = "admin-sql-gate-policy";
@@ -34,6 +45,11 @@ const string SmokeIsolationSuite = "admin-smoke-isolation";
 const string DisposableOwnerCsrfSuite = "disposable-owner-csrf";
 const string TestSelectorDispatchSuite = "test-selector-dispatch";
 const string KemraHttpE2ESuite = "admin-kemra-http-e2e";
+const string BannerModelSuite = "banner-model";
+const string BannerApiSuite = "banner-api";
+const string BannerIntegrationSuite = "banner-integration-sql";
+const string CorsDevSuite = "cors-dev";
+const string MediaUploadValidatorSuite = "media-upload-validator";
 string? selectedSuite = null;
 for (var index = 0; index < args.Length; index++)
 {
@@ -44,7 +60,7 @@ for (var index = 0; index < args.Length; index++)
             || string.IsNullOrWhiteSpace(args[index + 1])
             || args[index + 1].StartsWith("--", StringComparison.Ordinal))
         {
-            Console.Error.WriteLine("--suite requires a suite name. Supported suites: admin-product-p2-sql, admin-product-delete-sql, admin-product-p1-unit, admin-product-p2-unit, admin-category-sql, admin-collection-sql, admin-sql-gate-policy, admin-catalog-phase-1-4c-sql, transport-security, admin-catalog-http-contract, admin-catalog-public-sql, admin-owner-session, admin-readiness, admin-catalog-integrity, admin-smoke-isolation.");
+            Console.Error.WriteLine("--suite requires a suite name. Supported suites: admin-product-p2-sql, admin-product-delete-sql, admin-product-p1-unit, admin-product-p2-unit, h01-inventory-unit, h01-inventory-sql, store-settings-unit, checkout-concurrency-unit, checkout-reservation-sql, discount-unit, discount-usage-sql, discount-usage-a-sql, discount-usage-b-sql, discount-usage-c-sql, admin-category-sql, admin-collection-sql, admin-sql-gate-policy, admin-catalog-phase-1-4c-sql, transport-security, admin-catalog-http-contract, admin-catalog-public-sql, admin-owner-session, admin-readiness, admin-catalog-integrity, admin-smoke-isolation, banner-model, banner-api, banner-integration-sql, cors-dev, media-upload-validator, phase2-media.");
             return 1;
         }
 
@@ -73,6 +89,16 @@ if (selectedSuite is not null
     && !string.Equals(selectedSuite, P2DeleteSqlSuite, StringComparison.Ordinal)
     && !string.Equals(selectedSuite, P1UnitSuite, StringComparison.Ordinal)
     && !string.Equals(selectedSuite, P2UnitSuite, StringComparison.Ordinal)
+    && !string.Equals(selectedSuite, H01InventorySuite, StringComparison.Ordinal)
+    && !string.Equals(selectedSuite, H01InventorySqlSuite, StringComparison.Ordinal)
+    && !string.Equals(selectedSuite, StoreSettingsUnitSuite, StringComparison.Ordinal)
+    && !string.Equals(selectedSuite, CheckoutConcurrencyUnitSuite, StringComparison.Ordinal)
+    && !string.Equals(selectedSuite, CheckoutReservationSqlSuite, StringComparison.Ordinal)
+    && !string.Equals(selectedSuite, DiscountUnitSuite, StringComparison.Ordinal)
+    && !string.Equals(selectedSuite, DiscountUsageSqlSuite, StringComparison.Ordinal)
+    && !string.Equals(selectedSuite, DiscountUsageGroupASqlSuite, StringComparison.Ordinal)
+    && !string.Equals(selectedSuite, DiscountUsageGroupBSqlSuite, StringComparison.Ordinal)
+    && !string.Equals(selectedSuite, DiscountUsageGroupCSqlSuite, StringComparison.Ordinal)
     && !string.Equals(selectedSuite, CategorySqlSuite, StringComparison.Ordinal)
     && !string.Equals(selectedSuite, CollectionSqlSuite, StringComparison.Ordinal)
     && !string.Equals(selectedSuite, SqlGatePolicySuite, StringComparison.Ordinal)
@@ -87,9 +113,15 @@ if (selectedSuite is not null
     && !string.Equals(selectedSuite, DisposableOwnerCsrfSuite, StringComparison.Ordinal)
     && !string.Equals(selectedSuite, TestSelectorDispatchSuite, StringComparison.Ordinal)
     && !string.Equals(selectedSuite, KemraHttpE2ESuite, StringComparison.Ordinal)
-    && !string.Equals(selectedSuite, Phase2FinalSuite, StringComparison.Ordinal))
+    && !string.Equals(selectedSuite, BannerModelSuite, StringComparison.Ordinal)
+    && !string.Equals(selectedSuite, BannerApiSuite, StringComparison.Ordinal)
+    && !string.Equals(selectedSuite, BannerIntegrationSuite, StringComparison.Ordinal)
+    && !string.Equals(selectedSuite, CorsDevSuite, StringComparison.Ordinal)
+    && !string.Equals(selectedSuite, MediaUploadValidatorSuite, StringComparison.Ordinal)
+    && !string.Equals(selectedSuite, Phase2FinalSuite, StringComparison.Ordinal)
+    && !string.Equals(selectedSuite, Phase2MediaSuite, StringComparison.Ordinal))
 {
-    Console.Error.WriteLine("Unknown test suite. Supported suites: admin-product-p2-sql, admin-product-delete-sql, admin-product-p1-unit, admin-product-p2-unit, admin-category-sql, admin-collection-sql, admin-sql-gate-policy, admin-catalog-phase-1-4c-sql, transport-security, admin-catalog-http-contract, admin-catalog-public-sql, admin-owner-session, admin-readiness, admin-catalog-integrity, admin-smoke-isolation.");
+    Console.Error.WriteLine("Unknown test suite. Supported suites: admin-product-p2-sql, admin-product-delete-sql, admin-product-p1-unit, admin-product-p2-unit, h01-inventory-unit, h01-inventory-sql, store-settings-unit, checkout-concurrency-unit, checkout-reservation-sql, discount-unit, discount-usage-sql, discount-usage-a-sql, discount-usage-b-sql, discount-usage-c-sql, admin-category-sql, admin-collection-sql, admin-sql-gate-policy, admin-catalog-phase-1-4c-sql, transport-security, admin-catalog-http-contract, admin-catalog-public-sql, admin-owner-session, admin-readiness, admin-catalog-integrity, admin-smoke-isolation, banner-model, banner-api, banner-integration-sql, cors-dev, media-upload-validator, phase2-media.");
     return 1;
 }
 
@@ -131,7 +163,8 @@ async Task WithAppAsync(
     string environment,
     Func<WebApplication, HttpClient, Task> runChecks,
     Action<WebApplication>? configure = null,
-    string[]? extraArgs = null)
+    string[]? extraArgs = null,
+    Action<IServiceCollection>? configureServices = null)
 {
     // API behavior suites use HTTP; only the dedicated transport suite exercises HTTPS.
     // This keeps ordinary endpoint tests independent of machine certificate setup.
@@ -184,7 +217,7 @@ async Task WithAppAsync(
     WebApplication? app = null;
     try
     {
-        app = KemraApi.CreateApp(args.ToArray());
+        app = KemraApi.CreateApp(args.ToArray(), configureServices);
 
         configure?.Invoke(app);
         await app.StartAsync();
@@ -390,6 +423,87 @@ if (string.Equals(selectedSuite, P2UnitSuite, StringComparison.Ordinal))
     return Complete();
 }
 
+if (string.Equals(selectedSuite, H01InventorySuite, StringComparison.Ordinal))
+{
+    // Non-SQL H-01 inventory movement/concurrency checks: pure helpers + source wiring only.
+    await InventoryConcurrencyChecks.RunAsync(CheckAsync);
+    return Complete();
+}
+
+if (string.Equals(selectedSuite, H01InventorySqlSuite, StringComparison.Ordinal))
+{
+    // H-01-only SQL mode: opening stock, movement/no-op, Reserved, ETag, concurrency and
+    // batch atomicity against the gate-approved disposable test database.
+    await AdminInventoryH01SqlEndpointChecks.RunAsync(CheckAsync, (environment, runChecks, configure, extraArgs) =>
+        WithAppAsync(environment, runChecks, configure, extraArgs));
+    return Complete();
+}
+
+if (string.Equals(selectedSuite, DiscountUnitSuite, StringComparison.Ordinal))
+{
+    // Discount model + validation checks only; no database connection.
+    await DiscountModelChecks.RunAsync(CheckAsync);
+    return Complete();
+}
+
+if (string.Equals(selectedSuite, DiscountUsageSqlSuite, StringComparison.Ordinal))
+{
+    // H-03 global usage-limit SQL mode: atomic consumption, replay, cancellation
+    // restoration and limit edits against the gate-approved disposable test database.
+    await DiscountUsageSqlEndpointChecks.RunAsync(CheckAsync, (environment, runChecks, configure, extraArgs, configureServices) =>
+        WithAppAsync(environment, runChecks, configure, extraArgs, configureServices));
+    return Complete();
+}
+
+if (string.Equals(selectedSuite, DiscountUsageGroupASqlSuite, StringComparison.Ordinal))
+{
+    // H-03 usage group A (4 checkout requests): unlimited, limit exhaustion, historical.
+    await DiscountUsageSqlEndpointChecks.RunGroupAAsync(CheckAsync, (environment, runChecks, configure, extraArgs, configureServices) =>
+        WithAppAsync(environment, runChecks, configure, extraArgs, configureServices));
+    return Complete();
+}
+
+if (string.Equals(selectedSuite, DiscountUsageGroupBSqlSuite, StringComparison.Ordinal))
+{
+    // H-03 usage group B (5 checkout requests): last-use race, idempotency replay/hash.
+    await DiscountUsageSqlEndpointChecks.RunGroupBAsync(CheckAsync, (environment, runChecks, configure, extraArgs, configureServices) =>
+        WithAppAsync(environment, runChecks, configure, extraArgs, configureServices));
+    return Complete();
+}
+
+if (string.Equals(selectedSuite, DiscountUsageGroupCSqlSuite, StringComparison.Ordinal))
+{
+    // H-03 usage group C (5 checkout requests): cancel restore, rename restore,
+    // deactivation and limit edits.
+    await DiscountUsageSqlEndpointChecks.RunGroupCAsync(CheckAsync, (environment, runChecks, configure, extraArgs, configureServices) =>
+        WithAppAsync(environment, runChecks, configure, extraArgs, configureServices));
+    return Complete();
+}
+
+if (string.Equals(selectedSuite, CheckoutConcurrencyUnitSuite, StringComparison.Ordinal))
+{
+    // Simulated checkout race checks only; no database connection.
+    await CheckoutConcurrencyChecks.RunAsync(CheckAsync);
+    return Complete();
+}
+
+if (string.Equals(selectedSuite, CheckoutReservationSqlSuite, StringComparison.Ordinal))
+{
+    // H-03 conditional-reservation SQL mode: last-piece races and multi-line atomicity
+    // against the gate-approved disposable test database.
+    await CheckoutReservationSqlEndpointChecks.RunAsync(CheckAsync, (environment, runChecks, configure, extraArgs, configureServices) =>
+        WithAppAsync(environment, runChecks, configure, extraArgs, configureServices));
+    return Complete();
+}
+
+if (string.Equals(selectedSuite, StoreSettingsUnitSuite, StringComparison.Ordinal))
+{
+    // Store settings validation + schema preservation only; no database connection.
+    await StoreSettingsModelChecks.RunAsync(CheckAsync);
+    await StoreSettingsEndpointChecks.RunAsync(CheckAsync);
+    return Complete();
+}
+
 if (string.Equals(selectedSuite, P2DeleteSqlSuite, StringComparison.Ordinal))
 {
     // Product DELETE SQL-only mode: no other SQL suites, no unrelated P2 SQL tests.
@@ -470,6 +584,39 @@ if (string.Equals(selectedSuite, KemraHttpE2ESuite, StringComparison.Ordinal))
     return Complete();
 }
 
+if (string.Equals(selectedSuite, BannerModelSuite, StringComparison.Ordinal))
+{
+    await BannerModelChecks.RunAsync(CheckAsync);
+    return Complete();
+}
+
+if (string.Equals(selectedSuite, BannerApiSuite, StringComparison.Ordinal))
+{
+    await BannerEndpointChecks.RunAsync(CheckAsync, (environment, runChecks, configure, extraArgs) =>
+        WithAppAsync(environment, runChecks, configure, extraArgs));
+    return Complete();
+}
+
+if (string.Equals(selectedSuite, BannerIntegrationSuite, StringComparison.Ordinal))
+{
+    var disposable = Environment.GetEnvironmentVariable(SqlTestConnectionGate.DisposableTestConnectionSetting);
+    await BannerIntegrationChecks.RunAsync(CheckAsync, disposable);
+    return Complete();
+}
+
+if (string.Equals(selectedSuite, CorsDevSuite, StringComparison.Ordinal))
+{
+    await CorsDevChecks.RunAsync(CheckAsync, (environment, runChecks, configure, extraArgs) =>
+        WithAppAsync(environment, runChecks, configure, extraArgs));
+    return Complete();
+}
+
+if (string.Equals(selectedSuite, MediaUploadValidatorSuite, StringComparison.Ordinal))
+{
+    await MediaUploadValidatorChecks.RunAsync(CheckAsync);
+    return Complete();
+}
+
 if (string.Equals(selectedSuite, TestSelectorDispatchSuite, StringComparison.Ordinal))
 {
     await TestSelectorDispatchChecks.RunAsync(CheckAsync);
@@ -495,6 +642,12 @@ if (string.Equals(selectedSuite, Phase2FinalSuite, StringComparison.Ordinal))
 {
     var disposable = Environment.GetEnvironmentVariable(SqlTestConnectionGate.DisposableTestConnectionSetting);
     await Phase2FinalChecks.RunAsync(CheckAsync, disposable);
+    return Complete();
+}
+if (string.Equals(selectedSuite, Phase2MediaSuite, StringComparison.Ordinal))
+{
+    var disposable = Environment.GetEnvironmentVariable(SqlTestConnectionGate.DisposableTestConnectionSetting);
+    await Phase2FinalChecks.RunMediaOnlyAsync(CheckAsync, disposable);
     return Complete();
 }
 if (string.Equals(selectedSuite, CatalogSqlSuite, StringComparison.Ordinal))
@@ -559,6 +712,19 @@ await CatalogProtectionChecks.RunAsync(CheckAsync, (environment, runChecks, conf
     WithAppAsync(environment, runChecks, configure, extraArgs));
 await CatalogProtectionChecks.RunRateLimitChecksAsync(CheckAsync, (environment, runChecks, configure, extraArgs) =>
     WithAppAsync(environment, runChecks, configure, extraArgs));
+
+// Focused AdminOrderDto ETag serialization + If-Match contract; no database.
+await AdminOrderEtagChecks.RunAsync(CheckAsync);
+
+// Checkout concurrency replay: simulated race outcomes + exception wiring; no SQL Server.
+await CheckoutConcurrencyChecks.RunAsync(CheckAsync);
+
+// H-01 inventory movement/reserved/concurrency/transaction checks; no database.
+await InventoryConcurrencyChecks.RunAsync(CheckAsync);
+
+// Store settings: validation + schema preservation; no database. Owner/CSRF route guards
+// are covered by AuthInfrastructureChecks + MapAdminGroup.
+await StoreSettingsEndpointChecks.RunAsync(CheckAsync);
 
 // Admin catalog read slice: authorization and DTO/query checks need no database. The
 // SQL-backed 200 check needs a dedicated test connection naming the documented test DB.

@@ -170,6 +170,12 @@ internal static class SqlTestConnectionGate
             return SqlTestConnectionGateResult.Reject("TrustServerCertificate must be false");
         }
 
+        var keyValidation = ValidateAllowedKeys(dedicatedConnection);
+        if (keyValidation is not null)
+        {
+            return keyValidation;
+        }
+
         return SqlTestConnectionGateResult.Accept(dedicatedConnection);
     }
 
@@ -216,6 +222,56 @@ internal static class SqlTestConnectionGate
         }
 
         return new ExplicitSecuritySettings(true, string.Empty, encryptCount == 1, trustServerCertificateCount == 1);
+    }
+
+    // Strict key whitelist (R1): only the exact server/database/auth/TLS/application
+    // keys may appear in the dedicated test connection string. Any other key — known
+    // SqlClient keys such as AttachDBFilename or Timeout, credential keys, or unknown
+    // keys — rejects, as do duplicated keys (including synonym pairs such as
+    // Server/Data Source or Database/Initial Catalog supplied twice).
+    private static SqlTestConnectionGateResult? ValidateAllowedKeys(string connectionString)
+    {
+        List<string> keys;
+        try
+        {
+            keys = ParseConnectionStringKeys(connectionString);
+        }
+        catch (ArgumentException)
+        {
+            return SqlTestConnectionGateResult.Reject($"{TestConnectionSetting} is not a valid SQL connection setting");
+        }
+
+        var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        foreach (var key in keys)
+        {
+            var group = CanonicalAllowedKeyGroup(key);
+            if (group is null)
+            {
+                return SqlTestConnectionGateResult.Reject($"connection setting key '{key.Trim()}' is not allowed");
+            }
+
+            if (!seen.Add(group))
+            {
+                return SqlTestConnectionGateResult.Reject($"{group} must not be duplicated or conflicting");
+            }
+        }
+
+        return null;
+    }
+
+    private static string? CanonicalAllowedKeyGroup(string rawKey)
+    {
+        var normalized = rawKey.Trim().ToLowerInvariant().Replace(" ", string.Empty, StringComparison.Ordinal);
+        return normalized switch
+        {
+            "server" or "datasource" => "DataSource",
+            "database" or "initialcatalog" => "InitialCatalog",
+            "integratedsecurity" => "IntegratedSecurity",
+            "encrypt" => "Encrypt",
+            "trustservercertificate" => "TrustServerCertificate",
+            "applicationname" => "ApplicationName",
+            _ => null
+        };
     }
 
     private static List<string> ParseConnectionStringKeys(string connectionString)
@@ -299,8 +355,10 @@ internal static class SqlTestConnectionGate
             // Set a harmless value to discover which canonical security key this synonym maps to.
             builder[key] = "True";
         }
-        catch (ArgumentException)
+        catch (Exception exception) when (exception is ArgumentException or FormatException)
         {
+            // Non-boolean keys (e.g. Timeout) cannot accept "True"; they are simply
+            // not TLS synonyms and are rejected later by the whitelist in Evaluate.
             return null;
         }
 

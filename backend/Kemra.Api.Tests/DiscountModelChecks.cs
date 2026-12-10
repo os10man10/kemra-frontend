@@ -1,4 +1,6 @@
+using System.Text.Json;
 using Kemra.Api.Data;
+using Kemra.Api.Endpoints;
 using Kemra.Api.Models;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.EntityFrameworkCore.Infrastructure;
@@ -19,11 +21,13 @@ public static class DiscountModelChecks
     private const string PercentageMaxSql = "[DiscountType] <> 'percentage' OR [Value] <= 100";
     private const string MinimumSubtotalSql = "[MinimumSubtotal] >= 0";
     private const string DateOrderSql = "[EndsAt] IS NULL OR [StartsAt] IS NULL OR [EndsAt] >= [StartsAt]";
+    private const string UsageCountSql = "[UsageCount] >= 0";
+    private const string MaxUsageCountSql = "[MaxUsageCount] IS NULL OR [MaxUsageCount] >= 1";
 
     private static readonly string[] ForbiddenFields =
     [
         "ProductId", "CollectionId", "CategoryId", "AudienceId", "CustomerId",
-        "UsageCount", "UsageLimit", "MaxUses", "MaxRedemptions", "PerCustomerLimit",
+        "UsageLimit", "MaxUses", "MaxRedemptions", "PerCustomerLimit",
         "FreeShipping", "BuyXGetY", "Automatic", "StartTime", "EndTime",
         "TimeZoneId", "StartsAtUtc", "EndsAtUtc", "CurrencyCode",
         "CreatedAt", "UpdatedAt", "RowVersion", "PaymentGateway", "PaymentProvider",
@@ -45,10 +49,6 @@ public static class DiscountModelChecks
         {
             var id = discount.FindProperty(nameof(Discount.Id))!;
 
-            bool HasDiscountNavigation(IEntityType entity) =>
-                entity.GetNavigations().Any(navigation => navigation.TargetEntityType == discount)
-                || entity.GetSkipNavigations().Any(navigation => navigation.TargetEntityType == discount);
-
             return Task.FromResult(
                 IsSimpleKey(discount, "Id")
                 && id.ClrType == typeof(int)
@@ -58,7 +58,9 @@ public static class DiscountModelChecks
                 && !discount.GetForeignKeys().Any()
                 && !discount.GetNavigations().Any()
                 && !discount.GetSkipNavigations().Any()
-                && !model.GetEntityTypes().Any(HasDiscountNavigation));
+                && model.GetEntityTypes().SelectMany(entity => entity.GetNavigations())
+                    .Count(navigation => navigation.TargetEntityType == discount) == 1
+                && order.GetNavigations().Any(navigation => navigation.Name == "Discount" && navigation.TargetEntityType == discount));
         });
 
         await checkAsync("Discounts uses the documented types, lengths and nullability", () =>
@@ -83,7 +85,9 @@ public static class DiscountModelChecks
                 && discount.FindProperty("StartsAt")!.GetColumnType() == "date"
                 && HasProperty("EndsAt", typeof(DateOnly?), true)
                 && discount.FindProperty("EndsAt")!.GetColumnType() == "date"
-                && HasProperty("IsActive", typeof(bool), false));
+                && HasProperty("IsActive", typeof(bool), false)
+                && HasProperty("UsageCount", typeof(int), false)
+                && HasProperty("MaxUsageCount", typeof(int?), true));
         });
 
         await checkAsync("Discounts defaults are IsActive true, MinimumSubtotal zero and open dates", () =>
@@ -91,6 +95,7 @@ public static class DiscountModelChecks
             var defaults = new Discount();
             var minimum = discount.FindProperty(nameof(Discount.MinimumSubtotal))!;
             var active = discount.FindProperty(nameof(Discount.IsActive))!;
+            var usage = discount.FindProperty(nameof(Discount.UsageCount))!;
 
             return Task.FromResult(
                 defaults.IsActive
@@ -101,7 +106,10 @@ public static class DiscountModelChecks
                 && defaults.StartsAt is null
                 && defaults.EndsAt is null
                 && Equals(minimum.GetDefaultValue(), 0m)
-                && Equals(active.GetDefaultValue(), true));
+                && Equals(active.GetDefaultValue(), true)
+                && defaults.UsageCount == 0
+                && defaults.MaxUsageCount is null
+                && Equals(usage.GetDefaultValue(), 0));
         });
 
         await checkAsync("CK_Discounts_Code_Length restricts the normalized code to 3-20 characters", () =>
@@ -122,18 +130,25 @@ public static class DiscountModelChecks
         await checkAsync("CK_Discounts_Date_Order keeps an inclusive end date on or after the start date", () =>
             Task.FromResult(HasCheck(discount, "CK_Discounts_Date_Order", DateOrderSql)));
 
-        await checkAsync("Discounts has exactly the six documented CHECK constraints", () =>
+        await checkAsync("CK_Discounts_UsageCount_NonNegative forbids a negative counter", () =>
+            Task.FromResult(HasCheck(discount, "CK_Discounts_UsageCount_NonNegative", UsageCountSql)));
+
+        await checkAsync("CK_Discounts_MaxUsageCount_Positive requires null or at least one", () =>
+            Task.FromResult(HasCheck(discount, "CK_Discounts_MaxUsageCount_Positive", MaxUsageCountSql)));
+
+        await checkAsync("Discounts has exactly the eight documented CHECK constraints", () =>
         {
             var checks = discount.GetCheckConstraints().ToArray();
             string[] expected =
             [
                 "CK_Discounts_Code_Length", "CK_Discounts_Type", "CK_Discounts_Value_Positive",
                 "CK_Discounts_Percentage_Max", "CK_Discounts_MinimumSubtotal_NonNegative",
-                "CK_Discounts_Date_Order"
+                "CK_Discounts_Date_Order", "CK_Discounts_UsageCount_NonNegative",
+                "CK_Discounts_MaxUsageCount_Positive"
             ];
 
             return Task.FromResult(
-                checks.Length == 6
+                checks.Length == 8
                 && expected.All(name => HasCheck(discount, name, CheckSql(name))));
         });
 
@@ -146,9 +161,12 @@ public static class DiscountModelChecks
             return Task.FromResult(ForbiddenFields.All(name => !propertyNames.Contains(name, StringComparer.Ordinal)));
         });
 
-        await checkAsync("Orders stores an optional 20-character DiscountCodeSnapshot with no FK or index", () =>
+        await checkAsync("Orders stores DiscountCodeSnapshot plus a nullable DiscountId FK (Restrict) with its index", () =>
         {
             var code = order.FindProperty("DiscountCodeSnapshot");
+            var discountId = order.FindProperty("DiscountId");
+            var discountFk = order.GetForeignKeys()
+                .SingleOrDefault(foreignKey => foreignKey.Properties.Any(property => property.Name == "DiscountId"));
 
             return Task.FromResult(
                 code is not null
@@ -156,7 +174,15 @@ public static class DiscountModelChecks
                 && code.IsNullable
                 && code.GetMaxLength() == 20
                 && code.GetColumnType() == "nvarchar(20)"
-                && !order.GetForeignKeys().Any(foreignKey => foreignKey.PrincipalEntityType.ClrType == typeof(Discount))
+                && discountId is not null
+                && discountId.ClrType == typeof(int?)
+                && discountId.IsNullable
+                && discountFk is not null
+                && discountFk.PrincipalEntityType.ClrType == typeof(Discount)
+                && discountFk.DeleteBehavior == DeleteBehavior.Restrict
+                && order.GetIndexes().Any(index => index.Properties.Any(property => property.Name == "DiscountId")
+                    && !index.IsUnique
+                    && index.GetDatabaseName() == "IX_Orders_DiscountId")
                 && !order.GetIndexes().Any(index => index.Properties.Any(property => property.Name == "DiscountCodeSnapshot")));
         });
 
@@ -271,6 +297,58 @@ public static class DiscountModelChecks
                 && ForbiddenFields.All(name => !discountSnapshot.Contains(name, StringComparison.Ordinal)));
         });
 
+        await checkAsync("Discount usage-limit validation accepts null and positive caps and rejects zero or negative", () =>
+        {
+            AdminSaveDiscountRequest RequestWithMax(int? max) =>
+                new("SAVE10", "percentage", 10m, 0m, null, null, true,
+                    max is null ? Optional<int?>.PresentNull : Optional<int?>.Present(max));
+
+            return Task.FromResult(
+                AdminCatalogEndpoints.TryValidateDiscount(RequestWithMax(null), out _, out _, out _)
+                && AdminCatalogEndpoints.TryValidateDiscount(RequestWithMax(1), out _, out _, out _)
+                && AdminCatalogEndpoints.TryValidateDiscount(RequestWithMax(int.MaxValue), out _, out _, out _)
+                && !AdminCatalogEndpoints.TryValidateDiscount(RequestWithMax(0), out _, out _, out var zeroErrors)
+                && zeroErrors.ContainsKey("maxUsageCount")
+                && !AdminCatalogEndpoints.TryValidateDiscount(RequestWithMax(-3), out _, out _, out _));
+        });
+
+        await checkAsync("Discount write DTO cannot set UsageCount while read DTO exposes usage fields", () =>
+            Task.FromResult(
+                typeof(AdminSaveDiscountRequest).GetProperty("UsageCount") is null
+                && typeof(AdminSaveDiscountRequest).GetProperty("MaxUsageCount") is not null
+                && typeof(AdminDiscountDto).GetProperty("UsageCount") is not null
+                && typeof(AdminDiscountDto).GetProperty("MaxUsageCount") is not null));
+
+        await checkAsync("Discount MaxUsageCount binding distinguishes omitted, explicit null and value, and ignores UsageCount", () =>
+        {
+            var options = new JsonSerializerOptions(JsonSerializerDefaults.Web);
+            options.Converters.Add(new OptionalJsonConverterFactory());
+            AdminSaveDiscountRequest Deserialize(string json) =>
+                JsonSerializer.Deserialize<AdminSaveDiscountRequest>(json, options)!;
+
+            var omitted = Deserialize("""{"code":"SAVE10","discountType":"percentage","value":10,"minimumSubtotal":0,"isActive":true}""");
+            var explicitNull = Deserialize("""{"code":"SAVE10","discountType":"percentage","value":10,"minimumSubtotal":0,"isActive":true,"maxUsageCount":null}""");
+            var positive = Deserialize("""{"code":"SAVE10","discountType":"percentage","value":10,"minimumSubtotal":0,"isActive":true,"maxUsageCount":5,"usageCount":999}""");
+            var zero = Deserialize("""{"code":"SAVE10","discountType":"percentage","value":10,"minimumSubtotal":0,"isActive":true,"maxUsageCount":0}""");
+            var endpointsPath = Path.GetFullPath(Path.Combine(
+                AppContext.BaseDirectory, "..", "..", "..", "..", "Kemra.Api", "Endpoints", "AdminCatalogEndpoints.cs"));
+            var source = File.ReadAllText(endpointsPath);
+
+            return Task.FromResult(
+                !omitted.MaxUsageCount.IsPresent
+                && explicitNull.MaxUsageCount.IsPresent
+                && explicitNull.MaxUsageCount.IsNull
+                && positive.MaxUsageCount.IsPresent
+                && !positive.MaxUsageCount.IsNull
+                && positive.MaxUsageCount.Value == 5
+                && AdminCatalogEndpoints.TryValidateDiscount(omitted, out _, out _, out _)
+                && AdminCatalogEndpoints.TryValidateDiscount(explicitNull, out _, out _, out _)
+                && AdminCatalogEndpoints.TryValidateDiscount(positive, out _, out _, out _)
+                && !AdminCatalogEndpoints.TryValidateDiscount(zero, out _, out _, out var zeroErrors)
+                && zeroErrors.ContainsKey("maxUsageCount")
+                && source.Contains("if (request.MaxUsageCount.IsPresent)", StringComparison.Ordinal));
+        });
+
         await checkAsync("Latest migration target model matches the EF Core model snapshot", () =>
         {
             var migrationsDirectory = Path.GetFullPath(Path.Combine(
@@ -309,6 +387,8 @@ public static class DiscountModelChecks
         "CK_Discounts_Percentage_Max" => PercentageMaxSql,
         "CK_Discounts_MinimumSubtotal_NonNegative" => MinimumSubtotalSql,
         "CK_Discounts_Date_Order" => DateOrderSql,
+        "CK_Discounts_UsageCount_NonNegative" => UsageCountSql,
+        "CK_Discounts_MaxUsageCount_Positive" => MaxUsageCountSql,
         _ => string.Empty
     };
 

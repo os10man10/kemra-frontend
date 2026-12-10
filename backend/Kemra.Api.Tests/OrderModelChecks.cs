@@ -87,9 +87,12 @@ public static class OrderModelChecks
                     "[FulfillmentStatus] IN ('Unfulfilled', 'Preparing', 'Shipped', 'Delivered')"));
         });
 
-        await checkAsync("Orders stores an optional 20-character DiscountCodeSnapshot with no FK or index", () =>
+        await checkAsync("Orders stores DiscountCodeSnapshot plus a nullable DiscountId FK (Restrict) with its index", () =>
         {
             var code = order.FindProperty("DiscountCodeSnapshot");
+            var discountId = order.FindProperty("DiscountId");
+            var discountFk = order.GetForeignKeys()
+                .SingleOrDefault(foreignKey => foreignKey.Properties.Any(property => property.Name == "DiscountId"));
 
             return Task.FromResult(
                 code is not null
@@ -97,7 +100,15 @@ public static class OrderModelChecks
                 && code.IsNullable
                 && code.GetMaxLength() == 20
                 && code.GetColumnType() == "nvarchar(20)"
-                && !order.GetForeignKeys().Any(foreignKey => foreignKey.PrincipalEntityType.ClrType == typeof(Discount))
+                && discountId is not null
+                && discountId.ClrType == typeof(int?)
+                && discountId.IsNullable
+                && discountFk is not null
+                && discountFk.PrincipalEntityType.ClrType == typeof(Discount)
+                && discountFk.DeleteBehavior == DeleteBehavior.Restrict
+                && order.GetIndexes().Any(index => index.Properties.Any(property => property.Name == "DiscountId")
+                    && !index.IsUnique
+                    && index.GetDatabaseName() == "IX_Orders_DiscountId")
                 && !order.GetIndexes().Any(index => index.Properties.Any(property => property.Name == "DiscountCodeSnapshot")));
         });
 

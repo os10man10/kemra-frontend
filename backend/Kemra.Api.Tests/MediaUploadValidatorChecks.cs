@@ -48,6 +48,72 @@ public static class MediaUploadValidatorChecks
             var r = MediaUploadValidator.Validate(jpeg, 1_000_000);
             return Task.FromResult(r.Ok && r.Info!.MimeType == "image/jpeg");
         });
+
+        // ---- Video sniffing (Phase 2B): MP4 / WebM recognized from real bytes only ----
+        // Minimal playable-shaped MP4: ftyp box (major isom, compatible isom/iso2) + empty mdat box.
+        var mp4 = new byte[]
+        {
+            0, 0, 0, 24, (byte)'f', (byte)'t', (byte)'y', (byte)'p',
+            (byte)'i', (byte)'s', (byte)'o', (byte)'m', 0, 0, 0, 0,
+            (byte)'i', (byte)'s', (byte)'o', (byte)'m', (byte)'i', (byte)'s', (byte)'o', (byte)'2',
+            0, 0, 0, 8, (byte)'m', (byte)'d', (byte)'a', (byte)'t'
+        };
+        // Minimal WebM header: EBML magic + DocType "webm" (42 82 84) + Segment element.
+        var webm = new byte[]
+        {
+            0x1A, 0x45, 0xDF, 0xA3, 0x42, 0x82, 0x84, (byte)'w', (byte)'e', (byte)'b', (byte)'m',
+            0x18, 0x53, 0x80, 0x67, 0xFF, 0xFF, 0xFF, 0xFF
+        };
+
+        await checkAsync("Media accepts a real MP4 as Video with null dimensions", () =>
+        {
+            var r = MediaUploadValidator.Validate(mp4, 1_000_000);
+            return Task.FromResult(r.Ok && r.Info is { Kind: "Video", MimeType: "video/mp4", Width: null, Height: null });
+        });
+        await checkAsync("Media accepts a real WebM as Video with null dimensions", () =>
+        {
+            var r = MediaUploadValidator.Validate(webm, 1_000_000);
+            return Task.FromResult(r.Ok && r.Info is { Kind: "Video", MimeType: "video/webm", Width: null, Height: null });
+        });
+        await checkAsync("Media classifies PNG bytes as Image regardless of any claimed video name", () =>
+        {
+            var r = MediaUploadValidator.Validate(png, 1_000_000);
+            return Task.FromResult(r.Ok && r.Info is { Kind: "Image", MimeType: "image/png" });
+        });
+        await checkAsync("Media rejects fake video bytes (text named like a video)", () =>
+        {
+            var fake = System.Text.Encoding.ASCII.GetBytes("this is definitely not an mp4 file at all");
+            return Task.FromResult(!MediaUploadValidator.Validate(fake, 1_000_000).Ok);
+        });
+        await checkAsync("Media rejects executable bytes even when they claim to be video", () =>
+        {
+            var exe = new byte[] { 0x4D, 0x5A, 0x90, 0x00, 0, 0, 0, 24, (byte)'f', (byte)'t', (byte)'y', (byte)'p' };
+            return Task.FromResult(!MediaUploadValidator.Validate(exe, 1_000_000).Ok);
+        });
+        await checkAsync("Media rejects truncated MP4 (ftyp only, no mdat/moov)", () =>
+        {
+            var truncated = mp4[..24];
+            return Task.FromResult(!MediaUploadValidator.Validate(truncated, 1_000_000).Ok);
+        });
+        await checkAsync("Media rejects EBML with non-WebM DocType (matroska)", () =>
+        {
+            var matroska = new byte[]
+            {
+                0x1A, 0x45, 0xDF, 0xA3, 0x42, 0x82, 0x88,
+                (byte)'m', (byte)'a', (byte)'t', (byte)'r', (byte)'o', (byte)'s', (byte)'k', (byte)'a',
+                0x18, 0x53, 0x80, 0x67
+            };
+            return Task.FromResult(!MediaUploadValidator.Validate(matroska, 1_000_000).Ok);
+        });
+        await checkAsync("Media rejects truncated WebM (EBML magic only)", () =>
+        {
+            var truncated = new byte[] { 0x1A, 0x45, 0xDF, 0xA3, 0x01, 0x02 };
+            return Task.FromResult(!MediaUploadValidator.Validate(truncated, 1_000_000).Ok);
+        });
+        await checkAsync("Media rejects an image exceeding the current image size limit", () =>
+            Task.FromResult(!MediaUploadValidator.Validate(png, png.Length - 1).Ok));
+        await checkAsync("Media rejects a video exceeding the caller-supplied size limit", () =>
+            Task.FromResult(!MediaUploadValidator.Validate(mp4, mp4.Length - 1).Ok));
     }
 }
 

@@ -145,6 +145,50 @@ internal static class SqlTestConnectionGateChecks
             return Task.FromResult(!result.IsAccepted && result.Reason.Contains("duplicated or conflicting", StringComparison.Ordinal));
         });
 
+        await checkAsync("SQL gate accepts Application Name alongside the allowed keys", () =>
+        {
+            var builder = SafeBuilder();
+            builder.ApplicationName = "KEMRA_SQL_TEST";
+            var result = SqlTestConnectionGate.Evaluate(builder.ConnectionString);
+            return Task.FromResult(result.IsAccepted);
+        });
+
+        await checkAsync("SQL gate rejects AttachDBFilename even when every other setting is valid", () =>
+        {
+            var result = SqlTestConnectionGate.Evaluate(
+                SafeBuilder().ConnectionString + ";AttachDBFilename=C:\\temp\\other.mdf");
+            return Task.FromResult(!result.IsAccepted && result.Reason.Contains("is not allowed", StringComparison.Ordinal));
+        });
+
+        await checkAsync("SQL gate rejects other known SqlClient keys outside the whitelist", () =>
+        {
+            var timeout = SqlTestConnectionGate.Evaluate(SafeBuilder().ConnectionString + ";Timeout=30");
+            var workstation = SqlTestConnectionGate.Evaluate(SafeBuilder().ConnectionString + ";Workstation ID=OTHER-PC");
+            var emptyUser = SqlTestConnectionGate.Evaluate(SafeBuilder().ConnectionString + ";User ID=");
+            return Task.FromResult(
+                !timeout.IsAccepted && timeout.Reason.Contains("is not allowed", StringComparison.Ordinal)
+                && !workstation.IsAccepted && workstation.Reason.Contains("is not allowed", StringComparison.Ordinal)
+                && !emptyUser.IsAccepted && emptyUser.Reason.Contains("is not allowed", StringComparison.Ordinal));
+        });
+
+        await checkAsync("SQL gate rejects unlisted server aliases", () =>
+        {
+            var result = SqlTestConnectionGate.Evaluate(
+                "Addr=DESKTOP-OJ3U2B4;Initial Catalog=KemraMigrationCheck_20261126;Integrated Security=True;Encrypt=True;TrustServerCertificate=False");
+            return Task.FromResult(!result.IsAccepted && result.Reason.Contains("is not allowed", StringComparison.Ordinal));
+        });
+
+        await checkAsync("SQL gate rejects duplicated database and server synonym keys", () =>
+        {
+            var duplicateDatabase = SqlTestConnectionGate.Evaluate(
+                "Database=KemraDev;Data Source=DESKTOP-OJ3U2B4;Initial Catalog=KemraMigrationCheck_20261126;Integrated Security=True;Encrypt=True;TrustServerCertificate=False");
+            var duplicateServer = SqlTestConnectionGate.Evaluate(
+                "Server=OTHER-SERVER;Data Source=DESKTOP-OJ3U2B4;Initial Catalog=KemraMigrationCheck_20261126;Integrated Security=True;Encrypt=True;TrustServerCertificate=False");
+            return Task.FromResult(
+                !duplicateDatabase.IsAccepted && duplicateDatabase.Reason.Contains("duplicated or conflicting", StringComparison.Ordinal)
+                && !duplicateServer.IsAccepted && duplicateServer.Reason.Contains("duplicated or conflicting", StringComparison.Ordinal));
+        });
+
         // ---- Strictly isolated disposable-LocalDB test-only path ----
         const string allowedDs = "(localdb)\\KEMRA-P1-Verify";
         const string allowedDb = "Kemra_Phase1_Auth_Test";

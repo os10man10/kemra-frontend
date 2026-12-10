@@ -209,7 +209,16 @@ public static class AuthEndpointChecks
                     // Server discounts: list, create and update.
                     "/api/v1/admin/discounts/",
                     "/api/v1/admin/discounts/",
-                    "/api/v1/admin/discounts/{id:int}"
+                    "/api/v1/admin/discounts/{id:int}",
+                    // Single-store settings.
+                    StoreSettingsEndpoints.AdminRoute + "/",
+                    StoreSettingsEndpoints.AdminRoute + "/",
+                    // Server banners: GET + POST share the route; GET, PUT and DELETE share the by-id route.
+                    BannerEndpoints.AdminBannersRoute + "/",
+                    BannerEndpoints.AdminBannersRoute + "/",
+                    BannerEndpoints.BannerByIdRoute,
+                    BannerEndpoints.BannerByIdRoute,
+                    BannerEndpoints.BannerByIdRoute
                 ];
                 Array.Sort(expected, StringComparer.Ordinal);
 
