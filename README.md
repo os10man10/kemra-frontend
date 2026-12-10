@@ -1,6 +1,6 @@
 # Kemra storefront
 
-Kemra is a React and Vite storefront for the perfume, sneaker, and watch collections. The repository also contains a separate `backend/Kemra.Api` ASP.NET Core project; the frontend is not connected to it yet (product data comes from DummyJSON, and account, order, payment, and inventory actions remain frontend demos).
+Kemra is a React and Vite storefront for perfume, sneaker, and watch collections. The repository includes `backend/Kemra.Api`, an ASP.NET Core 10 API backed by EF Core + SQL Server. Product/catalog, checkout/orders, inventory, discounts, admin catalog/media/inventory/orders, and store settings use Kemra APIs; external payment, shipping, notifications, customer accounts, and real-time providers are not implemented. No connection string, secret, Owner account, or production domain is stored in this repository.
 
 ## Run locally
 
@@ -14,16 +14,19 @@ npm run dev
 ```sh
 npm run lint
 npm run build
+node scripts/check-session-state.mjs
 ```
+
+Production builds require `VITE_API_BASE_URL`, set to an HTTPS KEMRA API origin. No production domain is invented. Backend checks use `dotnet build backend/Kemra.Api/Kemra.Api.csproj` and `dotnet run --project backend/Kemra.Api.Tests`; no database is required for non-SQL checks.
 
 ## Product data
 
-Product requests are centralized in `src/services/products.js`. By default, the demo uses DummyJSON. Copy `.env.example` to `.env.local` to set a different API base URL:
+Product requests are centralized in `src/services/products.js`. `VITE_API_BASE_URL` selects the Kemra.Api origin; local development can use the Vite proxy. No DummyJSON or mock catalog fallback exists.
 
-```env
-VITE_API_BASE_URL=https://dummyjson.com
-```
+**Cart + favorites:** browser `localStorage` stores only `productId`, `variantId`, `quantity`, `price`, and safe `thumbnail` recovery fields; products/images render from catalog. Legacy full-product/base64 records are strip-migrated. Favorites persistence is slim. Ratings remain a local preview. Cart storage quota failures are shown. Browser-stored customer data is not used for checkout.
 
-Changing the base URL alone will not make a different backend compatible; its product, category, search, and detail response shapes must match or be mapped in the service layer.
+**Checkout:** `POST /api/v1/orders` sends only ids, quantities, customer/order fields, payment method and `Idempotency-Key`. Server recomputes prices/discounts/totals, snapshots order lines/customer, verifies products/variants, reserves inventory, records movements/events, and applies supported discounts. Cash-on-delivery is the only current payment method. Shipping amount/tax are currently zero; shipping, refunds, external payment and notifications are not implemented. Client-side `unavailableItems`, totals and price display are convenience, not source of truth.
 
-Cart, favorites, and ratings currently use browser `localStorage` for frontend demos. Checkout only previews the flow: it saves a demo order only in the browser's localStorage and does not call the API, because no OrderService or order endpoint exists yet. The contact form opens an email app; it does not send a message directly from the site.
+**Admin:** products/categories/collections/media/inventory/orders/discounts use Admin API. Store Settings uses `GET /api/v1/store-settings`, `GET/PUT /api/v1/admin/store-settings`. Customers/Analytics/Shipping derive from real server orders (currently bounded to the latest 200; no all-time claim). **Banners** use Admin/Public APIs on the expanded schema (`ExpandBannersForHeroContent`); legacy browser-local banners remain only as a failure fallback. Customer accounts, external shipping/carrier tracking, refunds, and external analytics are not implemented.
+
+The contact form builds a `mailto:` link; it does not send a message directly from the site. Support email + http/https social + hero banner destinations are validated. Store Settings persistence requires the existing StoreSettings table in the deployed database; no migration is created here.

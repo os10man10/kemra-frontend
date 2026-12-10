@@ -1,6 +1,6 @@
 # Kemra.Api
 
-ASP.NET Core 10 Web API (`net10.0`). يشمل المرحلة 1 وشرائح الكتالوج والمخزون ومخطط الطلبات وIdentity والبنرات وإعدادات المتجر والخصومات من المرحلة 2: إعداد EF Core لمزوّد SQL Server، و27 جدولًا في النموذج، مع 10 migrations مصدرية في `Data/Migrations/`. تحقق من السلسلة الكاملة على قاعدة مؤقتة ثم حُذفت، بينما لا يوجد إعداد اتصال دائم ولا تطبيق على `KemraDev`. سُجّلت البنية الأساسية للمصادقة والسياسة في الخطوة 1b، وأُضيفت شريحة دخول/خروج الأدمن بـCookie مع CSRF وقفل Identity وتحديد معدل محاولات الدخول؛ لم يُختبر تسجيل دخول حقيقي على قاعدة منفصلة، وتوجد الآن واجهات إدارة للمنتجات البسيطة والتصنيفات والكوليكشنات ورفع/استعراض الوسائط؛ إدارة Variants وخدمات الطلبات والمخزون والخصومات ما زالت غير مكتملة.
+ASP.NET Core 10 Web API (`net10.0`). يشمل المرحلة 1 وشرائح الكتالوج والمخزون ومخطط الطلبات وIdentity والبنرات وإعدادات المتجر والخصومات من المرحلة 2: إعداد EF Core لمزوّد SQL Server، و27 جدولًا في النموذج، مع 13 migration مصدرية في `Data/Migrations/`. تحقق من السلسلة الكاملة على قاعدة مؤقتة ثم حُذفت، بينما لا يوجد إعداد اتصال دائم ولا تطبيق على `KemraDev`. سُجّلت البنية الأساسية للمصادقة والسياسة في الخطوة 1b، وأُضيفت شريحة دخول/خروج الأدمن بـCookie مع CSRF وقفل Identity وتحديد معدل محاولات الدخول؛ لم يُختبر تسجيل دخول حقيقي على قاعدة منفصلة، وتوجد الآن واجهات إدارة للمنتجات البسيطة والتصنيفات والكوليكشنات ورفع/استعراض الوسائط؛ إدارة Variants وخدمات الطلبات والمخزون والخصومات ما زالت غير مكتملة.
 
 ## Endpoints
 
@@ -41,7 +41,7 @@ curl http://localhost:5080/api/v1/health
 GET /openapi/v1.json
 ```
 
-المستند مُفعّل في بيئة `Development` فقط، ويحتوي `GetHealth` وواجهات قراءة الكتالوج (`GetCatalogCategories`, `GetCatalogProducts`, `GetCatalogProductById`). لا واجهة Scalar/UI محليًا في هذه المرحلة.
+المستند مُفعّل في بيئة `Development` فقط، ويحتوي جميع المسارات المسجلة حاليًا (الصحة والكتالوج العام والإداري والطلبات والخصومات والإعدادات والوسائط والمصادقة؛ 46 مسارًا، منها 40 مسماة). لا واجهة Scalar/UI محليًا في هذه المرحلة.
 
 ## نموذج الكتالوج
 
@@ -67,32 +67,32 @@ GET /openapi/v1.json
 
 ## نموذج البنرات
 
-- `KemraDbContext` يعرّف `DbSet<Banner>` وجدول `Banners`؛ الكيان في `Models/Banner.cs`، ومصدر الـmigration هو `Data/Migrations/20261126100543_AddBanners.cs` ولم يُطبَّق على `KemraDev`؛ التحقق تم على قاعدة مؤقتة فقط.
-- `Title` مطلوب بطول 256، و`Subtitle?` بطول 1000، و`CtaLabel` مطلوب بطول 64. `MediaAssetId` مطلوب إلى `MediaAssets`، و`PosterMediaAssetId?` اختياري إلى الجدول نفسه ولا يجوز أن يساوي `MediaAssetId`.
-- وجهة واحدة مطلوبة بالضبط: `CategoryId?` أو `CollectionId?` مع `CK_Banners_Destination_ExactlyOne` الذي يمنع غياب الوجهة أو اجتماعهما. `Position` غير سالب وغير فريد، و`IsVisible` افتراضه `false`.
-- أربعة FKs كلها بـ`DeleteBehavior.Restrict`، وخمسة فهارس غير فريدة: `IX_Banners_MediaAssetId` و`IX_Banners_PosterMediaAssetId` و`IX_Banners_CategoryId` و`IX_Banners_CollectionId` و`IX_Banners_IsVisible_Position`، إلى جانب `PK_Banners`.
-- لا حقول `TargetType`/`TargetId` أو جدولة أو `Placement` أو بايتات ملفات، ولا endpoints للبنرات ولا رفع وسائط ولا ربط بالواجهة.
-- كون الـposter صورة وتوافقه مع نوع الوسيط الأساسي يحتاج تحققًا في خدمة الأدمن عند إضافتها؛ لا يمكن فرضه بـCHECK عادي بين `Banners` و`MediaAssets`.
+- `KemraDbContext` يعرّف `DbSet<Banner>` وجدول `Banners`؛ الكيان في `Models/Banner.cs`، ومصادر الـmigrations هي `Data/Migrations/20261126100543_AddBanners.cs` و`20261209130000_ExpandBannersForHeroContent.cs`؛ فحص قراءة فقط لاحق أكد تطبيق الـ13 Migration كلها على `KemraDev` (وجدول `Banners` فارغ عليها حالياً).
+- حقول نصية اختيارية بأطوال: `Title` ‏256، `Subtitle` ‏1000، `Eyebrow` ‏60، `CtaLabel` ‏64، `CtaLink` ‏256، `AltText` ‏160. `MediaAssetId` مطلوب إلى `MediaAssets` (صورة أو فيديو)، و`PosterMediaAssetId?` اختياري إلى الجدول نفسه ولا يجوز أن يساوي `MediaAssetId`.
+- الوجهة: `CategoryId?` XOR `CollectionId?` مع `CK_Banners_Destination_NotBoth` (لا اجتماع، والغياب مسموح لبنرات `CtaLink` الخالصة؛ وخدمة الأدمن تمنع اجتماع `CtaLink` مع أي وجهة مهيكلة وتفرض مساراً داخلياً آمناً). `Position` غير سالب وغير فريد، و`IsVisible` افتراضه `false`، وحقول عرض/جدولة (`Show*`، محاذاة، Overlay ‏0–100، ‏`StartsAt?`/`EndsAt?` بنافذة CHECK سليمة).
+- أربعة FKs كلها بـ`DeleteBehavior.Restrict`، وفهارس غير فريدة تشمل `IX_Banners_IsVisible_Position` و`IX_Banners_Visibility_Window` (`IsVisible`,`StartsAt`,`EndsAt`)، إلى جانب `PK_Banners`.
+- لا حقول `TargetType`/`TargetId` أو `Placement` أو بايتات ملفات. توجد واجهتا بنرات منفذتان في `Endpoints/BannerEndpoints.cs`: إدارة محمية Owner+CSRF (`/api/v1/admin/banners` CRUD مع ETag دون فرض `If-Match` في v1) وعامة (`GET /api/v1/catalog/banners` مرئي داخل الجدولة شاملة النهاية وبـrate limiting)، والرفع عبر Media API، والواجهة مربوطة بالصفحتين مع Fallback محلي عند فشل الطلب فقط.
+- كون الـposter صورة وتوافقه مع نوع الوسيط الأساسي (Poster للفيديو فقط) منفّذ في خدمة الأدمن، لأنه لا يمكن فرضه بـCHECK عادي داخل `Banners` (يحتاج قراءة `MediaAssets.Kind`).
 
 ## نموذج إعدادات المتجر
 
-- `KemraDbContext` يعرّف `DbSet<StoreSettings>` وجدول `StoreSettings`؛ الكيان في `Models/StoreSettings.cs`، ومصدر الـmigration هو `Data/Migrations/20261126103037_AddStoreSettings.cs` ولم يُطبَّق على `KemraDev`؛ التحقق تم على قاعدة مؤقتة فقط ولا يحتوي بيانات seed.
+- `KemraDbContext` يعرّف `DbSet<StoreSettings>` وجدول `StoreSettings`؛ الكيان في `Models/StoreSettings.cs`، ومصدر الـmigration هو `Data/Migrations/20261126103037_AddStoreSettings.cs`. لا يُدَّعى تطبيقها على `KemraDev` في هذه الجلسة؛ checks غير SQL على قاعدة مؤقتة سابقًا لا تثبت النشر، ولا بيانات seed.
 - متجر واحد فقط: `Id` ثابت قيمته `1` مع `ValueGeneratedNever()` و`CK_StoreSettings_Singleton` (`[Id] = 1`)؛ لا أعمدة متاجر أو مستأجرين.
 - `DefaultCurrencyCode` مطلوب `nchar(3)` بافتراض `EGP` في CLR وDB، دون CHECK أو قيد يمنع عملات أخرى؛ واجهة اختيار العملة مؤجلة لمرحلة ربط الإعدادات بالواجهة.
-- `LowStockThreshold` مطلوب بين 1 و999 وافتراضه `4` عبر `CK_StoreSettings_LowStockThreshold`؛ إعداد عام يُستخدم لاحقًا مع `Available = OnHand - Reserved` ولا يُخزَّن في صفوف `Inventory`.
-- `SupportEmail` مطلوب `nvarchar(256)`، و`FooterDescription?` اختياري `nvarchar(220)` حيث تعني القيمة الفارغة إخفاء الوصف. روابط `InstagramUrl` و`FacebookUrl` و`WhatsAppUrl` و`TikTokUrl` اختيارية `nvarchar(2048)`؛ التحقق المقبول مستقبلًا هو رابط مطلق `http` أو `https`.
-- لا FKs ولا علاقات ولا فهارس عدا `PK_StoreSettings`، ولا حقول دفع أو أسرار أو تواريخ أو `RowVersion`. القيم الافتراضية الحالية للواجهة (`support@kemra.com`، وصف الفوتر، وروابط التواصل) موثقة في `docs/BACKEND_DATA_MODEL.md` ولا تُزرع في قاعدة البيانات؛ عند غياب الصف تُعاد من الخدمة دون كتابة، وأول حفظ أدمن ينشئ الصف.
+- `LowStockThreshold` مطلوب بين 1 و999 وافتراضه `4` عبر `CK_StoreSettings_LowStockThreshold`؛ إعداد عام مع `Available = OnHand - Reserved`. Admin Inventory + Store Settings يزامنان `adminCatalog.getLowStockThreshold` من API. لا يُخزَّن threshold في صفوف `Inventory`.
+- `SupportEmail` مطلوب `nvarchar(256)`، و`FooterDescription?` اختياري `nvarchar(220)` حيث تعني القيمة الفارغة إخفاء الوصف. روابط `InstagramUrl` و`FacebookUrl` و`WhatsAppUrl` و`TikTokUrl` اختيارية `nvarchar(2048)`؛ القيمة الفارغة تخفي القناة، والقيمة غير الفارغة يجب أن تكون رابطًا مطلقًا `http` أو `https`.
+- لا FKs ولا علاقات ولا فهارس عدا `PK_StoreSettings`، ولا حقول دفع أو أسرار أو `RowVersion`. لا row-level concurrency؛ last-save-wins. القيم الافتراضية القديمة للواجهة ليست بيانات seed. عند غياب الصف تُعاد قيم فارغة و`4` دون كتابة، وأول حفظ أدمن ينشئ `Id=1`.
 
 ## نموذج الخصومات
 
 - `KemraDbContext` يعرّف `DbSet<Discount>` وجدول `Discounts`؛ الكيان في `Models/Discount.cs`، ومصدر الـmigration هو `Data/Migrations/20261126105638_AddDiscounts.cs` ولم يُطبَّق على `KemraDev`؛ التحقق تم على قاعدة مؤقتة فقط ولا يحتوي بيانات seed، ولم تعدَّل migrations سابقة.
 - الخصم كود يُطبَّق مرة واحدة على `Subtotal` قبل الشحن والضرائب. `Orders.DiscountAmount` يحفظ المبلغ المطبَّق، و`Orders.DiscountCodeSnapshot?` يحفظ الكود المستخدم (`nvarchar(20)`، بلا FK أو فهرس لأن `RequestHash` لا يكشف الكود). `OrderItems.DiscountAmountSnapshot` يبقى لخصم البنود المؤجل بلا تغيير.
-- `Code` مطلوب `nvarchar(20)`، وفريد عبر `IX_Discounts_Code`؛ التطبيع إلى uppercase والتحقق من 3–20 حرفًا/رقمًا/`-`/`_` في الخدمة المستقبلية، بينما يضمن `CK_Discounts_Code_Length` الطول في DB.
+- `Code` مطلوب `nvarchar(20)`، وفريد عبر `IX_Discounts_Code`؛ التطبيع إلى uppercase والتحقق من 3–20 حرفًا/رقمًا/`-`/`_` في الخدمة، بينما يضمن `CK_Discounts_Code_Length` الطول في DB.
 - `DiscountType` مطلوب بـ`percentage` أو `fixed`؛ `Value` مطلوب `decimal(18,2)` موجب، مع سقف 100 للنسبة ومنع تجاوز الخصم الثابت لـ`Subtotal`. `MinimumSubtotal` مطلوب `decimal(18,2)` بافتراض `0` وغير سالب.
-- `StartsAt?` و`EndsAt?` من نوع SQL `date` بلا أوقات أو مناطق زمنية، **ويوم النهاية شامل** وفق تاريخ المتجر في مصر. الخدمة المستقبلية تحوّل نصوص `YYYY-MM-DD` إلى `DateOnly` وتقارن يوم المتجر بيوم النهاية.
+- `StartsAt?` و`EndsAt?` من نوع SQL `date` بلا أوقات أو مناطق زمنية، **ويوم النهاية شامل** وفق تاريخ المتجر في مصر. الخدمة تحوّل نصوص `YYYY-MM-DD` إلى `DateOnly` وتقارن يوم المتجر بيوم النهاية.
 - `IsActive` مطلوب وافتراضه `true` لمطابقة نموذج الأدمن الحالي. المبالغ بعملة المتجر الحالية بلا تحويل؛ تغيير `StoreSettings.DefaultCurrencyCode` يستلزم مراجعة أو إيقاف الأكواد النشطة.
-- القيود الستة: `CK_Discounts_Code_Length` و`CK_Discounts_Type` و`CK_Discounts_Value_Positive` و`CK_Discounts_Percentage_Max` و`CK_Discounts_MinimumSubtotal_NonNegative` و`CK_Discounts_Date_Order`؛ لا FKs ولا فهارس أخرى عدا الـPK والفهرس الفريد. لا نطاقات منتجات/كوليكشن ولا حدود استخدام ولا أنواع متقدمة ولا حقول دفع أو أسرار.
-- الحساب والتقريب النهائيان مسؤولية خدمة الطلبات لاحقًا: مرة واحدة إلى منزلتين عشريتين بـ`MidpointRounding.AwayFromZero` للمبالغ الموجبة، بما يطابق تقريب JavaScript الحالي. لا خدمة خصومات ولا endpoints ولا ربط بالواجهة في هذه الشريحة.
+- القيود الثمانية: الستة الأصلية `CK_Discounts_Code_Length` و`CK_Discounts_Type` و`CK_Discounts_Value_Positive` و`CK_Discounts_Percentage_Max` و`CK_Discounts_MinimumSubtotal_NonNegative` و`CK_Discounts_Date_Order`، و`CK_Discounts_UsageCount_NonNegative` و`CK_Discounts_MaxUsageCount_Positive`؛ لا FKs من `Discounts` نفسها ولا فهارس أخرى عدا الـPK وفهرس الكود الفريد، مع علاقة `Orders.DiscountId` الاختيارية (Restrict) وفهرسها `IX_Orders_DiscountId`. لا نطاقات منتجات/كوليكشن ولا حدود استخدام لكل عميل ولا أنواع متقدمة ولا حقول دفع أو أسرار.
+- الحساب والتقريب النهائيان على الخادم: مرة واحدة إلى منزلتين عشريتين بـ`MidpointRounding.AwayFromZero` للمبالغ الموجبة. `AdminCatalogEndpoints` + `CatalogEndpoints` + Admin Discounts + checkout discounts متصلة؛ الخصم حسب المنتج/المجموعة والأنواع المتقدمة مؤجلة، بينما الحد الإجمالي للاستخدام منفذ (استهلاك ذري عند إنشاء الطلب واستعادة مرة واحدة عند الإلغاء) وترحيله مطبق على قاعدة الاختبار فقط.
 
 ## التشغيل
 
@@ -108,7 +108,18 @@ dotnet run --project Kemra.Api
 - CORS يقرأ `Cors:AllowedOrigins` من الإعدادات؛ البيئة الافتراضية لا تسمح بأي origin.
 - `AllowedHosts: "*"` في `Development` من `appsettings.json`؛ `Production` يتطلب hosts صريحة وغير `*` عبر `AllowedHosts`؛ تحديد دومين `Production` قرار مفتوح في المرحلة 11، مع HTTPS redirection وHSTS وForwardedHeaders المفعلة في غير Development. حد الدخول المعتمد على IP يحتاج ضبط proxy صحيحًا خلف أي reverse proxy.
 - لا أسرار ولا connection strings هنا، ولم يُضف إعداد دائم؛ يُمرَّر `ConnectionStrings:Kemra` لعملية التشغيل عند الحاجة فقط.
-- تحقق Migrations: طُبقت السلسلة الكاملة (7) ورُجعت إلى `0` على `KemraMigrationCheck_20261126` ثم حُذفت القاعدة؛ `KemraDev` بقيت عند `20261125170935_InitialCatalog` مع 11 جدول كتالوج و5 صفوف `Audiences`. لا يسمح هذا التحقق بتطبيق migrations عليها.
-- لم تُضف بعد: خدمة الخصومات أو تطبيقها ورفع الوسائط وواجهات الطلبات وإدارة المخزون وواجهات البنرات؛ سُجّلت البنية الأساسية للمصادقة والسياسة في الخطوة 1b من المرحلة 3، وأُضيفت شريحة الدخول والخروج بـCookie وCSRF، بينما الصلاحيات التشغيلية للواجهات الإدارية ما زالت مؤجلة. واجهات قراءة الكتالوج أُضيفت مبكرًا ضمن عمل المرحلة 5 ولا تُحسب إنجازًا للمرحلة 2.
+- تحقق Migrations: طُبقت السلسلة الكاملة (7) ورُجعت إلى `0` على `KemraMigrationCheck_20261126` ثم حُذفت القاعدة؛ `KemraDev` بقيت عند `20261125170935_InitialCatalog` مع 11 جدول كتالوج و5 صفوف `Audiences`. لا يسمح هذا التحقق بتطبيق migrations عليها. (سجل تاريخي أعلاه؛ في 9 ديسمبر 2026 تحقق قراءةً فقط أن قاعدة الاختبار `KemraMigrationCheck_20261126` موجودة وONLINE وتحمل الترحيلات الاثني عشر كلها و28 جدولًا شاملًا سجل الترحيلات — أما حالة `KemraDev` الحالية فغير مُتحقق منها ولم تُلمس.)
+- أُضيفت لاحقًا: خدمة الخصومات وتطبيقها ورفع الوسائط وواجهات الطلبات وإدارة المخزون؛ وواجهات البنرات (Admin/Public) أُضيفت لاحقاً مع ربط الواجهة الأمامية؛ سُجّلت البنية الأساسية للمصادقة والسياسة في الخطوة 1b من المرحلة 3، وأُضيفت شريحة الدخول والخروج بـCookie وCSRF، بينما الصلاحيات التشغيلية للواجهات الإدارية ما زالت مؤجلة. واجهات قراءة الكتالوج أُضيفت مبكرًا ضمن عمل المرحلة 5 ولا تُحسب إنجازًا للمرحلة 2.
 
-Total source migrations: 10. Migrations after the original seven, including 20261201160000_AddCategoryAndProductIntegrityChecks and the two December 3 catalog migrations, are not verified on any live database; the previously documented target remains at seven applied migrations.
+Total source migrations: 13 (last: `20261209130000_ExpandBannersForHeroContent`). The original count of 12 predates the banners expansion; a later read-only audit verified all 13 recorded in `KemraDev`'s `__EFMigrationsHistory` (no migration was created or applied by that audit). See `docs/BACKEND_ROADMAP.md` + `docs/BACKEND_DATA_MODEL.md` for current verification scope; re-read actual database history before any separately authorized migration.
+
+## Current Implementation Status
+
+- **Implemented:** catalog, media, inventory, order/checkout, discounts, admin, Store Settings, order-derived Customers/Analytics/Shipping, auth/security + safe frontend integration.
+- **Tested:** in-place `dotnet build`, full `dotnet run --project backend/Kemra.Api.Tests`, `admin-kemra-http-e2e`, the `Kemra.Api.Tests` console harness, frontend lint, `npx vite build`, session checks + `npm test`. Actual command output is recorded in the session report; repo documentation does not claim remote CI.
+- **Not Implemented:** customer accounts, carrier/tracking/refunds/notifications, external payment/shipping, advanced discounts, all-time analytics, real-time reports. (Hero Banners Admin/Public APIs are implemented; see «نموذج البنرات».)
+- **Banners limitations:** legacy browser-local banners are retained only as a failure fallback pending a separately approved migration to server rows; the storefront Collection route (`/collection/:slug`) is implemented.
+- **Pending External Integration:** existing `AddStoreSettings` migration + all others on a separately authorized applied database; production `ConnectionStrings`, `AllowedHosts`, `VITE_API_BASE_URL`, Data Protection + trusted infrastructure; SQL concurrency checks outside verified C-01/C-02 scope.
+- **Pending Owner Decision:** migration of legacy browser-local banner data to server rows (separate approval; remodel/schema itself is implemented); RequestHash keyed HMAC vs SHA-256 + legacy key; Category `RowVersion`; StoreSettings `RowVersion`; shipping + analytics + customer scope; production `npm run build` `VITE_API_BASE_URL`.
+- **Database Changes Required:** none created by the banners documentation update. Existing StoreSettings must already exist. The banners expansion migration was verified applied on `KemraDev` by a later read-only check; any future migration still needs separate authorization.
+- **Known Limitations:** `ListAdminOrders` latest 200; current reports are not all-time; StoreSettings last-save-wins; C-01/C-02 concurrency verified on test SQL Server; other SQL concurrency + production runtime not verified; `npm run build` requires externally supplied `VITE_API_BASE_URL`.
