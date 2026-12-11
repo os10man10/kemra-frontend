@@ -43,6 +43,55 @@ public static class AdminOwnerSessionValidatorChecks
             return !await AdminOwnerSessionValidator.IsAuthorizedOwnerAsync(Principal("1", AdminRoles.Owner, "stamp"), users);
         });
 
+        // T3: IsEnabled=false ALONE must reject (not locked out, security stamp still matches,
+        // Owner role still present) — the IsEnabled gate is isolated from lockout/stamp effects.
+        await checkAsync("T3: IsEnabled=false alone (matching stamp, not locked out) loses access", async () =>
+        {
+            var disabledUser = new ApplicationUser
+            {
+                Id = 1,
+                UserName = "owner@example.test",
+                Email = "owner@example.test",
+                SecurityStamp = "stamp",
+                LockoutEnabled = true,
+                IsEnabled = false
+            };
+            var users = Fake(disabledUser, owner: true, lockedOut: false, securityStamp: "stamp");
+            return !await AdminOwnerSessionValidator.IsAuthorizedOwnerAsync(Principal("1", AdminRoles.Owner, "stamp"), users);
+        });
+
+        await checkAsync("T3: ValidateAsync rejects and signs out an IsEnabled=false session", async () =>
+        {
+            var disabledUser = new ApplicationUser
+            {
+                Id = 1,
+                UserName = "owner@example.test",
+                Email = "owner@example.test",
+                SecurityStamp = "stamp",
+                LockoutEnabled = true,
+                IsEnabled = false
+            };
+            var users = Fake(disabledUser, owner: true, lockedOut: false, securityStamp: "stamp");
+            var services = new ServiceCollection();
+            services.AddSingleton<UserManager<ApplicationUser>>(users);
+            using var provider = services.BuildServiceProvider();
+            var scheme = new AuthenticationScheme(
+                IdentityConstants.ApplicationScheme,
+                IdentityConstants.ApplicationScheme,
+                typeof(CookieAuthenticationHandler));
+            var http = new DefaultHttpContext { RequestServices = provider };
+            var principal = Principal("1", AdminRoles.Owner, "stamp");
+            var context = new CookieValidatePrincipalContext(
+                http,
+                scheme,
+                new CookieAuthenticationOptions(),
+                new AuthenticationTicket(principal, scheme.Name));
+
+            await AdminOwnerSessionValidator.ValidateAsync(context);
+
+            return context.Principal is null;
+        });
+
         await checkAsync("Security-stamp invalidation rejects old session", async () =>
         {
             var users = Fake(user, owner: true, lockedOut: false, securityStamp: "new-stamp");

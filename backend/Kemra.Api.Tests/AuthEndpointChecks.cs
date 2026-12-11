@@ -15,6 +15,7 @@ using Microsoft.Extensions.DependencyInjection.Extensions;
 using Microsoft.AspNetCore.Hosting.Server;
 using Microsoft.AspNetCore.Hosting.Server.Features;
 using Microsoft.Extensions.Logging;
+using Microsoft.Extensions.Logging.Abstractions;
 using Microsoft.Extensions.Options;
 
 namespace Kemra.Api.Tests;
@@ -97,12 +98,12 @@ public static class AuthEndpointChecks
                 return response.StatusCode == HttpStatusCode.BadRequest;
             });
 
-            await checkAsync("Login with a valid CSRF header fails generically without a database", async () =>
+            await checkAsync("Login with a valid CSRF header fails generically for an unknown user", async () =>
             {
                 var response = await PostLoginAsync(cookies, csrfToken);
                 var body = await response.Content.ReadAsStringAsync();
 
-                return response.StatusCode == HttpStatusCode.ServiceUnavailable
+                return response.StatusCode == HttpStatusCode.Unauthorized
                     && !body.Contains("ConnectionString", StringComparison.OrdinalIgnoreCase)
                     && !body.Contains("SqlException", StringComparison.OrdinalIgnoreCase)
                     && !body.Contains("password", StringComparison.OrdinalIgnoreCase)
@@ -292,6 +293,75 @@ public static class AuthEndpointChecks
                 var response = await cookies.SendAsync(request);
                 return signIn && response.StatusCode == HttpStatusCode.OK;
             });
+        }, seedViewer: false);
+
+        // T1: a disabled Owner (IsEnabled=false) with the CORRECT password is rejected
+        // with the generic credential failure, no authentication cookie is issued, and
+        // no valid session exists afterwards. Real login endpoint + persisted store.
+        await WithInMemoryOwnerAppAsync(async (cookies, store) =>
+        {
+            var owner = store.FindUser(1);
+            if (owner is not null) { owner.IsEnabled = false; }
+            var token = await GetCsrfTokenAsync(cookies);
+            var login = await PostLoginAsync(cookies, token);
+            var loginBody = await login.Content.ReadAsStringAsync();
+            var sessionAfter = await cookies.GetAsync(AuthEndpoints.SessionRoute);
+            await checkAsync("T1: disabled Owner login rejected generically with no auth cookie", () =>
+                Task.FromResult(owner is not null
+                    && login.StatusCode == HttpStatusCode.Unauthorized
+                    && !HasAuthCookie(login)
+                    && loginBody.Contains("Invalid credentials", StringComparison.OrdinalIgnoreCase)
+                    && sessionAfter.StatusCode == HttpStatusCode.Unauthorized));
+        }, seedViewer: false);
+
+        // T2/T5/T4: genuine login -> DisableAsync via the real lifecycle service over the
+        // same persisted store -> pre-disable cookie rejected with no protected content;
+        // EnableAsync does not resurrect the old cookie, but a fresh login succeeds.
+        await WithInMemoryOwnerAppAsync(async (cookies, store) =>
+        {
+            var actorSeed = store.SeedOwner("actor@example.test", "NotARealPassword1!");
+            var token = await GetCsrfTokenAsync(cookies);
+            var login = await PostLoginAsync(cookies, token);
+            var sessionBefore = await cookies.GetAsync(AuthEndpoints.SessionRoute);
+
+            var userManager = new UserManager<ApplicationUser>(
+                store.Users, Options.Create(new IdentityOptions()), new PasswordHasher<ApplicationUser>(),
+                [], [], new UpperInvariantLookupNormalizer(), new IdentityErrorDescriber(),
+                null!, NullLogger<UserManager<ApplicationUser>>.Instance);
+            var roleManager = new RoleManager<ApplicationRole>(
+                store.Roles, [], new UpperInvariantLookupNormalizer(), new IdentityErrorDescriber(),
+                NullLogger<RoleManager<ApplicationRole>>.Instance);
+            var lifecycle = new AdminAccountLifecycleService(userManager, roleManager);
+            var actor = await userManager.FindByIdAsync(actorSeed.Id.ToString());
+            var disableResult = actor is null ? null : await lifecycle.DisableAsync(actor, 1);
+
+            var sessionAfter = await cookies.GetAsync(AuthEndpoints.SessionRoute);
+            var sessionBody = await sessionAfter.Content.ReadAsStringAsync();
+            var catalogAfter = await cookies.GetAsync("/api/v1/admin/catalog/products");
+            var catalogBody = await catalogAfter.Content.ReadAsStringAsync();
+
+            await checkAsync("T2: real login succeeds and protected session works before disable", () =>
+                Task.FromResult(login.StatusCode == HttpStatusCode.OK
+                    && sessionBefore.StatusCode == HttpStatusCode.OK));
+
+            await checkAsync("T2/T5: pre-disable cookie rejected after real DisableAsync with no protected content leaked", () =>
+                Task.FromResult(disableResult is { Success: true }
+                    && sessionAfter.StatusCode == HttpStatusCode.Unauthorized
+                    && !sessionBody.Contains("\"authenticated\":true", StringComparison.OrdinalIgnoreCase)
+                    && catalogAfter.StatusCode == HttpStatusCode.Unauthorized
+                    && !catalogBody.Contains("owner@example.test", StringComparison.OrdinalIgnoreCase)));
+
+            var enableResult = actor is null ? null : await lifecycle.EnableAsync(actor, 1);
+            var oldCookieSession = await cookies.GetAsync(AuthEndpoints.SessionRoute);
+            var freshToken = await GetCsrfTokenAsync(cookies);
+            var relogin = await PostLoginAsync(cookies, freshToken);
+            var sessionAfterRelogin = await cookies.GetAsync(AuthEndpoints.SessionRoute);
+
+            await checkAsync("T4: old cookie stays rejected after re-enable; fresh login succeeds", () =>
+                Task.FromResult(enableResult is { Success: true }
+                    && oldCookieSession.StatusCode == HttpStatusCode.Unauthorized
+                    && relogin.StatusCode == HttpStatusCode.OK
+                    && sessionAfterRelogin.StatusCode == HttpStatusCode.OK));
         }, seedViewer: false);
 
         await WithInMemoryOwnerAppAsync(async (cookies, _) =>

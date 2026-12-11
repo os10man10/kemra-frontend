@@ -3,11 +3,13 @@ using System.Net.Http.Json;
 using System.Text.Json;
 using Kemra.Api;
 using Kemra.Api.Endpoints;
+using Kemra.Api.Models;
 using Kemra.Api.Tests;
 using Microsoft.AspNetCore.Builder;
 using Microsoft.AspNetCore.Hosting.Server;
 using Microsoft.AspNetCore.Hosting.Server.Features;
 using Microsoft.AspNetCore.HttpsPolicy;
+using Microsoft.AspNetCore.Identity;
 using Microsoft.Extensions.DependencyInjection;
 
 // Dependency-free smoke test: no test framework packages are available in the local
@@ -50,6 +52,7 @@ const string BannerApiSuite = "banner-api";
 const string BannerIntegrationSuite = "banner-integration-sql";
 const string CorsDevSuite = "cors-dev";
 const string MediaUploadValidatorSuite = "media-upload-validator";
+const string AdminAuthEndpointsSuite = "admin-auth-endpoints";
 string? selectedSuite = null;
 for (var index = 0; index < args.Length; index++)
 {
@@ -107,6 +110,7 @@ if (selectedSuite is not null
     && !string.Equals(selectedSuite, AdminCatalogHttpContractSuite, StringComparison.Ordinal)
     && !string.Equals(selectedSuite, CatalogSqlSuite, StringComparison.Ordinal)
     && !string.Equals(selectedSuite, AdminOwnerSessionSuite, StringComparison.Ordinal)
+    && !string.Equals(selectedSuite, AdminAuthEndpointsSuite, StringComparison.Ordinal)
     && !string.Equals(selectedSuite, AdminReadinessSuite, StringComparison.Ordinal)
     && !string.Equals(selectedSuite, AdminCatalogIntegritySuite, StringComparison.Ordinal)
     && !string.Equals(selectedSuite, SmokeIsolationSuite, StringComparison.Ordinal)
@@ -158,6 +162,36 @@ string[] expectedDevelopmentOrigins =
     "http://localhost:4173",
     "http://127.0.0.1:4173"
 ];
+
+// Replaces every EF-backed Identity store with one shared in-memory persisted store so
+// auth smoke apps never open a SQL connection (login, cookie validation and session
+// validation all resolve UserManager/SignInManager over this same store instance).
+void RegisterInMemoryIdentityStores(IServiceCollection services)
+{
+    var store = new TestPersistedIdentityStore();
+    services.RemoveAll<IUserStore<ApplicationUser>>();
+    services.AddSingleton<IUserStore<ApplicationUser>>(store.Users);
+    services.RemoveAll<IUserRoleStore<ApplicationUser>>();
+    services.AddSingleton<IUserRoleStore<ApplicationUser>>(store.Users);
+    services.RemoveAll<IUserPasswordStore<ApplicationUser>>();
+    services.AddSingleton<IUserPasswordStore<ApplicationUser>>(store.Users);
+    services.RemoveAll<IUserSecurityStampStore<ApplicationUser>>();
+    services.AddSingleton<IUserSecurityStampStore<ApplicationUser>>(store.Users);
+    services.RemoveAll<IUserLockoutStore<ApplicationUser>>();
+    services.AddSingleton<IUserLockoutStore<ApplicationUser>>(store.Users);
+    services.RemoveAll<IUserEmailStore<ApplicationUser>>();
+    services.AddSingleton<IUserEmailStore<ApplicationUser>>(store.Users);
+    services.RemoveAll<IUserClaimStore<ApplicationUser>>();
+    services.AddSingleton<IUserClaimStore<ApplicationUser>>(store.Users);
+    services.RemoveAll<IUserLoginStore<ApplicationUser>>();
+    services.AddSingleton<IUserLoginStore<ApplicationUser>>(store.Users);
+    services.RemoveAll<IQueryableUserStore<ApplicationUser>>();
+    services.AddSingleton<IQueryableUserStore<ApplicationUser>>(store.Users);
+    services.RemoveAll<IRoleStore<ApplicationRole>>();
+    services.AddSingleton<IRoleStore<ApplicationRole>>(store.Roles);
+    services.RemoveAll<IRoleClaimStore<ApplicationRole>>();
+    services.AddSingleton<IRoleClaimStore<ApplicationRole>>(store.Roles);
+}
 
 async Task WithAppAsync(
     string environment,
@@ -566,6 +600,13 @@ if (string.Equals(selectedSuite, AdminOwnerSessionSuite, StringComparison.Ordina
     return Complete();
 }
 
+if (string.Equals(selectedSuite, AdminAuthEndpointsSuite, StringComparison.Ordinal))
+{
+    await AuthEndpointChecks.RunAsync(CheckAsync, (environment, runChecks, configure) =>
+        WithAppAsync(environment, runChecks, configure, null, RegisterInMemoryIdentityStores));
+    return Complete();
+}
+
 if (string.Equals(selectedSuite, AdminReadinessSuite, StringComparison.Ordinal))
 {
     await AdminReadinessChecks.RunAsync(CheckAsync);
@@ -682,7 +723,7 @@ await LoginRateLimitingChecks.RunAsync(CheckAsync);
 // CSRF, CORS-credentials, rate limiting and Owner-only logout are exercised over HTTP.
 // Credential checks against the real Identity store stay deferred until a disposable database.
 await AuthEndpointChecks.RunAsync(CheckAsync, (environment, runChecks, configure) =>
-    WithAppAsync(environment, runChecks, configure));
+    WithAppAsync(environment, runChecks, configure, null, RegisterInMemoryIdentityStores));
 
 // Regression: the real local API runs on http://localhost:5080, so Development must not
 // reject CSRF issuance with 500 just because the cookie policy is strict elsewhere.
