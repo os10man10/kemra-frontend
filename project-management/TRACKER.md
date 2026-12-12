@@ -78,6 +78,7 @@ phase numbers from older documents are not used (§2A).
 |---|---|---|---|---|---|---|---|---|---|---|---|
 | TS-PH01-DATABASE-INTEGRITY-02-01 | Authorized read-only check of live migration history | FT-PH01-DATABASE-INTEGRITY-02 | PH01 | — | — | Done | Explicit owner approval for any database inspection (Master §9; §2B row 2a) | ADR-O11, ADR-O16 (future changes only, per §2B #2a) | Acting on conflicting historical applied-state claims (§8.3) | | 2026-12-11 |
 | TS-PH02-IDENTITY-SECURITY-02-01 | Real-CLI production-path TTY drill for first-Owner provisioning | FT-PH02-IDENTITY-SECURITY-02 | PH02 | — | — | Backlog | Owner approval to run the real CLI; TTY runbook (§2B row 4) | — | TTY automation limits; credential handling during drill | | 2026-12-10 |
+| TS-PH03-CUSTOMERS-ACCOUNTS-01-01 | Batch 1 party master data implemented in source (customers/contacts/addresses, suppliers/contacts/addresses, VerifyContact challenges, nullable `Orders.CustomerId`, admin APIs + frontend); all 16 migrations applied to the isolated disposable verification DB only and dedicated SQL verification completed there (`party-sql` 11/11); live migration pending separate authorization | FT-PH03-CUSTOMERS-ACCOUNTS-01 | PH03 | — | — | Done | Separate explicit authorization for any live migration application; ADR-O11 collation evidence (D9) before schema freeze | ADR-A3, ADR-A4, ADR-O11, ADR-O16, ADR-O17 | Concurrency/audit-failure proof pending; D9 architecture decision recorded 2026-12-12 (evidence gates remain) | Owner | 2026-12-12 |
 | TS-PH02-IDENTITY-SECURITY-02-02 | Password-reset command for Owner provisioning (separate approval) | FT-PH02-IDENTITY-SECURITY-02 | PH02 | — | — | Backlog | Separate explicit approval; related: TS-PH02-IDENTITY-SECURITY-02-01 | — | Credential recovery abuse; must add no HTTP reset path | | 2026-12-10 |
 
 **Acceptance criteria and evidence**
@@ -100,6 +101,7 @@ phase numbers from older documents are not used (§2A).
   Evidence (partial, explicitly **not** CLI success): gate/parsing checks
   and documented mirror-harness R1/R2 runs; real CLI production-path
   success remains NOT RUN (§2B row 4).
+- **TS-PH03-CUSTOMERS-ACCOUNTS-01-01** — Acceptance: Batch 1 party masters implemented end-to-end in source (7 tables + nullable `Orders.CustomerId`, fail-closed party audit, four-eyes VerifyContact challenges, customers/suppliers admin APIs + frontend, no-DB tests passing); guest-order linking execution and customer auth explicitly deferred. Evidence: source implementation 2026-12-12 (`Endpoints/CustomersEndpoints.cs`, `Endpoints/SuppliersEndpoints.cs`, migration source `20261212104727_AddBatch1PartyMasterData` generated without DB connection, **not applied**); `party-model`/`party-endpoints` suites and frontend tests executed without database access; dedicated SQL verification completed 2026-12-12 under separate authorization: `party-sql` **11 passed / 0 failed / 0 skipped** (exit 0) against the isolated disposable database `KemraBatch1Verification_20261212` on `DESKTOP-OJ3U2B4` (DB_ID 12) with all 16 migrations applied there only; the five previously blocked scenarios reached and passed their complete downstream assertions after two test-only harness corrections (in `PartySqlEndpointChecks.cs`: `eTag` JSON property parsing; translatable server-filtered replay-audit query) — no application-code changes were required; backend build succeeded with 0 errors. `KemraDev` and production were not accessed or migrated. Still pending: D9 collation evidence, concurrency and audit-failure rollback proof, live migration. Master §2B #6/#15 remain **Partially Done** (unchanged by this evidence). **Formal Batch 1 source-implementation closure recorded 2026-12-12** (review verdict READY WITH EXPLICIT DEFERRED GATES, based on previously captured evidence not re-executed for closure; D9 BIN2 implementation/evidence, concurrency and audit-failure proof, live migration, and Git staging/commit remain open deferred gates).
 - **TS-PH02-IDENTITY-SECURITY-02-02** — Acceptance: a separate
   `--reset-owner-password` command exists under its own approval, adds no
   HTTP reset/registration path, and is verified with recorded evidence
@@ -121,7 +123,7 @@ deferred by ADR-A12 and have **no tasks in the current target architecture**
 
 ### 3.4 Done tasks
 
-_One._ `TS-PH01-DATABASE-INTEGRITY-02-01` is marked Done (see §3.1). `Done` requires acceptance met,
+_Two._ `TS-PH01-DATABASE-INTEGRITY-02-01` and `TS-PH03-CUSTOMERS-ACCOUNTS-01-01` (source implementation + disposable-DB SQL verification 11/11 on 2026-12-12; live migration and D9 evidence still pending) are marked Done (see §3.1). `Done` requires acceptance met,
 required tests actually passing, evidence linked, and decision-register
 impact checked (`README.md` §5; Master §7.4/§11). Likewise, Features/Epics/
 Phases with no registered open tasks are **not** Done by that absence alone

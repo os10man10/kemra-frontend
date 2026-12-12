@@ -60,9 +60,9 @@ dotnet run --project Kemra.Api.Tests
 | `Kemra.Api/` | تطبيق ASP.NET Core Web API، الهدف `net10.0`. |
 | `Kemra.Api/Program.cs` | نقطة الدخول. |
 | `Kemra.Api/KemraApi.cs` | بناء التطبيق وخط الأنابيب المشترك مع الاختبار، وتسجيل `KemraDbContext`. |
-| `Kemra.Api/Data/KemraDbContext.cs` | نموذج EF Core وعلاقات الكتالوج والمخزون والطلبات والبنرات والإعدادات والخصومات وIdentity وقيودها عبر Fluent API. |
+| `Kemra.Api/Data/KemraDbContext.cs` | نموذج EF Core وعلاقات الكتالوج والمخزون والطلبات والبنرات والإعدادات والخصومات والأطراف (Batch 1: عملاء/موردون) وIdentity وقيودها عبر Fluent API. |
 | `Kemra.Api/Catalog/VariantOptionsFingerprint.cs` | حساب `OptionsKey`/`OptionsHash` من معرّفات القيم لا من أسماء العرض. |
-| `Kemra.Api/Models/` | كيانات الكتالوج والمخزون والطلبات والبنرات والإعدادات والخصومات، و`ApplicationUser`/`ApplicationRole`. |
+| `Kemra.Api/Models/` | كيانات الكتالوج والمخزون والطلبات والبنرات والإعدادات والخصومات والأطراف (Batch 1)، و`ApplicationUser`/`ApplicationRole`. واجهات Batch 1 الإدارية في `Endpoints/CustomersEndpoints.cs` و`Endpoints/SuppliersEndpoints.cs` تحت `/api/v1/admin/customers|suppliers` (صلاحيات `customers.*`/`suppliers.*`، تدقيق PartyAudit مغلق عند الفشل، ETag/If-Match). Migration الأطراف مصدرية فقط وغير مطبقة على أي قاعدة (بوابة D9 للتجميع قبل تجميد المخطط). |
 | `Kemra.Api/Endpoints/` | نقاط الوصول المصدرة (HTTP) — انظر `Kemra.Api/README.md` لعقد الـAPI التشغيلي. |
 | `Kemra.Api/Endpoints/HealthEndpoints.cs` | endpoint الصحة تحت `/api/v1`. |
 | `Kemra.Api/appsettings*.json` | إعدادات Development / Testing / Production. |

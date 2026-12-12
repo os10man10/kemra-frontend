@@ -102,6 +102,75 @@ append-only; corrections are new entries, never edits to history.
 - Master Roadmap impact: §2B #1/#2 evidence text reconciled (30 tables / 15 migrations; KemraDev live
   state row 2a updated to 15 applied per prior authorized verification).
 
+## 2026-12-12 — TS-PH03-CUSTOMERS-ACCOUNTS-01-01: Batch 1 party master data implemented in source (system change)
+
+- What changed and why: implemented the owner-approved Batch 1 scope end-to-end in source —
+  `Customers`/`CustomerContacts`/`CustomerAddresses`/`ContactChallenges` (VerifyContact only,
+  four-eyes), `Suppliers`/`SupplierContacts`/`SupplierAddresses`, nullable `Orders.CustomerId`,
+  customers/suppliers admin APIs (`customers.*`/`suppliers.*`, 16-permission catalog), fail-closed
+  party audit, backend-backed Customers page (order-derived page replaced) + new Suppliers admin.
+  Guest-order linking execution, `GuestOrderLinks`, and customer social authentication explicitly
+  deferred. No database was accessed; migration source `20261212104727_AddBatch1PartyMasterData`
+  was generated without a DB connection and is NOT applied anywhere (D9 collation gate pending).
+- Evidence: `dotnet build` (Api + Tests) exit 0; `party-model`/`party-endpoints` suites and
+  frontend `admin-customers`/`admin-suppliers`/`admin-users` tests executed without database
+  access (see implementation report for exact results); gated `party-sql` suite added, NOT executed.
+- Master Roadmap impact: §2B #6 and #15 Not Started → Partially Done; #2/#5 count text updated
+  (37 tables / 16 source migrations / 16 permissions in source). No live-DB claim changed.
+
+## 2026-12-12 — TS-PH03-CUSTOMERS-ACCOUNTS-01-01: Batch 1 isolated SQL verification completed (system change)
+
+- What changed and why: executed the dedicated `party-sql` suite against the isolated disposable
+  database `KemraBatch1Verification_20261212` on `DESKTOP-OJ3U2B4` (DB_ID 12), created and migrated
+  (all 16 migrations, ending `20261212104727_AddBatch1PartyMasterData`) under separate explicit
+  authorization for this verification only. Two test-harness-only corrections in
+  `PartySqlEndpointChecks.cs` were required first: ETag JSON property parsing corrected to `eTag`,
+  and the replay-audit query changed to a SQL-translatable server-side filter followed by narrow
+  in-memory content inspection. No application-code modifications were needed for these corrections.
+- Evidence: `party-sql` **11 passed / 0 failed / 0 skipped**, exit code 0; backend test-project build
+  succeeded with 0 errors; all five previously blocked scenarios reached and passed their complete
+  downstream assertions. The disposable database is retained intact for review.
+- Master Roadmap impact: none to statuses — §2B #6 and #15 remain **Partially Done**, and Batch 1 is
+  **not** formally closed. This evidence does not authorize or prove migration compatibility with
+  `KemraDev` or production (neither was accessed or migrated); D9 collation, concurrency proof, and
+  audit-failure rollback proof remain open gates.
+
+## 2026-12-12 — D9 collation architecture decision recorded (documentation only)
+
+- What changed and why: recorded the owner-approved D9 policy in Master §8.1 ADR-O11 (with a
+  consistent §8.2 pointer, PH00 decision-row note, and Backend Roadmap/Data Model status notes).
+  Email remains a contact attribute under a stable `CustomerId` (never the identity); comparison is
+  case-insensitive via authoritative application normalization with display values preserved, no
+  dot/plus stripping, no accent folding (accent-only-distinct emails remain distinct), and no
+  unapproved Unicode normalization. Selected strategy (proposed architecture, NOT implemented):
+  narrowly scoped deterministic `Latin1_General_BIN2` on `CustomerContacts.NormalizedValue` and
+  `ContactChallenges.DestinationNormalized` via a future separately authorized migration; all other
+  columns and existing databases keep their inherited collation and are unchanged. Supplier Code
+  needs no special collation (application-uppercased ASCII).
+- Evidence: source/migration inspection this date (no `UseCollation`/`HasCollation` anywhere;
+  application normalization sites and ordinal challenge binding verified in code). No database was
+  accessed: actual collations of the disposable DB, `KemraDev`, and production remain UNKNOWN and
+  require separately authorized read-only evidence before any live schema freeze or migration.
+- Master Roadmap impact: ADR-O11 decision text finalized as above; no status rows changed
+  (§2B #6/#15 remain Partially Done; Batch 1 not declared formally closed by this entry).
+
+## 2026-12-12 — TS-PH03-CUSTOMERS-ACCOUNTS-01-01: Batch 1 formal source-implementation closure recorded (system change)
+
+- What changed and why: recorded formal closure of Batch 1 as a completed source implementation,
+  following the Final Closure Readiness Review verdict **READY WITH EXPLICIT DEFERRED GATES**.
+  Closure basis is previously captured evidence only (not re-executed for closure): isolated
+  disposable-database `party-sql` 11/11 PASS (exit 0) on
+  `KemraBatch1Verification_20261212` with all 16 migrations applied there only; backend build
+  0 errors; frontend tests 80/80 previously captured. No application-code changes were required
+  for the two test-harness corrections (`eTag` parsing; translatable replay-audit query).
+- Evidence: Final Closure Readiness Review (read-only consolidation, this date) + the captured
+  `party-sql`/build reports cited in the preceding entry. Disposable database retained intact.
+- Master Roadmap impact: §2B #6/#15 remain **Partially Done**; Batch 1 is recorded
+  **CLOSED — SOURCE IMPLEMENTATION COMPLETE** with deferred gates explicitly preserved: D9 BIN2
+  implementation and per-database collation evidence (UNKNOWN), concurrency and audit-failure
+  rollback proof (NOT VERIFIED), live migration (NOT AUTHORIZED), Git staging/commit (NOT
+  AUTHORIZED by this entry).
+
 ## Entry template
 
 ```markdown

@@ -39,6 +39,18 @@ blueprint marks currency handling as conditional on ADR‑O16, read it
 under that decided policy.
 No live-database state is asserted anywhere in this document (§2B row 2a
 remains **Needs Verification**).
+**Alignment update (2026-12-12, documentation only):** Batch 1 party master
+data (`Customers`, `CustomerContacts`, `CustomerAddresses`,
+`ContactChallenges` for VerifyContact, `Suppliers`, `SupplierContacts`,
+`SupplierAddresses`, nullable `Orders.CustomerId`) is now implemented **in
+source** per the Master Roadmap (§2B #6/#15 Partially Done) — contact details
+live in the dedicated `CustomerContacts` table, not as fields on `Customers`.
+This does not adopt the deferred blueprint items: guest-order linking
+execution, `GuestOrderLinks`, and customer accounts/social authentication
+remain future work. The Batch 1 migration is source-only and unapplied; live
+database state remains unverified here. Batch 1 source implementation was
+formally closed 2026-12-12 (source only, READY WITH EXPLICIT DEFERRED GATES —
+see Master §2B/§8.1; no live-database readiness is implied).
 
 ---
 
@@ -209,7 +221,7 @@ Identity/Admin ──(مصادقة/تفويض)── كل الوحدات الإ�
 
 | ID | السؤال | الخيارات (دون ترجيح) | يمنع إغلاق التصميم؟ | معلومات مطلوبة من المالك |
 |---|---|---|---|---|
-| ADR‑O11 | Collation نهائي | حساس/غير حساس مع منهج ترحيل | نعم (PH01 فهارس فريدة) | سياسة ترميز/حالة المقارنة المقبولة |
+| ADR‑O11 | Collation نهائي | حساس/غير حساس مع منهج ترحيل | نعم (PH01 فهارس فريدة) | سياسة ترميز/حالة المقارنة المقبولة — **حُسمت معماريًا بقرار مالك 2026-12-12** (انظر Master §8.1): تطبيع تطبيقي موثوق + استراتيجية collation حتمية ضيقة مقترحة لأعمدة الهوية فقط عبر ترحيل مستقبلي غير منفذ؛ أدلة collation الفعلية للقواعد القائمة ما تزال UNKNOWN وبوابات منفصلة |
 | ADR‑O16 | عملة واحدة مجمدة أم متعددة | أحادية بإجراء تجميد أو متعددة بحقول وقواعد تحويل | نعم (PH01 عملة) | نطاق العملات وأسعار الصرف إن وجدت |
 | ADR‑O17 | مصادقة عميل: كلمة/OTP/رابط سحري | ثلاثتها أو غيرها معمّد | نعم (إنشاء حساب PH03) | الطريقة + ربط الضيف |
 | ADR‑O10 | احتفاظ/PII (عملاء/تدقيق/إثباتات) | مدد/تجهيل/أرشفة لكل فئة | جزئيًا (PH03/PH13) | مدد وفئات مسموح الاحتفاظ بها |
