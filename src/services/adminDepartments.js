@@ -19,8 +19,7 @@ async function readJson(response) {
 }
 
 function messageFor(status, payload) {
-  const server = payload?.detail || payload?.title;
-  if (server) return server;
+  // Never echo free-form server detail/title text to the UI; field errors + status mapping only.
   const firstError = payload?.errors && Object.values(payload.errors).flat().find((m) => typeof m === "string");
   if (firstError) return firstError;
   if (status === 401) return "Your Owner session has expired. Sign in again.";

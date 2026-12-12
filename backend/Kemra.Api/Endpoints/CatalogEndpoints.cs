@@ -47,7 +47,8 @@ public static class CatalogEndpoints
         .WithTags("Catalog")
         .WithSummary("Lists visible categories in display order.")
         .Produces<IReadOnlyList<CategoryListItemDto>>(StatusCodes.Status200OK)
-        .ProducesProblem(StatusCodes.Status429TooManyRequests);
+        .ProducesProblem(StatusCodes.Status429TooManyRequests)
+        .AllowAnonymous();
 
         // Marketing collections are independent merchandising groups, NOT categories.
         endpoints.MapGet(CollectionsRoute, async (KemraDbContext db, CancellationToken cancellationToken) =>
@@ -77,7 +78,8 @@ public static class CatalogEndpoints
         .WithTags("Catalog")
         .WithSummary("Lists marketing collections in display order. Separate from categories.")
         .Produces<IReadOnlyList<CollectionListItemDto>>(StatusCodes.Status200OK)
-        .ProducesProblem(StatusCodes.Status429TooManyRequests);
+        .ProducesProblem(StatusCodes.Status429TooManyRequests)
+        .AllowAnonymous();
 
         endpoints.MapGet(ProductsRoute, async (
             KemraDbContext db,
@@ -127,7 +129,8 @@ public static class CatalogEndpoints
         .WithSummary("Lists published products with search, filters and paging.")
         .Produces<ProductListResponseDto>(StatusCodes.Status200OK)
         .ProducesValidationProblem()
-        .ProducesProblem(StatusCodes.Status429TooManyRequests);
+        .ProducesProblem(StatusCodes.Status429TooManyRequests)
+        .AllowAnonymous();
 
         endpoints.MapGet(ProductDetailRoute, async (
             int id,
@@ -146,25 +149,29 @@ public static class CatalogEndpoints
         .WithSummary("Gets one published product by id.")
         .Produces<ProductDetailDto>(StatusCodes.Status200OK)
         .Produces(StatusCodes.Status404NotFound)
-        .ProducesProblem(StatusCodes.Status429TooManyRequests);
+        .ProducesProblem(StatusCodes.Status429TooManyRequests)
+        .AllowAnonymous();
 
         endpoints.MapGet(ValidateDiscountRoute, async (string? code, decimal subtotal, KemraDbContext db, HttpResponse response, CancellationToken cancellationToken) =>
         {
             response.Headers.CacheControl = "no-store";
             var normalizedCode = code?.Trim().ToUpperInvariant() ?? string.Empty;
             var amount = Math.Max(0, subtotal);
+            // One generic failure for every invalid state: never reveal whether the code
+            // exists, is active, is inside its window, has usage left, or meets its minimum.
+            const string invalid = "This discount code is not valid.";
             if (normalizedCode.Length is < 3 or > 20 || subtotal < 0)
-                return Results.Ok(new DiscountValidationDto(false, "Enter a valid discount code.", 0));
+                return Results.Ok(new DiscountValidationDto(false, invalid, 0));
             var discount = await db.Discounts.AsNoTracking().FirstOrDefaultAsync(item => item.Code == normalizedCode, cancellationToken);
-            if (discount is null) return Results.Ok(new DiscountValidationDto(false, "That discount code was not found.", 0));
-            if (!discount.IsActive) return Results.Ok(new DiscountValidationDto(false, "That discount code is inactive.", 0));
+            if (discount is null) return Results.Ok(new DiscountValidationDto(false, invalid, 0));
+            if (!discount.IsActive) return Results.Ok(new DiscountValidationDto(false, invalid, 0));
             var today = StoreLocalToday();
             if ((discount.StartsAt is { } starts && starts > today) || (discount.EndsAt is { } ends && ends < today))
-                return Results.Ok(new DiscountValidationDto(false, "That discount is outside its validity dates.", 0));
+                return Results.Ok(new DiscountValidationDto(false, invalid, 0));
             if (discount.MaxUsageCount is { } maxUsageCount && discount.UsageCount >= maxUsageCount)
-                return Results.Ok(new DiscountValidationDto(false, "This discount code has reached its usage limit.", 0));
+                return Results.Ok(new DiscountValidationDto(false, invalid, 0));
             if (amount < discount.MinimumSubtotal)
-                return Results.Ok(new DiscountValidationDto(false, $"Add {discount.MinimumSubtotal - amount:0.00} more to use this code.", 0));
+                return Results.Ok(new DiscountValidationDto(false, invalid, 0));
             var discountAmount = discount.DiscountType == "percentage"
                 ? decimal.Round(amount * discount.Value / 100m, 2, MidpointRounding.AwayFromZero)
                 : Math.Min(amount, discount.Value);
@@ -173,7 +180,10 @@ public static class CatalogEndpoints
         .WithName("ValidateCheckoutDiscount")
         .WithTags("Discounts")
         .WithSummary("Validates one active order discount against the current subtotal.")
-        .Produces<DiscountValidationDto>(StatusCodes.Status200OK);
+        .Produces<DiscountValidationDto>(StatusCodes.Status200OK)
+        .ProducesProblem(StatusCodes.Status429TooManyRequests)
+        .RequireRateLimiting(CatalogRateLimitPolicy)
+        .AllowAnonymous();
 
         endpoints.MapPost(CreateOrderRoute, async (
             CheckoutCreateOrderRequest request,
@@ -386,7 +396,8 @@ public static class CatalogEndpoints
         .Produces<CheckoutOrderReceiptDto>(StatusCodes.Status201Created)
         .ProducesValidationProblem()
         .ProducesProblem(StatusCodes.Status409Conflict)
-        .ProducesProblem(StatusCodes.Status429TooManyRequests);
+        .ProducesProblem(StatusCodes.Status429TooManyRequests)
+        .AllowAnonymous();
 
         return endpoints;
     }

@@ -22,9 +22,8 @@ async function readJson(response) {
   }
 }
 
-function messageFor(status, payload) {
-  const server = payload?.detail || payload?.title;
-  if (server) return server;
+function messageFor(status) {
+  // Never echo free-form server detail/title text to the UI; status-mapped messages only.
   if (status === 401) return "Your Owner session has expired. Sign in again.";
   if (status === 403) return "This account cannot manage media.";
   if (status === 404) return "The media item no longer exists.";

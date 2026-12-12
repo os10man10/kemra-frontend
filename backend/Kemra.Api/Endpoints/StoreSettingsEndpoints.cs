@@ -26,7 +26,8 @@ public static class StoreSettingsEndpoints
         })
         .WithName("GetPublicStoreSettings")
         .WithTags("StoreSettings")
-        .Produces<PublicStoreSettingsDto>(StatusCodes.Status200OK);
+        .Produces<PublicStoreSettingsDto>(StatusCodes.Status200OK)
+        .AllowAnonymous();
 
         var admin = endpoints.MapAdminGroup(AdminRelativeRoute, AdminPermissions.StoreSettingsRead, AdminPermissions.StoreSettingsWrite);
 

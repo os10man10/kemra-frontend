@@ -47,7 +47,7 @@ public static class DisposableOwnerCsrfChecks
             if (user is null) return Results.NotFound();
             await sm.SignInAsync(user, isPersistent: false);
             return Results.Ok();
-        });
+        }).AllowAnonymous();
 
         await app.StartAsync();
         var baseAddress = new Uri(app.Urls.FirstOrDefault() ?? "http://127.0.0.1");

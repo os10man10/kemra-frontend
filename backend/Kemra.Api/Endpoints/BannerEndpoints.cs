@@ -188,7 +188,7 @@ public static class BannerEndpoints
 
             var total = await query.CountAsync(cancellationToken);
             var size = pageSize <= 0 ? 24 : Math.Min(pageSize, 100);
-            var current = Math.Max(page, 1);
+            var current = Math.Min(Math.Max(page, 1), int.MaxValue / size);
             var rows = await query
                 .OrderBy(banner => banner.Position)
                 .ThenBy(banner => banner.Id)
@@ -393,7 +393,8 @@ public static class BannerEndpoints
         .WithTags("Catalog")
         .WithSummary("Lists visible, in-window public banners in display order.")
         .Produces<IReadOnlyList<PublicBannerDto>>(StatusCodes.Status200OK)
-        .ProducesProblem(StatusCodes.Status429TooManyRequests);
+        .ProducesProblem(StatusCodes.Status429TooManyRequests)
+        .AllowAnonymous();
 
         return endpoints;
     }

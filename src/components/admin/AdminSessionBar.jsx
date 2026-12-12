@@ -21,6 +21,19 @@ export default function AdminSessionBar() {
       // Tokens are identity-bound, so request the current one before signing out.
       const csrfToken = await getCsrfToken();
       await signOutOwner(csrfToken);
+      // Clear app-owned browser storage so a shared device does not leak the
+      // previous session's cart/discount/demo data to the next user.
+      for (const key of [
+        "kemra-demo-cart",
+        "kemra-demo-cart-discount",
+        "kemra-demo-favorites",
+        "kemra-demo-ratings",
+        "kemra-admin-demo-banners",
+        "kemra-admin-demo-catalog",
+        "kemra-admin-demo-store-settings",
+      ]) {
+        try { window.localStorage.removeItem(key); } catch { /* storage unavailable */ }
+      }
       markAnonymous();
       navigate("/login", { replace: true });
     } catch {

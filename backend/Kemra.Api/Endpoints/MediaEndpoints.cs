@@ -113,7 +113,7 @@ public static class MediaEndpoints
             }
             var total = await q.CountAsync(ct);
             var size = pageSize <= 0 ? 24 : Math.Min(pageSize, 100);
-            var current = Math.Max(page, 1);
+            var current = Math.Min(Math.Max(page, 1), int.MaxValue / size);
             var rows = await q.OrderByDescending(m => m.Id).Skip((current - 1) * size).Take(size)
                 .Select(m => new
                 {
@@ -196,8 +196,11 @@ public static class MediaEndpoints
             // Explicit on this public/file response (also set globally on OnStarting):
             // stored bytes must never be sniffed as a different content type.
             httpContext.Response.Headers["X-Content-Type-Options"] = "nosniff";
+            httpContext.Response.Headers["Content-Security-Policy"] = "default-src 'none'; sandbox";
             return Results.File(stream, meta.MimeType, enableRangeProcessing: true);
-        });
+        })
+        .RequireRateLimiting(CatalogEndpoints.CatalogRateLimitPolicy)
+        .AllowAnonymous();
 
         return endpoints;
     }

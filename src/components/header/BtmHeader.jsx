@@ -74,7 +74,7 @@ function BomHeader() {
         if (!controller.signal.aborted) setVisibleCollections(items);
       } catch (error) {
         if (error.name !== "AbortError") {
-          console.error("Error fetching categories", error);
+          console.error("Error fetching categories");
         }
       } finally {
         if (!controller.signal.aborted) setIsCategoriesLoading(false);

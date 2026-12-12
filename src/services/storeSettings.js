@@ -48,7 +48,7 @@ function validationMessage(payload) {
 function messageFor(status, payload, fallback) {
   const fieldMessage = validationMessage(payload);
   if (fieldMessage) return fieldMessage;
-  return payload?.detail || payload?.title || (status === 401 ? "Your Owner session has expired. Sign in again." : status === 403 ? "This account cannot manage store settings." : status === 503 ? "Store settings are temporarily unavailable." : fallback);
+  return status === 401 ? "Your Owner session has expired. Sign in again." : status === 403 ? "This account cannot manage store settings." : status === 503 ? "Store settings are temporarily unavailable." : fallback;
 }
 
 async function request(path, { method = "GET", body } = {}) {

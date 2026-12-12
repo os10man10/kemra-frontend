@@ -4,12 +4,8 @@ import "swiper/css";
 import "swiper/css/pagination";
 import { Autoplay, Pagination } from "swiper/modules";
 import { Link } from "react-router-dom";
-import { getAdminBannerMediaUrl, getAdminBanners, isValidBannerLink } from "../pages/Admin/adminBanners";
+import { getAdminBannerMediaUrl, isValidBannerLink } from "../pages/Admin/adminBanners";
 import { listPublicBanners, resolveBannerMediaUrl } from "../services/adminBanners";
-
-function legacyBanners() {
-  return getAdminBanners().filter((banner) => banner.enabled);
-}
 
 function destHref(banner) {
   if (banner.ctaLink && isValidBannerLink(banner.ctaLink)) return banner.ctaLink.trim();
@@ -50,15 +46,15 @@ function fromApiBanner(banner) {
 }
 
 function HeroSlider() {
-  const [banners, setBanners] = useState(() => legacyBanners());
+  const [banners, setBanners] = useState([]);
   const [fromApi, setFromApi] = useState(false);
   const [activeBannerId, setActiveBannerId] = useState(null);
   const videoRefs = useRef(new Map());
   const initialBannersRef = useRef(banners);
 
   // Prefer backend banners (Phase 2E-2b/2E-3). A successful response is
-  // authoritative even when empty: no server banners means no hero. Only a
-  // failed request keeps the untouched pre-existing browser-local banners.
+  // authoritative even when empty: no server banners means no hero. A failed
+  // request also shows no hero (never browser-local demo content).
   useEffect(() => {
     let cancelled = false;
     listPublicBanners()
@@ -67,7 +63,7 @@ function HeroSlider() {
         setFromApi(true);
         setBanners(items.map(fromApiBanner));
       })
-      .catch(() => { /* keep the legacy local banners already in state */ });
+      .catch(() => { /* API failure shows no hero; never browser-local demo content. */ });
     return () => { cancelled = true; };
   }, []);
 

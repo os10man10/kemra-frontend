@@ -107,7 +107,8 @@ test("store settings service sends the normalized payload and surfaces field err
       detail: "The store settings store is unavailable.",
     });
     await assert.rejects(saveServerStoreSettings(draft), (error) => {
-      assert.equal(error.message, "The store settings store is unavailable.");
+      // Server free-text detail is never echoed; status-mapped generic message only.
+      assert.equal(error.message, "Store settings are temporarily unavailable.");
       assert.equal(error.status, 503);
       assert.equal(error.fieldErrors, null);
       return true;

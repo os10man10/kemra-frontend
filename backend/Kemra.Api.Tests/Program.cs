@@ -236,6 +236,9 @@ async Task WithAppAsync(
     {
         // Test-only no-op placeholder; no query is performed and no real DB is named.
         args.Add("--AllowedHosts=localhost;127.0.0.1;example.test");
+        // Production-labelled test apps boot through the real keys-directory gate (the
+        // smoke env-var bypass is honored only in Testing; see KemraApi security fix).
+        args.Add($"--DataProtection:KeysDirectory={keyDirectory}");
     }
 
     args.AddRange(extraArgs ?? []);
@@ -350,6 +353,10 @@ async Task WithHttpAndHttpsAppAsync(
 
     var keyDirectory = Path.Combine(Path.GetTempPath(), $"kemra-smoke-dp-{Guid.NewGuid():N}");
     Directory.CreateDirectory(keyDirectory);
+    if (string.Equals(environment, "Production", StringComparison.OrdinalIgnoreCase))
+    {
+        args.Add($"--DataProtection:KeysDirectory={keyDirectory}");
+    }
 
     var previousHostingStartup = Environment.GetEnvironmentVariable(SmokeDataProtectionStartup.HostingStartupSetting);
     var previousKeyDirectory = Environment.GetEnvironmentVariable(SmokeDataProtectionStartup.KeyDirectorySetting);
@@ -916,7 +923,7 @@ foreach (var environment in new[] { "Testing", "Production" })
         {
             if (environment == "Production")
             {
-                app.MapGet("/__smoke/throw", ThrowSmokeException);
+                app.MapGet("/__smoke/throw", ThrowSmokeException).AllowAnonymous();
             }
         },
         // WithAppAsync already neutralises EventLog for every smoke app; no production

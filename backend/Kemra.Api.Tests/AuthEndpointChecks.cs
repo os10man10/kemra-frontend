@@ -3,8 +3,11 @@ using System.Net.Http.Json;
 using System.Security.Claims;
 using System.Text.Json;
 using Kemra.Api;
+using Kemra.Api.Data;
 using Kemra.Api.Endpoints;
 using Kemra.Api.Models;
+using Microsoft.EntityFrameworkCore;
+using Microsoft.EntityFrameworkCore.Infrastructure;
 using Microsoft.AspNetCore.Authentication;
 using Microsoft.AspNetCore.Builder;
 using Microsoft.AspNetCore.Http;
@@ -564,24 +567,35 @@ await checkAsync("A rejected role check issues no authentication cookie", async 
 
     private static void ConfigureSignInHarness(WebApplication app)
     {
-        app.MapPost(OwnerSignInRoute, context => SignInAsync(context, AdminRoles.Owner));
-        app.MapPost(ViewerSignInRoute, context => SignInAsync(context, "Viewer"));
+        app.MapPost(OwnerSignInRoute, context => SignInAsync(context, AdminRoles.Owner)).AllowAnonymous();
+        app.MapPost(ViewerSignInRoute, context => SignInAsync(context, "Viewer")).AllowAnonymous();
         app.MapPost(RoleFailsRoute,
             (Delegate)(Func<HttpContext, Task<IResult>>)(context =>
-                RunRoleFailureAsync(context, throwOnRoleCheck: false)));
+                RunRoleFailureAsync(context, throwOnRoleCheck: false))).AllowAnonymous();
         app.MapPost(RoleThrowsRoute,
             (Delegate)(Func<HttpContext, Task<IResult>>)(context =>
-                RunRoleFailureAsync(context, throwOnRoleCheck: true)));
+                RunRoleFailureAsync(context, throwOnRoleCheck: true))).AllowAnonymous();
     }
 
     private static async Task SignInAsync(HttpContext context, string role)
     {
-        var claims = new[]
+        var claims = new List<Claim>
         {
             new Claim(ClaimTypes.NameIdentifier, "1"),
             new Claim(ClaimTypes.Name, "owner@example.test"),
             new Claim(ClaimTypes.Role, role)
         };
+        // Mirror SignInManager: embed the user's current security stamp so the
+        // per-request validator (which requires it) accepts the harness session
+        // even when FallbackPolicy authorization evaluates the principal first.
+        var userManager = context.RequestServices.GetService<UserManager<ApplicationUser>>();
+        var user = userManager is null ? null : await userManager.FindByIdAsync("1");
+        if (user is not null)
+        {
+            claims.Add(new Claim(
+                userManager!.Options.ClaimsIdentity.SecurityStampClaimType,
+                await userManager.GetSecurityStampAsync(user)));
+        }
         var identity = new ClaimsIdentity(claims, IdentityConstants.ApplicationScheme);
 
         await context.SignInAsync(
@@ -679,6 +693,11 @@ await checkAsync("A rejected role check issues no authentication cookie", async 
             _throwOnRoleCheck
                 ? throw new InvalidOperationException("simulated role-store failure")
                 : Task.FromResult(false);
+
+        // The combined Owner-or-permission sign-in gate also reads stored user claims;
+        // this fake user has none, so a rejected role check must still reject overall.
+        public override Task<IList<Claim>> GetClaimsAsync(ApplicationUser user) =>
+            Task.FromResult<IList<Claim>>([]);
     }
 
     private sealed class FakeSignInManager : SignInManager<ApplicationUser>
@@ -778,7 +797,7 @@ await checkAsync("A rejected role check issues no authentication cookie", async 
                 await sm.SignInAsync(user, isPersistent: false);
                 accessor.HttpContext = null;
                 return Results.Ok();
-            });
+            }).AllowAnonymous();
 
             await app.StartAsync();
             var addr = app.Services.GetRequiredService<IServer>().Features.Get<IServerAddressesFeature>()!.Addresses.First();

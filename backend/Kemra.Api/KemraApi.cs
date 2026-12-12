@@ -84,6 +84,11 @@ public static class KemraApi
                 options.Lockout.AllowedForNewUsers = true;
                 options.Lockout.MaxFailedAccessAttempts = 5;
                 options.Lockout.DefaultLockoutTimeSpan = TimeSpan.FromMinutes(5);
+                options.Password.RequireDigit = true;
+                options.Password.RequireLowercase = true;
+                options.Password.RequireUppercase = true;
+                options.Password.RequireNonAlphanumeric = true;
+                options.Password.RequiredUniqueChars = 1;
                 options.Password.RequiredLength = AdminPasswordMinimumLength;
             })
             .AddRoles<ApplicationRole>()
@@ -109,6 +114,14 @@ public static class KemraApi
         }
 
         ConfigureDataProtection(builder.Services, builder.Configuration, builder.Environment);
+
+        // One-year HSTS including subdomains (honored by UseHsts in non-Development).
+        // Preload deliberately not enabled (requires domain-level verification).
+        builder.Services.AddHsts(options =>
+        {
+            options.MaxAge = TimeSpan.FromDays(365);
+            options.IncludeSubDomains = true;
+        });
 
         // OpenAPI document for this ASP.NET Core 10 Web API template.
         builder.Services.AddOpenApi(options => options.AddSchemaTransformer<OptionalOpenApiSchemaTransformer>());
@@ -209,6 +222,9 @@ public static class KemraApi
 
         builder.Services.AddAuthorization(options =>
         {
+            // Deny-by-default: any endpoint without explicit authorization metadata
+            // requires an authenticated user. Public routes opt out via AllowAnonymous.
+            options.FallbackPolicy = new AuthorizationPolicyBuilder().RequireAuthenticatedUser().Build();
             options.AddPolicy(AdminPolicies.OwnerOnly, policy =>
                 policy.RequireRole(AdminRoles.Owner));
             foreach (var permission in AdminPermissions.All)
@@ -298,7 +314,7 @@ public static class KemraApi
         // The OpenAPI document is a local development aid, not a public production endpoint.
         if (app.Environment.IsDevelopment())
         {
-            app.MapOpenApi();
+            app.MapOpenApi().AllowAnonymous();
         }
 
         // Admin authentication responses (success + errors, CSRF, login/logout/session) must never be cached.
@@ -459,9 +475,10 @@ app.MapAdminUsersEndpoints();
         var developmentOrTesting = environment.IsDevelopment()
             || environment.IsEnvironment("Testing");
         // Kemra.Api.Tests registers isolated file keys in SmokeDataProtectionStartup from
-        // KEMRA_SMOKE_DP_KEY_DIRECTORY. This test-only signal must not weaken real startup.
-        var smokeKeyPersistenceProvided = !string.IsNullOrWhiteSpace(
-            Environment.GetEnvironmentVariable("KEMRA_SMOKE_DP_KEY_DIRECTORY"));
+        // KEMRA_SMOKE_DP_KEY_DIRECTORY. This test-only signal must not weaken real startup:
+        // it is honored ONLY in the explicit Testing environment, never in Production.
+        var smokeKeyPersistenceProvided = environment.IsEnvironment("Testing")
+            && !string.IsNullOrWhiteSpace(Environment.GetEnvironmentVariable("KEMRA_SMOKE_DP_KEY_DIRECTORY"));
 
         if (!keysDirectoryProvided && !developmentOrTesting && !smokeKeyPersistenceProvided)
         {

@@ -141,7 +141,7 @@ public static class DiscountUsageSqlEndpointChecks
                         var discount = await GetDiscountAsync(app.Services, discountId.Value);
                         testPassed = first.Status == HttpStatusCode.Created
                             && !validation.Valid
-                            && validation.Message == "This discount code has reached its usage limit."
+                            && validation.Message == "This discount code is not valid."
                             && second.Status == HttpStatusCode.BadRequest
                             && discount.UsageCount == 1;
                     }
@@ -422,7 +422,7 @@ public static class DiscountUsageSqlEndpointChecks
                                 && activeValidation.Valid
                                 && lowered == HttpStatusCode.OK
                                 && !loweredValidation.Valid
-                                && loweredValidation.Message == "This discount code has reached its usage limit."
+                                && loweredValidation.Message == "This discount code is not valid."
                                 && raised == HttpStatusCode.OK
                                 && raisedValidation.Valid
                                 && discount.UsageCount == 2;

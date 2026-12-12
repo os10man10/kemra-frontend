@@ -69,7 +69,7 @@ public static class BannerIntegrationChecks
                 if (user is null) return Results.NotFound();
                 await sm.SignInAsync(user, isPersistent: false);
                 return Results.Ok();
-            });
+            }).AllowAnonymous();
             await app.StartAsync();
             var baseAddress = new Uri(app.Services.GetRequiredService<IServer>().Features.Get<IServerAddressesFeature>()!.Addresses.FirstOrDefault() ?? "http://127.0.0.1");
 

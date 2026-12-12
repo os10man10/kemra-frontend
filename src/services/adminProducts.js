@@ -28,7 +28,7 @@ function validationMessage(payload) {
       .filter((message) => typeof message === "string" && message.trim());
     if (messages.length) return [...new Set(messages)].join(" ");
   }
-  return payload?.detail || payload?.title || "";
+  return "";
 }
 
 function messageFor(status, payload) {

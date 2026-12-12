@@ -46,7 +46,8 @@ public static class HealthEndpoints
             .WithName("GetHealth")
             .WithTags("Health")
             .WithSummary("Reports whether the Kemra API process is running.")
-            .Produces<HealthResponse>(StatusCodes.Status200OK);
+            .Produces<HealthResponse>(StatusCodes.Status200OK)
+            .AllowAnonymous();
 
         endpoints.MapGet(ReadinessRoute, async ([FromServices] IDatabaseReadinessProbe readinessProbe, CancellationToken cancellationToken) =>
         {
@@ -62,7 +63,8 @@ public static class HealthEndpoints
         .WithTags("Health")
         .WithSummary("Reports whether required dependencies are ready; no details are exposed.")
         .Produces<ReadinessResponse>(StatusCodes.Status200OK)
-        .ProducesProblem(StatusCodes.Status503ServiceUnavailable);
+        .ProducesProblem(StatusCodes.Status503ServiceUnavailable)
+        .AllowAnonymous();
 
         return endpoints;
     }

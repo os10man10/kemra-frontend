@@ -1,3 +1,12 @@
 bin/
 obj/
 *.user
+appsettings.*.local.json
+secrets.json
+*.pfx
+*.p12
+*.key
+*.pem
+.env
+.env.*
+App_Data/

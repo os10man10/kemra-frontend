@@ -45,6 +45,17 @@ public static class TransportSecurityChecks
                     options.KnownProxies.Any(p => IPAddress.IsLoopback(p))
                     || options.KnownIPNetworks.Any());
             });
+
+            await checkAsync("Discount validation is rate limited (429 once the catalog window is exhausted)", async () =>
+            {
+                var sawTooMany = false;
+                for (var attempt = 0; attempt < 140 && !sawTooMany; attempt++)
+                {
+                    using var response = await client.GetAsync("/api/v1/discounts/validate?code=TESTCODE&subtotal=10");
+                    sawTooMany = response.StatusCode == HttpStatusCode.TooManyRequests;
+                }
+                return sawTooMany;
+            });
         }, null, null);
 
         await withAppAsync("Production", async (app, client) =>
@@ -60,10 +71,10 @@ public static class TransportSecurityChecks
                     && values.Any(v => v.Contains("max-age=", StringComparison.OrdinalIgnoreCase));
             });
 
-            await checkAsync("Production HSTS does not enable preload or includeSubDomains by default", () =>
+            await checkAsync("Production HSTS enables includeSubDomains with one-year max-age and no preload", () =>
             {
                 var options = app.Services.GetRequiredService<IOptions<HstsOptions>>().Value;
-                return Task.FromResult(!options.Preload && !options.IncludeSubDomains && options.MaxAge > TimeSpan.Zero);
+                return Task.FromResult(!options.Preload && options.IncludeSubDomains && options.MaxAge == TimeSpan.FromDays(365));
             });
 
             await checkAsync("Production HTTPS redirection options are present", () =>

@@ -56,6 +56,7 @@ public static class AuthEndpoints
         .WithName("GetAdminCsrfToken")
         .WithTags("AdminAuth")
         .Produces<CsrfTokenResponse>(StatusCodes.Status200OK)
+        .AllowAnonymous();
 
         endpoints.MapPost(LoginRoute, async (
             LoginRequest request,
@@ -97,7 +98,8 @@ public static class AuthEndpoints
         .ProducesProblem(StatusCodes.Status400BadRequest)
         .ProducesProblem(StatusCodes.Status401Unauthorized)
         .ProducesProblem(StatusCodes.Status429TooManyRequests)
-        .ProducesProblem(StatusCodes.Status503ServiceUnavailable);
+        .ProducesProblem(StatusCodes.Status503ServiceUnavailable)
+        .AllowAnonymous();
 
         endpoints.MapPost(LogoutRoute, async (
             SignInManager<ApplicationUser> signInManager,
@@ -112,8 +114,8 @@ public static class AuthEndpoints
                 // LoginResponse(false) contract are preserved.
                 var user = await userManager.GetUserAsync(httpContext.User);
 
-                await signInManager.SignOutAsync();
-
+                // Rotate FIRST: if rotation fails we surface 503 without signing out,
+                // and any captured cookie is already dead once rotation succeeds.
                 if (user is not null)
                 {
                     var stampResult = await userManager.UpdateSecurityStampAsync(user);

@@ -1,5 +1,6 @@
 using System.Net;
 using System.Net.Http.Json;
+using System.Security.Claims;
 using System.Text;
 using System.Text.Json;
 using Kemra.Api;
@@ -506,7 +507,7 @@ public static class Phase2FinalChecks
             if (user is null) return Results.NotFound();
             await sm.SignInAsync(user, isPersistent: false);
             return Results.Ok();
-        });
+        }).AllowAnonymous();
 
         await app.StartAsync();
         var baseAddress = new Uri(app.Services.GetRequiredService<IServer>().Features.Get<IServerAddressesFeature>()!.Addresses.FirstOrDefault() ?? "http://127.0.0.1");
@@ -522,6 +523,11 @@ public static class Phase2FinalChecks
                 var users = scope.ServiceProvider.GetRequiredService<UserManager<ApplicationUser>>();
                 if (!await roles.RoleExistsAsync(AdminRoles.Owner)) await roles.CreateAsync(new ApplicationRole { Name = AdminRoles.Owner });
                 if (!await roles.RoleExistsAsync("Viewer")) await roles.CreateAsync(new ApplicationRole { Name = "Viewer" });
+                // Viewer is authenticated WITH catalog.read but WITHOUT catalog.write, so
+                // write attempts must reach authorization and fail 403 (not session 401).
+                var viewerRole = await roles.FindByNameAsync("Viewer");
+                if (!(await roles.GetClaimsAsync(viewerRole!)).Any(c => c.Type == AdminPermissions.ClaimType && c.Value == AdminPermissions.CatalogRead))
+                    await roles.AddClaimAsync(viewerRole!, new Claim(AdminPermissions.ClaimType, AdminPermissions.CatalogRead));
                 ownerEmail = await ProvisionAsync(users, "p2-owner-" + unique + "@example.test", AdminRoles.Owner);
                 viewerEmail = await ProvisionAsync(users, "p2-viewer-" + unique + "@example.test", "Viewer");
             }
@@ -650,6 +656,23 @@ public static class Phase2FinalChecks
                 return Task.FromResult(endpoint is not null
                     && endpoint.Metadata.GetMetadata<RequestFormLimitsAttribute>()?.MultipartBodyLengthLimit
                         == Kemra.Api.Endpoints.MediaEndpoints.MediaRequestBodyLimitBytes);
+            });
+            await checkAsync("B1: global 2 MiB Kestrel limit rejects oversized JSON at the server layer (413)", async () =>
+            {
+                var huge = new { title = new string('x', 2_600_000), price = 1m, audienceId = 1 };
+                var resp = await owner.SendAsync(Auth(HttpMethod.Post, "/api/v1/admin/catalog/products", huge, await Csrf(owner)));
+                return resp.StatusCode == HttpStatusCode.RequestEntityTooLarge;
+            });
+            await checkAsync("B1: 3 MiB media upload is NOT cut at the global limit (400 from handler ceilings, never 413)", async () =>
+            {
+                var bytes = new byte[3 * 1024 * 1024];
+                MinimalPng().CopyTo(bytes, 0);
+                using var form = new MultipartFormDataContent();
+                form.Add(new ByteArrayContent(bytes), "file", "huge.png");
+                var resp = await owner.SendAsync(Auth(HttpMethod.Post, "/api/v1/admin/media", null, await Csrf(owner), form));
+                var body = await resp.Content.ReadAsStringAsync();
+                return resp.StatusCode == HttpStatusCode.BadRequest
+                    && body.Contains("file exceeds size limit", StringComparison.OrdinalIgnoreCase);
             });
             await checkAsync("Safe delete of unreferenced video removes its file", async () =>
             {

@@ -9,7 +9,7 @@ import { join } from "node:path";
 //   1. Public banners are fetched without credentials headers beyond same-origin
 //   2. Admin CRUD goes through /api/v1/admin/banners with CSRF (stubbed fetch)
 //   3. HeroSlider consumes the public API (poster, alignment, overlay, show flags)
-//      and falls back to the untouched legacy local banners when it is empty/down
+//      and shows no hero on failure (never browser-local demo content)
 //   4. The admin page loads/saves/deletes through the API with a media-library
 //      picker, structured destination modes and no localStorage writes
 //
@@ -91,14 +91,15 @@ test("admin banner CRUD uses /api/v1/admin/banners with CSRF on writes", async (
 const heroSource = await readFile(new URL("../src/components/HeroSlider.jsx", import.meta.url), "utf8");
 const pageSource = await readFile(new URL("../src/pages/Admin/AdminBannersPage.jsx", import.meta.url), "utf8");
 
-test("HeroSlider treats a successful empty API response as authoritative and only falls back on failure", () => {
+test("HeroSlider treats a successful empty API response as authoritative and shows no hero on failure", () => {
   assert.match(heroSource, /listPublicBanners\(\)/);
-  assert.match(heroSource, /getAdminBanners\(\)\.filter\(\(banner\) => banner\.enabled\)/);
+  assert.match(heroSource, /useState\(\[\]\)/);
+  assert.doesNotMatch(heroSource, /legacyBanners/);
   // Success (even empty) replaces state unconditionally; no length guard may
-  // resurrect the legacy banners after the admin emptied the server list.
+  // resurrect stale content after the admin emptied the server list.
   assert.match(heroSource, /setFromApi\(true\);\s*\n\s*setBanners\(items\.map\(fromApiBanner\)\)/);
   assert.doesNotMatch(heroSource, /!items\.length/);
-  assert.match(heroSource, /\.catch\(\(\) => \{ \/\* keep the legacy local banners already in state \*\/ \}\)/);
+  assert.match(heroSource, /\.catch\(\(\) => \{ \/\* API failure shows no hero/);
 });
 
 test("HeroSlider renders poster, alignment, overlay and show flags from the public DTO", () => {
