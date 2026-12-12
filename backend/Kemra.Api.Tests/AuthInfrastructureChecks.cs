@@ -230,6 +230,7 @@ public static class AuthInfrastructureChecks
                     AdminUsersEndpoints.UsersRoute + "/{id:int}/disable",
                     AdminUsersEndpoints.UsersRoute + "/{id:int}/enable",
                     AdminUsersEndpoints.UsersRoute + "/{id:int}/roles",
+                    AdminUsersEndpoints.UsersRoute + "/{id:int}/reset-password",
                     AdminUsersEndpoints.UsersRoute + "/roles/permissions",
                     AdminUsersEndpoints.UsersRoute + "/roles/permissions/revoke",
                     // Batch 1 party masters: customers (list/create, get/update, lifecycle,
@@ -282,7 +283,7 @@ public static class AuthInfrastructureChecks
                     && !routes.Any(route =>
                         route is "/login" or "/logout" or "/register"
                         || route.Contains("forgot-password", StringComparison.OrdinalIgnoreCase)
-                        || route.Contains("reset-password", StringComparison.OrdinalIgnoreCase)
+                        || route.Contains("change-password", StringComparison.OrdinalIgnoreCase)
                         || route.Contains("2fa", StringComparison.OrdinalIgnoreCase)));
             });
 

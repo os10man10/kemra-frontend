@@ -4,9 +4,20 @@
 export const SESSION_UNAVAILABLE_MESSAGE =
   "The admin session could not be checked right now. Please try again.";
 
+function stringList(value) {
+  return Array.isArray(value) ? value.filter((item) => typeof item === "string") : [];
+}
+
 export function classifySession(session, error) {
-  if (error) return { status: "unavailable", error: SESSION_UNAVAILABLE_MESSAGE };
-  if (session === null) return { status: "anonymous", error: null };
-  if (session?.authenticated === true) return { status: "authenticated", error: null };
-  return { status: "unavailable", error: SESSION_UNAVAILABLE_MESSAGE };
+  if (error) return { status: "unavailable", error: SESSION_UNAVAILABLE_MESSAGE, roles: [], permissions: [] };
+  if (session === null) return { status: "anonymous", error: null, roles: [], permissions: [] };
+  if (session?.authenticated === true) {
+    return {
+      status: "authenticated",
+      error: null,
+      roles: stringList(session.roles),
+      permissions: stringList(session.permissions),
+    };
+  }
+  return { status: "unavailable", error: SESSION_UNAVAILABLE_MESSAGE, roles: [], permissions: [] };
 }

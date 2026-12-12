@@ -67,6 +67,7 @@ const string AdminAuthEndpointsSuite = "admin-auth-endpoints";
 const string PartyModelSuite = "party-model";
 const string PartyEndpointsSuite = "party-endpoints";
 const string PartySqlSuite = "party-sql";
+const string Ph02SqlSuite = "ph02-sql";
 const string KemraDevMigrationExecutorSuite = "kemra-dev-migration-executor";
 string? selectedSuite = null;
 for (var index = 0; index < args.Length; index++)
@@ -78,7 +79,7 @@ for (var index = 0; index < args.Length; index++)
             || string.IsNullOrWhiteSpace(args[index + 1])
             || args[index + 1].StartsWith("--", StringComparison.Ordinal))
         {
-            Console.Error.WriteLine("--suite requires a suite name. Supported suites: admin-product-p2-sql, admin-product-delete-sql, admin-product-p1-unit, admin-product-p2-unit, h01-inventory-unit, h01-inventory-sql, store-settings-unit, checkout-concurrency-unit, checkout-reservation-sql, discount-unit, discount-usage-sql, discount-usage-a-sql, discount-usage-b-sql, discount-usage-c-sql, admin-category-sql, admin-collection-sql, admin-sql-gate-policy, admin-catalog-phase-1-4c-sql, transport-security, admin-catalog-http-contract, admin-catalog-public-sql, admin-owner-session, admin-readiness, admin-catalog-integrity, admin-smoke-isolation, banner-model, banner-api, banner-integration-sql, cors-dev, media-upload-validator, phase2-media, admin-mssqlsrv-disposable, admin-permission-matrix, admin-g4-migration15-runner, admin-g4-migration15-preflight-live, party-model, party-endpoints, party-sql.");
+            Console.Error.WriteLine("--suite requires a suite name. Supported suites: admin-product-p2-sql, admin-product-delete-sql, admin-product-p1-unit, admin-product-p2-unit, h01-inventory-unit, h01-inventory-sql, store-settings-unit, checkout-concurrency-unit, checkout-reservation-sql, discount-unit, discount-usage-sql, discount-usage-a-sql, discount-usage-b-sql, discount-usage-c-sql, admin-category-sql, admin-collection-sql, admin-sql-gate-policy, admin-catalog-phase-1-4c-sql, transport-security, admin-catalog-http-contract, admin-catalog-public-sql, admin-owner-session, admin-readiness, admin-catalog-integrity, admin-smoke-isolation, banner-model, banner-api, banner-integration-sql, cors-dev, media-upload-validator, phase2-media, admin-mssqlsrv-disposable, admin-permission-matrix, admin-g4-migration15-runner, admin-g4-migration15-preflight-live, party-model, party-endpoints, party-sql, ph02-sql.");
             return 1;
         }
 
@@ -149,9 +150,10 @@ if (selectedSuite is not null
     && !string.Equals(selectedSuite, PartyModelSuite, StringComparison.Ordinal)
     && !string.Equals(selectedSuite, PartyEndpointsSuite, StringComparison.Ordinal)
     && !string.Equals(selectedSuite, PartySqlSuite, StringComparison.Ordinal)
+    && !string.Equals(selectedSuite, Ph02SqlSuite, StringComparison.Ordinal)
     && !string.Equals(selectedSuite, MssqlSrvDisposableSuite, StringComparison.Ordinal))
 {
-    Console.Error.WriteLine("Unknown test suite. Supported suites: admin-product-p2-sql, admin-product-delete-sql, admin-product-p1-unit, admin-product-p2-unit, h01-inventory-unit, h01-inventory-sql, store-settings-unit, checkout-concurrency-unit, checkout-reservation-sql, discount-unit, discount-usage-sql, discount-usage-a-sql, discount-usage-b-sql, discount-usage-c-sql, admin-category-sql, admin-collection-sql, admin-sql-gate-policy, admin-catalog-phase-1-4c-sql, transport-security, admin-catalog-http-contract, admin-catalog-public-sql, admin-owner-session, admin-readiness, admin-catalog-integrity, admin-smoke-isolation, banner-model, banner-api, banner-integration-sql, cors-dev, media-upload-validator, phase2-media, admin-mssqlsrv-disposable, admin-permission-matrix, admin-g4-migration15-runner, admin-g4-migration15-preflight-live, admin-auth-endpoints, admin-g4-migration14-runner, kemra-dev-migration-executor, party-model, party-endpoints, party-sql.");
+    Console.Error.WriteLine("Unknown test suite. Supported suites: admin-product-p2-sql, admin-product-delete-sql, admin-product-p1-unit, admin-product-p2-unit, h01-inventory-unit, h01-inventory-sql, store-settings-unit, checkout-concurrency-unit, checkout-reservation-sql, discount-unit, discount-usage-sql, discount-usage-a-sql, discount-usage-b-sql, discount-usage-c-sql, admin-category-sql, admin-collection-sql, admin-sql-gate-policy, admin-catalog-phase-1-4c-sql, transport-security, admin-catalog-http-contract, admin-catalog-public-sql, admin-owner-session, admin-readiness, admin-catalog-integrity, admin-smoke-isolation, banner-model, banner-api, banner-integration-sql, cors-dev, media-upload-validator, phase2-media, admin-mssqlsrv-disposable, admin-permission-matrix, admin-g4-migration15-runner, admin-g4-migration15-preflight-live, admin-auth-endpoints, admin-g4-migration14-runner, kemra-dev-migration-executor, party-model, party-endpoints, party-sql, ph02-sql.");
     return 1;
 }
 
@@ -217,6 +219,16 @@ void RegisterInMemoryIdentityStores(IServiceCollection services)
     services.AddSingleton<IRoleStore<ApplicationRole>>(store.Roles);
     services.RemoveAll<IRoleClaimStore<ApplicationRole>>();
     services.AddSingleton<IRoleClaimStore<ApplicationRole>>(store.Roles);
+    // PH02: login/logout audit writes go through the scoped DbContext; swap it
+    // to a shared-nothing InMemory provider so auth smoke apps still never
+    // open a SQL connection.
+    services.RemoveAll<DbContextOptions<KemraDbContext>>();
+    services.RemoveAll<IDbContextOptionsConfiguration<KemraDbContext>>();
+    services.AddDbContext<KemraDbContext>(options =>
+    {
+        options.UseInMemoryDatabase("kemra-auth-harness-" + Guid.NewGuid().ToString("N"));
+        options.ConfigureWarnings(w => w.Ignore(Microsoft.EntityFrameworkCore.Diagnostics.InMemoryEventId.TransactionIgnoredWarning));
+    });
 }
 
 async Task WithAppAsync(
@@ -814,6 +826,14 @@ if (string.Equals(selectedSuite, PartyEndpointsSuite, StringComparison.Ordinal))
     // Batch 1 party validator/wiring checks only; no database connection.
     await PartyEndpointChecks.RunAsync(CheckAsync, (environment, runChecks, configure, extraArgs) =>
         WithAppAsync(environment, runChecks, configure, extraArgs));
+    return Complete();
+}
+
+if (string.Equals(selectedSuite, Ph02SqlSuite, StringComparison.Ordinal))
+{
+    // PH02 SQL checks: dedicated gate (EvaluatePh02Sql) + disposable DB only, separately authorized.
+    await Ph02SqlEndpointChecks.RunAsync(CheckAsync, (environment, runChecks, configure, extraArgs, configureServices) =>
+        WithAppAsync(environment, runChecks, configure, extraArgs, configureServices));
     return Complete();
 }
 

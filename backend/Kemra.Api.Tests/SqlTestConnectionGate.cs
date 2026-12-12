@@ -39,6 +39,15 @@ internal static class SqlTestConnectionGate
     /// </summary>
     internal const string Batch1VerificationDatabase = "KemraBatch1Verification_20261212";
 
+    /// <summary>PH02 SQL verification suite identity (see <see cref="EvaluatePh02Sql"/>).</summary>
+    internal const string Ph02SqlSuiteName = "ph02-sql";
+
+    /// <summary>
+    /// Exact disposable database authorized solely for the ph02-sql suite via
+    /// <see cref="EvaluatePh02Sql"/>. No other suite or gate path accepts it.
+    /// </summary>
+    internal const string Ph02VerificationDatabase = "KemraPH02Verification_20261212";
+
     // ---- Strictly isolated disposable-LocalDB test-only path (separate from the gate above). ----
     /// <summary>Explicit test-only env var; no fallback to application ConnectionStrings:Kemra.</summary>
     internal const string DisposableTestConnectionSetting = "KEMRA_DISPOSABLE_LOCALDB_TEST_CONNECTION";
@@ -569,6 +578,24 @@ internal static class SqlTestConnectionGate
         }
 
         return EvaluateExactDatabase(dedicatedConnection, Batch1VerificationDatabase);
+    }
+
+    /// <summary>
+    /// PH02 SQL verification path: accepts ONLY the exact
+    /// <see cref="Ph02VerificationDatabase"/> on the required local server,
+    /// and ONLY when the caller explicitly identifies as the ph02-sql suite.
+    /// All other validation is identical to Path A. String validation only —
+    /// no connection is opened. Fail-closed on any ambiguity; there is no
+    /// fallback to any other database.
+    /// </summary>
+    internal static SqlTestConnectionGateResult EvaluatePh02Sql(string? dedicatedConnection, string? suiteName)
+    {
+        if (!string.Equals(suiteName, Ph02SqlSuiteName, StringComparison.Ordinal))
+        {
+            return SqlTestConnectionGateResult.Reject("the PH02 verification database is authorized only for the ph02-sql suite");
+        }
+
+        return EvaluateExactDatabase(dedicatedConnection, Ph02VerificationDatabase);
     }
 
     private static SqlTestConnectionGateResult EvaluateExactDatabase(string? dedicatedConnection, string expectedDatabase)

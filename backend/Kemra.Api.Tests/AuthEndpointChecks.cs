@@ -77,6 +77,54 @@ public static class AuthEndpointChecks
                 && (targetSeed.SecurityStamp is null || !row.AfterJson.Contains(targetSeed.SecurityStamp, StringComparison.Ordinal));
         });
 
+        await checkAsync("PH02 reset: Owner reset rotates stamp, audits without secrets; non-Owner actor is rejected", async () =>
+        {
+            var store = new TestPersistedIdentityStore();
+            var actorSeed = store.SeedOwner("owner-reset@example.test", "NotARealPassword1!");
+            var targetSeed = store.SeedOwner("employee-reset@example.test", "OldPassword!234");
+            var options = new DbContextOptionsBuilder<KemraDbContext>()
+                .UseInMemoryDatabase("kemra-reset-tests-" + Guid.NewGuid().ToString("N"))
+                .ConfigureWarnings(w => w.Ignore(Microsoft.EntityFrameworkCore.Diagnostics.InMemoryEventId.TransactionIgnoredWarning))
+                .Options;
+            await using var db = new KemraDbContext(options);
+            var userManager = new UserManager<ApplicationUser>(
+                store.Users, Options.Create(new IdentityOptions()), new PasswordHasher<ApplicationUser>(),
+                [], [], new UpperInvariantLookupNormalizer(), new IdentityErrorDescriber(),
+                null!, NullLogger<UserManager<ApplicationUser>>.Instance);
+            var roleManager = new RoleManager<ApplicationRole>(
+                store.Roles, [], new UpperInvariantLookupNormalizer(), new IdentityErrorDescriber(),
+                NullLogger<RoleManager<ApplicationRole>>.Instance);
+            var lifecycle = new AdminAccountLifecycleService(userManager, roleManager, db);
+            var actor = await userManager.FindByIdAsync(actorSeed.Id.ToString());
+            var targetBefore = await userManager.FindByIdAsync(targetSeed.Id.ToString());
+            var stampBefore = targetBefore?.SecurityStamp;
+            var employee = new ApplicationUser
+            {
+                UserName = "plain-employee@example.test",
+                Email = "plain-employee@example.test",
+                EmailConfirmed = true,
+            };
+            var createEmployee = await userManager.CreateAsync(employee, "EmployeePassword!1");
+            if (!createEmployee.Succeeded || actor is null) return false;
+            var employeeDenied = await lifecycle.ResetPasswordByOwnerAsync(employee, targetSeed.Id, "AttackerChosen!1");
+            var result = await lifecycle.ResetPasswordByOwnerAsync(actor, targetSeed.Id, "NewPassword!234");
+            var targetAfter = await userManager.FindByIdAsync(targetSeed.Id.ToString());
+            var row = await db.AuditLogs.AsNoTracking().SingleOrDefaultAsync();
+            return !employeeDenied.Success
+                && result.Success
+                && targetAfter is not null
+                && await userManager.CheckPasswordAsync(targetAfter, "NewPassword!234")
+                && !await userManager.CheckPasswordAsync(targetAfter, "OldPassword!234")
+                && !string.Equals(stampBefore, targetAfter.SecurityStamp, StringComparison.Ordinal)
+                && row is not null
+                && row.Action == "AdminUserPasswordReset"
+                && row.AdminUserId == actorSeed.Id
+                && row.EntityId == targetSeed.Id.ToString()
+                && row.AfterJson is not null
+                && !row.AfterJson.Contains("NewPassword!234", StringComparison.Ordinal)
+                && !row.AfterJson.Contains("OldPassword!234", StringComparison.Ordinal);
+        });
+
         await withAppAsync("Development", async (app, client) =>
         {
             using var cookies = CreateCookieClient(client);
@@ -266,6 +314,7 @@ public static class AuthEndpointChecks
                     AdminUsersEndpoints.UsersRoute + "/{id:int}/disable",
                     AdminUsersEndpoints.UsersRoute + "/{id:int}/enable",
                     AdminUsersEndpoints.UsersRoute + "/{id:int}/roles",
+                    AdminUsersEndpoints.UsersRoute + "/{id:int}/reset-password",
                     AdminUsersEndpoints.UsersRoute + "/roles/permissions",
                     AdminUsersEndpoints.UsersRoute + "/roles/permissions/revoke",
                     // Batch 1 party masters: customers (list/create, get/update, lifecycle,
@@ -318,7 +367,7 @@ public static class AuthEndpointChecks
                     && !routes.Any(route =>
                         route is "/login" or "/logout" or "/register"
                         || route.Contains("forgot-password", StringComparison.OrdinalIgnoreCase)
-                        || route.Contains("reset-password", StringComparison.OrdinalIgnoreCase)
+                        || route.Contains("change-password", StringComparison.OrdinalIgnoreCase)
                         || route.Contains("2fa", StringComparison.OrdinalIgnoreCase)));
             });
         }, null);
@@ -358,16 +407,24 @@ public static class AuthEndpointChecks
             var signIn = await SignInRealAsync(cookies, "owner@example.test", anonymousToken);
             var ownerToken = await GetCsrfTokenAsync(cookies);
 
-            await checkAsync("Owner session probe returns 200 with no personal data", async () =>
+            await checkAsync("Owner session probe returns 200 with roles/permissions and no personal data", async () =>
             {
                 var response = await cookies.GetAsync(AuthEndpoints.SessionRoute);
                 using var document = JsonDocument.Parse(await response.Content.ReadAsStringAsync());
                 var properties = document.RootElement.EnumerateObject().ToArray();
+                var names = properties.Select(p => p.Name).ToArray();
+                var roles = document.RootElement.TryGetProperty("roles", out var rolesEl) && rolesEl.ValueKind == JsonValueKind.Array
+                    ? rolesEl.EnumerateArray().Select(e => e.GetString()).ToArray() : [];
+                var permissions = document.RootElement.TryGetProperty("permissions", out var permsEl) && permsEl.ValueKind == JsonValueKind.Array
+                    ? permsEl.EnumerateArray().Select(e => e.GetString()).ToArray() : [];
                 return signIn
                     && response.StatusCode == HttpStatusCode.OK
-                    && properties.Length == 1
-                    && properties[0].Name == "authenticated"
-                    && properties[0].Value.ValueKind == JsonValueKind.True;
+                    && properties.Length == 3
+                    && names.SequenceEqual(["authenticated", "roles", "permissions"], StringComparer.Ordinal)
+                    && properties[0].Value.ValueKind == JsonValueKind.True
+                    && roles.Contains("Owner")
+                    && permissions.Length == AdminPermissions.All.Count
+                    && !names.Any(n => n.Contains("email", StringComparison.OrdinalIgnoreCase) || n.Contains("id", StringComparison.OrdinalIgnoreCase));
             });
 
             await checkAsync("CSRF fetched after login works for the Owner-only logout", async () =>

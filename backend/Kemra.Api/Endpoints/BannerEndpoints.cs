@@ -241,6 +241,9 @@ public static class BannerEndpoints
                 return referenceError;
             }
 
+            var actorId = await PartyAudit.ResolveRequiredActorIdAsync(db, httpContext, cancellationToken);
+            if (actorId is null) { return ActorUnavailable(); }
+
             var banner = new Banner
             {
                 CreatedAt = DateTimeOffset.UtcNow,
@@ -248,9 +251,14 @@ public static class BannerEndpoints
             };
             ApplyValues(banner, values!);
             db.Banners.Add(banner);
+            await using var tx = await db.Database.BeginTransactionAsync(cancellationToken);
             try
             {
                 await db.SaveChangesAsync(cancellationToken);
+                PartyAudit.Add(db, actorId.Value, httpContext.TraceIdentifier, "banner.created", "Banner", banner.Id.ToString(),
+                    null, new { banner.IsVisible }, null, DateTimeOffset.UtcNow);
+                await db.SaveChangesAsync(cancellationToken);
+                await tx.CommitAsync(cancellationToken);
             }
             catch (DbUpdateException)
             {
@@ -291,10 +299,18 @@ public static class BannerEndpoints
                 return referenceError;
             }
 
+            var actorId = await PartyAudit.ResolveRequiredActorIdAsync(db, httpContext, cancellationToken);
+            if (actorId is null) { return ActorUnavailable(); }
+            var beforeVisible = banner.IsVisible;
             ApplyValues(banner, values!);
+            await using var tx = await db.Database.BeginTransactionAsync(cancellationToken);
             try
             {
                 await db.SaveChangesAsync(cancellationToken);
+                PartyAudit.Add(db, actorId.Value, httpContext.TraceIdentifier, "banner.updated", "Banner", banner.Id.ToString(),
+                    new { isVisible = beforeVisible }, new { banner.IsVisible }, null, DateTimeOffset.UtcNow);
+                await db.SaveChangesAsync(cancellationToken);
+                await tx.CommitAsync(cancellationToken);
             }
             catch (DbUpdateConcurrencyException)
             {
@@ -324,15 +340,24 @@ public static class BannerEndpoints
         banners.MapDelete(BannerByIdRelativeRoute, async (
             int id,
             KemraDbContext db,
+            HttpContext httpContext,
             CancellationToken cancellationToken) =>
         {
+            var actorId = await PartyAudit.ResolveRequiredActorIdAsync(db, httpContext, cancellationToken);
+            if (actorId is null) { return ActorUnavailable(); }
             var banner = await db.Banners.FindAsync(new object[] { id }, cancellationToken);
             if (banner is null) return BannerNotFound();
 
+            var beforeVisible = banner.IsVisible;
             db.Banners.Remove(banner);
+            await using var tx = await db.Database.BeginTransactionAsync(cancellationToken);
             try
             {
                 await db.SaveChangesAsync(cancellationToken);
+                PartyAudit.Add(db, actorId.Value, httpContext.TraceIdentifier, "banner.deleted", "Banner", id.ToString(),
+                    new { isVisible = beforeVisible }, null, null, DateTimeOffset.UtcNow);
+                await db.SaveChangesAsync(cancellationToken);
+                await tx.CommitAsync(cancellationToken);
             }
             catch (DbUpdateConcurrencyException)
             {
@@ -739,6 +764,12 @@ public static class BannerEndpoints
             statusCode: StatusCodes.Status503ServiceUnavailable,
             title: "Banner could not be saved.",
             detail: "The banner store is unavailable.");
+
+    private static IResult ActorUnavailable() =>
+        Results.Problem(
+            statusCode: StatusCodes.Status503ServiceUnavailable,
+            title: "Acting administrator could not be verified.",
+            detail: "The operation was not saved.");
 
     private static IResult ConcurrencyConflict() =>
         Results.Problem(

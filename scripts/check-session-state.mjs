@@ -4,9 +4,9 @@ import assert from "node:assert/strict";
 import { getSession } from "../src/services/auth.js";
 import { classifySession, SESSION_UNAVAILABLE_MESSAGE } from "../src/auth/sessionState.js";
 
-const ANONYMOUS = { status: "anonymous", error: null };
-const AUTHENTICATED = { status: "authenticated", error: null };
-const UNAVAILABLE = { status: "unavailable", error: SESSION_UNAVAILABLE_MESSAGE };
+const ANONYMOUS = { status: "anonymous", error: null, roles: [], permissions: [] };
+const AUTHENTICATED = { status: "authenticated", error: null, roles: [], permissions: [] };
+const UNAVAILABLE = { status: "unavailable", error: SESSION_UNAVAILABLE_MESSAGE, roles: [], permissions: [] };
 
 function fakeResponse(status, body) {
   return {
@@ -53,6 +53,12 @@ assert.deepEqual(
   await probeResponse(200, '{"authenticated":true}'),
   AUTHENTICATED,
   "a valid 200 payload keeps the admin session",
+);
+
+assert.deepEqual(
+  await probeResponse(200, '{"authenticated":true,"roles":["Owner"],"permissions":["catalog.read","orders.update"]}'),
+  { status: "authenticated", error: null, roles: ["Owner"], permissions: ["catalog.read", "orders.update"] },
+  "roles/permissions from the session payload are carried through",
 );
 
 assert.deepEqual(

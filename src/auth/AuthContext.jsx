@@ -18,12 +18,16 @@ async function readSessionState() {
 export function AuthProvider({ children }) {
   const [status, setStatus] = useState("checking");
   const [error, setError] = useState(null);
+  const [roles, setRoles] = useState([]);
+  const [permissions, setPermissions] = useState([]);
   // Monotonic request sequence: only the newest session read may commit state.
   const requestSequence = useRef(0);
 
   const applySession = useCallback((next) => {
     setStatus(next.status);
     setError(next.error);
+    setRoles(next.roles || []);
+    setPermissions(next.permissions || []);
   }, []);
 
   const refreshSession = useCallback(async () => {
@@ -52,10 +56,12 @@ export function AuthProvider({ children }) {
     requestSequence.current += 1; // invalidate any in-flight session read
     setStatus("anonymous");
     setError(null);
+    setRoles([]);
+    setPermissions([]);
   }, []);
 
   return (
-    <AuthContext.Provider value={{ status, error, refreshSession, markAnonymous }}>
+    <AuthContext.Provider value={{ status, error, roles, permissions, refreshSession, markAnonymous }}>
       {children}
     </AuthContext.Provider>
   );

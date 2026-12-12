@@ -40,7 +40,7 @@ test("supplier create/update surface duplicate legal-name warnings without block
 test("suppliers route and dashboard entry are registered", async () => {
   const app = await read("../src/App.jsx");
   assert.match(app, /import\("\.\/pages\/Admin\/AdminSuppliersPage"\)/);
-  assert.match(app, /<Route path="suppliers" element=\{<AdminSuppliersPage \/>\} \/>/);
+  assert.match(app, /<Route path="suppliers" element=\{<RequirePermission permission="suppliers\.read"><AdminSuppliersPage \/><\/RequirePermission>\} \/>/);
   const adminPage = await read("../src/pages/Admin/AdminPage.jsx");
   assert.match(adminPage, /to: "\/admin\/suppliers"/);
   assert.match(adminPage, /to="\/admin\/suppliers"/);

@@ -174,6 +174,70 @@ public sealed class AdminAccountLifecycleService(
         return AdminAccountOpResult.Ok(target);
     }
 
+    /// <summary>
+    /// Owner-initiated employee password reset (PH02). Employees have no
+    /// self-service change/reset path anywhere in the API; only an Owner may
+    /// set a new password for an account. The change runs inside the audit
+    /// transaction, rotates the security stamp (invalidating every existing
+    /// session for the target), clears lockout state, and is audited without
+    /// passwords or hashes in the payload. No plaintext password is stored.
+    /// </summary>
+    public async Task<AdminAccountOpResult> ResetPasswordByOwnerAsync(
+        ApplicationUser actor, int targetUserId, string? newPassword)
+    {
+        var before = await SnapshotUserAsync(targetUserId);
+        var tx = await BeginAuditTransactionAsync();
+        try
+        {
+            // Serialize with other owner lifecycle operations (same pattern as
+            // Disable/SetRoles): concurrent resets on the same target otherwise
+            // deadlock on the Serializable transaction (SQL 1205 -> HTTP 500).
+            if (!await AcquireOwnerLifecycleLockAsync())
+            {
+                if (tx is not null) { await tx.RollbackAsync(); }
+                return AdminAccountOpResult.Fail("Another owner lifecycle operation is in progress. Retry.");
+            }
+            var result = await ResetPasswordCoreAsync(actor, targetUserId, newPassword);
+            if (result.Success && result.User is not null)
+            {
+                await WriteAuditAsync(actor, "AdminUserPasswordReset", "AdminUser", result.User.Id.ToString(),
+                    before, await DescribeUserAsync(result.User));
+            }
+            if (tx is not null) { if (result.Success) { await tx.CommitAsync(); } else { await tx.RollbackAsync(); } }
+            return result;
+        }
+        catch { if (tx is not null) { await tx.RollbackAsync(); } throw; }
+    }
+
+    private async Task<AdminAccountOpResult> ResetPasswordCoreAsync(
+        ApplicationUser actor, int targetUserId, string? newPassword)
+    {
+        if (!await IsOwnerAsync(actor)) { return AdminAccountOpResult.Fail(OwnerRequired); }
+        var target = await users.FindByIdAsync(targetUserId.ToString());
+        if (target is null) { return AdminAccountOpResult.Fail("User not found."); }
+        if (string.IsNullOrEmpty(newPassword)) { return AdminAccountOpResult.Fail("A new password is required."); }
+
+        var removeResult = await users.RemovePasswordAsync(target);
+        if (!removeResult.Succeeded)
+        {
+            return AdminAccountOpResult.Fail(string.Join(" ", removeResult.Errors.Select(error => error.Description)));
+        }
+        var addResult = await users.AddPasswordAsync(target, newPassword);
+        if (!addResult.Succeeded)
+        {
+            return AdminAccountOpResult.Fail(string.Join(" ", addResult.Errors.Select(error => error.Description)));
+        }
+
+        target.AccessFailedCount = 0;
+        target.LockoutEnd = null;
+        var stampResult = await users.UpdateSecurityStampAsync(target);
+        if (!stampResult.Succeeded)
+        {
+            return AdminAccountOpResult.Fail("The password could not be reset.");
+        }
+        return AdminAccountOpResult.Ok(target);
+    }
+
     public async Task<AdminAccountOpResult> SetRolesAsync(
         ApplicationUser actor, int targetUserId, IReadOnlyList<string>? roleNames)
     {

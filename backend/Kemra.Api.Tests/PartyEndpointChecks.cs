@@ -162,6 +162,19 @@ public static class PartyEndpointChecks
                 && auditIndex >= 0 && finalSaveIndex >= 0 && auditIndex > finalSaveIndex);
         });
 
+        await checkAsync("PH02 session response is additive (roles + permissions) and reset route is Owner-group only", () =>
+        {
+            var sessionProps = typeof(SessionResponse).GetProperties().Select(p => p.Name).ToArray();
+            var routeSource = File.ReadAllText(Path.Combine(
+                Path.GetFullPath(Path.Combine(
+                    AppContext.BaseDirectory, "..", "..", "..", "..", "Kemra.Api")),
+                "Endpoints", "AdminUsersEndpoints.cs"));
+            return Task.FromResult(
+                sessionProps.SequenceEqual(["Authenticated", "Roles", "Permissions"], StringComparer.Ordinal)
+                && routeSource.Contains("reset-password", StringComparison.Ordinal)
+                && routeSource.Contains("RequireAuthorization(AdminPolicies.OwnerOnly)", StringComparison.Ordinal));
+        });
+
         await checkAsync("Challenge constants match the approved parameters", () =>
         {
             return Task.FromResult(

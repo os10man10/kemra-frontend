@@ -71,6 +71,12 @@ export async function disableAdminUser(id) {
   return request(`/${encodeURIComponent(id)}/disable`, { method: "POST" });
 }
 
+// Owner-initiated password reset (PH02). There is deliberately no
+// self-service change/reset for employee accounts anywhere in the API.
+export async function resetAdminUserPassword(id, newPassword) {
+  return request(`/${encodeURIComponent(id)}/reset-password`, { method: "POST", body: { newPassword } });
+}
+
 export async function enableAdminUser(id) {
   return request(`/${encodeURIComponent(id)}/enable`, { method: "POST" });
 }

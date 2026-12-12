@@ -12,7 +12,7 @@ test("admin users service targets the backend endpoints with CSRF and credential
   assert.match(service, /const USERS_PATH = "\/api\/v1\/admin\/users"/);
   assert.match(service, /credentials: "include"/);
   assert.match(service, /"X-CSRF-TOKEN"] = await getCsrfToken\(\)/);
-  for (const fn of ["listAdminUsers", "createAdminUser", "disableAdminUser", "enableAdminUser", "setAdminUserRoles", "grantRolePermissions", "revokeRolePermissions"]) {
+  for (const fn of ["listAdminUsers", "createAdminUser", "disableAdminUser", "enableAdminUser", "setAdminUserRoles", "grantRolePermissions", "revokeRolePermissions", "resetAdminUserPassword"]) {
     assert.match(service, new RegExp(`export async function ${fn}`), `${fn} exported`);
   }
   assert.doesNotMatch(service, /localStorage\.(getItem|setItem|removeItem)/, "no browser-local persistence in the service");
@@ -37,9 +37,16 @@ test("permission catalog mirrors the backend sixteen permissions", async () => {
 test("admin users route is registered under the protected admin layout", async () => {
   const app = await read("../src/App.jsx");
   assert.match(app, /import\("\.\/pages\/Admin\/AdminUsersPage"\)/);
-  assert.match(app, /<Route path="users" element=\{<AdminUsersPage \/>\} \/>/);
+  assert.match(app, /<Route path="users" element=\{<RequireRole role="Owner"><AdminUsersPage \/><\/RequireRole>\} \/>/);
   const adminPage = await read("../src/pages/Admin/AdminPage.jsx");
   assert.match(adminPage, /to="\/admin\/users"/);
+});
+
+test("admin users page offers Owner password reset with confirmation (PH02)", async () => {
+  const page = await read("../src/pages/Admin/AdminUsersPage.jsx");
+  assert.match(page, /handleResetPassword/);
+  assert.match(page, /Reset password/);
+  assert.match(page, /Passwords do not match\./);
 });
 
 test("admin users page confirms sensitive actions and surfaces loading/error/empty states", async () => {

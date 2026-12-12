@@ -5,7 +5,7 @@ import TopHeader from "./components/header/TopHeader";
 import { matchPath, Outlet, Route, Routes, useLocation, useNavigationType } from "react-router-dom";
 import { AuthProvider } from "./auth/AuthContext";
 import { useAuth } from "./auth/useAuth";
-import RequireOwner from "./auth/RequireOwner";
+import RequireOwner, { RequirePermission, RequireRole } from "./auth/RequireOwner";
 import AdminSessionBar from "./components/admin/AdminSessionBar";
 
 import AuthPage from "./pages/AuthPage";
@@ -199,20 +199,20 @@ function AppShell() {
                     element={<RequireOwner><Outlet /></RequireOwner>}
                   >
                     <Route index element={<AdminPage />} />
-                    <Route path="products" element={<AdminProductsPage />} />
-                    <Route path="inventory" element={<AdminInventoryPage />} />
-                    <Route path="banners" element={<AdminBannersPage />} />
-                    <Route path="collections" element={<AdminCollectionsPage />} />
-                    <Route path="settings" element={<AdminStoreSettingsPage />} />
-                    <Route path="discounts" element={<AdminDiscountsPage />} />
-                    <Route path="orders" element={<AdminOrdersPage />} />
-                    <Route path="customers" element={<AdminCustomersPage />} />
-        <Route path="suppliers" element={<AdminSuppliersPage />} />
-                    <Route path="analytics" element={<AdminAnalyticsPage />} />
-                    <Route path="shipping" element={<AdminShippingPage />} />
-                    <Route path="media" element={<AdminMediaPage />} />
-                    <Route path="departments" element={<AdminDepartmentsPage />} />
-          <Route path="users" element={<AdminUsersPage />} />
+                    <Route path="products" element={<RequirePermission permission="catalog.read"><AdminProductsPage /></RequirePermission>} />
+                    <Route path="inventory" element={<RequirePermission permission="catalog.read"><AdminInventoryPage /></RequirePermission>} />
+                    <Route path="banners" element={<RequirePermission permission="banners.read"><AdminBannersPage /></RequirePermission>} />
+                    <Route path="collections" element={<RequirePermission permission="catalog.read"><AdminCollectionsPage /></RequirePermission>} />
+                    <Route path="settings" element={<RequirePermission permission="settings.read"><AdminStoreSettingsPage /></RequirePermission>} />
+                    <Route path="discounts" element={<RequirePermission permission="discounts.read"><AdminDiscountsPage /></RequirePermission>} />
+                    <Route path="orders" element={<RequirePermission permission="orders.read"><AdminOrdersPage /></RequirePermission>} />
+                    <Route path="customers" element={<RequirePermission permission="customers.read"><AdminCustomersPage /></RequirePermission>} />
+                    <Route path="suppliers" element={<RequirePermission permission="suppliers.read"><AdminSuppliersPage /></RequirePermission>} />
+                    <Route path="analytics" element={<RequirePermission permission="orders.read"><AdminAnalyticsPage /></RequirePermission>} />
+                    <Route path="shipping" element={<RequirePermission permission="orders.read"><AdminShippingPage /></RequirePermission>} />
+                    <Route path="media" element={<RequirePermission permission="media.read"><AdminMediaPage /></RequirePermission>} />
+                    <Route path="departments" element={<RequirePermission permission="catalog.read"><AdminDepartmentsPage /></RequirePermission>} />
+                    <Route path="users" element={<RequireRole role="Owner"><AdminUsersPage /></RequireRole>} />
                     <Route path="*" element={<NotFoundPage />} />
                   </Route>
                   <Route path="/login" element={<AuthPage />} />

@@ -8,6 +8,7 @@ import {
   enableAdminUser,
   grantRolePermissions,
   listAdminUsers,
+  resetAdminUserPassword,
   revokeRolePermissions,
   setAdminUserRoles,
 } from "../../services/adminUsers";
@@ -93,6 +94,21 @@ function AdminUsersPage() {
     const result = await runAction(`${action}-${user.id}`,
       () => (disabling ? disableAdminUser(user.id) : enableAdminUser(user.id)),
       `Admin user ${disabling ? "disabled" : "enabled"}.`);
+    if (result) await reload();
+  };
+
+  const handleResetPassword = async (user) => {
+    const newPassword = window.prompt(`New password for ${user.email} (minimum 12 characters):`);
+    if (!newPassword) return;
+    const confirmPassword = window.prompt("Confirm the new password:");
+    if (confirmPassword !== newPassword) {
+      setError("Passwords do not match.");
+      return;
+    }
+    if (!window.confirm(`Reset the password for ${user.email}? Existing sessions will be invalidated.`)) return;
+    const result = await runAction(`reset-${user.id}`,
+      () => resetAdminUserPassword(user.id, newPassword),
+      `Password reset for ${user.email}. Existing sessions were invalidated.`);
     if (result) await reload();
   };
 
@@ -183,6 +199,10 @@ function AdminUsersPage() {
             <button type="button" disabled={busyId === `disable-${user.id}` || busyId === `enable-${user.id}`}
               onClick={() => handleToggleEnabled(user)}>
               {user.isEnabled ? "Disable" : "Enable"}
+            </button>
+            <button type="button" disabled={busyId === `reset-${user.id}`}
+              onClick={() => handleResetPassword(user)}>
+              Reset password
             </button>
           </article>
         ))}

@@ -26,6 +26,7 @@ import { listAdminOrders } from "./adminOrders";
 import { getLowStockThreshold, isProductLowStock, isProductOutOfStock } from "./adminCatalog";
 import { listAllAdminProducts } from "../../services/adminProducts";
 import { listAdminDepartments } from "../../services/adminDepartments";
+import { useAuth } from "../../auth/useAuth";
 import "./AdminPage.css";
 
 const dashboardSections = [
@@ -122,7 +123,26 @@ const dashboardSections = [
   },
 ];
 
+// Read permission each dashboard section needs (Owner sees everything).
+// Hidden cards are a UX mirror only; backend authorization stays authoritative.
+const sectionPermissions = {
+  Products: "catalog.read",
+  Departments: "catalog.read",
+  "Media library": "media.read",
+  Inventory: "catalog.read",
+  Collections: "catalog.read",
+  "Hero banners": "banners.read",
+  Discounts: "discounts.read",
+  Orders: "orders.read",
+  Customers: "customers.read",
+  Suppliers: "suppliers.read",
+  Analytics: "orders.read",
+  "Shipping & tracking": "orders.read",
+  "Store settings": "settings.read",
+};
+
 function AdminPage() {
+  const { roles: authRoles, permissions: authPermissions } = useAuth();
   const [productSummary, setProductSummary] = useState({ status: "loading", products: [] });
   const [isMenuOpen, setIsMenuOpen] = useState(false);
   const [orderSummary, setOrderSummary] = useState({ status: "loading", orders: [] });
@@ -269,7 +289,12 @@ function AdminPage() {
             <span className="admin-section-note">Every admin workspace in one place</span>
           </div>
           <div className="admin-tool-grid">
-            {dashboardSections.map((section) => (
+            {dashboardSections
+              .filter((section) => {
+                const needed = sectionPermissions[section.title];
+                return !needed || authRoles.includes("Owner") || authPermissions.includes(needed);
+              })
+              .map((section) => (
               <Link className="admin-tool-card" to={section.to} key={section.title} onClick={closeMenu}>
                 <span className="admin-tool-card__icon">{section.icon}</span>
                 <span className={`admin-tool-card__status${section.status !== "Server managed" ? " is-preview" : ""}`}>

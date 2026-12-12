@@ -1,12 +1,15 @@
 using Kemra.Api.Data;
 using Kemra.Api.Models;
 using Microsoft.AspNetCore.Identity;
+using Microsoft.Data.SqlClient;
+using Microsoft.EntityFrameworkCore;
 
 namespace Kemra.Api.Endpoints;
 
 public sealed record CreateAdminUserRequest(string? Email, string? Password, string? RoleName, string[]? Permissions);
 public sealed record SetRolesRequest(string[]? Roles);
 public sealed record RolePermissionsRequest(string? RoleName, string[]? Permissions);
+public sealed record ResetPasswordRequest(string? NewPassword);
 public sealed record AdminUserDto(int Id, string Email, bool IsEnabled, string[] Roles, string[] Permissions);
 public sealed record RolePermissionsDto(string RoleName, string[] Permissions);
 
@@ -112,6 +115,40 @@ public static class AdminUsersEndpoints
         .ProducesProblem(StatusCodes.Status401Unauthorized)
         .ProducesProblem(StatusCodes.Status403Forbidden);
 
+        admin.MapPost("/{id:int}/reset-password", async (
+            int id,
+            ResetPasswordRequest request,
+            HttpContext httpContext,
+            UserManager<ApplicationUser> users,
+            RoleManager<ApplicationRole> roles) =>
+        {
+            var db = httpContext.RequestServices.GetRequiredService<KemraDbContext>();
+            var actor = await users.GetUserAsync(httpContext.User);
+            if (actor is null) { return Results.Unauthorized(); }
+            AdminAccountOpResult result;
+            try
+            {
+                result = await new AdminAccountLifecycleService(users, roles, db)
+                    .ResetPasswordByOwnerAsync(actor, id, request.NewPassword);
+            }
+            catch (DbUpdateException ex) when (IsDeadlock(ex))
+            {
+                // The lifecycle transaction rolled back in full (no partial
+                // password/stamp/audit state); surface a controlled conflict.
+                return Results.Problem(statusCode: StatusCodes.Status409Conflict,
+                    title: "Another operation changed this account. Reload and retry.");
+            }
+            return result.Success && result.User is not null
+                ? Results.Ok(await ToDtoAsync(users, roles, result.User))
+                : Failure(result.Error);
+        })
+        .WithName("ResetAdminUserPassword")
+        .WithTags("AdminUsers")
+        .Produces<AdminUserDto>(StatusCodes.Status200OK)
+        .ProducesProblem(StatusCodes.Status400BadRequest)
+        .ProducesProblem(StatusCodes.Status401Unauthorized)
+        .ProducesProblem(StatusCodes.Status403Forbidden);
+
         admin.MapPut("/{id:int}/roles", async (
             int id,
             SetRolesRequest request,
@@ -193,6 +230,15 @@ public static class AdminUsersEndpoints
             user.IsEnabled,
             roleNames.ToArray(),
             permissions.Select(claim => claim.Value).ToArray());
+    }
+
+    private static bool IsDeadlock(DbUpdateException exception)
+    {
+        for (Exception? current = exception; current is not null; current = current.InnerException)
+        {
+            if (current is SqlException sql && sql.Number == 1205) { return true; }
+        }
+        return false;
     }
 
     private static IResult Failure(string? error) =>

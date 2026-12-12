@@ -658,6 +658,75 @@ internal static class SqlTestConnectionGateChecks
                 && !SqlTestConnectionGate.EvaluatePartySql("not a connection string", SqlTestConnectionGate.PartySqlSuiteName).IsAccepted
                 && !SqlTestConnectionGate.EvaluatePartySql(string.Empty, SqlTestConnectionGate.PartySqlSuiteName).IsAccepted);
         });
+
+        static SqlConnectionStringBuilder Ph02Builder() => new()
+        {
+            DataSource = SqlTestConnectionGate.RequiredDataSource,
+            InitialCatalog = SqlTestConnectionGate.Ph02VerificationDatabase,
+            IntegratedSecurity = true,
+            Encrypt = SqlConnectionEncryptOption.Mandatory,
+            TrustServerCertificate = false
+        };
+
+        await checkAsync("PH02 gate accepts exact database/server/auth/TLS only for explicit ph02-sql suite", () =>
+        {
+            var valid = Ph02Builder().ConnectionString;
+            return Task.FromResult(
+                SqlTestConnectionGate.EvaluatePh02Sql(valid, SqlTestConnectionGate.Ph02SqlSuiteName).IsAccepted
+                && !SqlTestConnectionGate.EvaluatePh02Sql(valid, SqlTestConnectionGate.PartySqlSuiteName).IsAccepted
+                && !SqlTestConnectionGate.EvaluatePh02Sql(valid, null).IsAccepted
+                && !SqlTestConnectionGate.EvaluatePh02Sql(valid, string.Empty).IsAccepted);
+        });
+
+        await checkAsync("PH02 gate is unreachable via Path A/Batch1/disposable paths and vice versa", () =>
+        {
+            var ph02 = Ph02Builder().ConnectionString;
+            var batch1 = Batch1Builder().ConnectionString;
+            var pathA = SafeBuilder().ConnectionString;
+            return Task.FromResult(
+                !SqlTestConnectionGate.Evaluate(ph02).IsAccepted
+                && !SqlTestConnectionGate.EvaluatePartySql(ph02, SqlTestConnectionGate.PartySqlSuiteName).IsAccepted
+                && !SqlTestConnectionGate.EvaluatePh02Sql(batch1, SqlTestConnectionGate.Ph02SqlSuiteName).IsAccepted
+                && !SqlTestConnectionGate.EvaluatePh02Sql(pathA, SqlTestConnectionGate.Ph02SqlSuiteName).IsAccepted
+                && !SqlTestConnectionGate.EvaluateMssqlServerDisposable(ph02).IsAccepted
+                && !SqlTestConnectionGate.EvaluateDisposableLocalDb(ph02).IsAccepted);
+        });
+
+        await checkAsync("PH02 gate rejects suffix/prefix/wrong-server/remote/SQL-auth/TLS violations", () =>
+        {
+            var suffix = Ph02Builder(); suffix.InitialCatalog += "_Extra";
+            var prefix = Ph02Builder(); prefix.InitialCatalog = "X" + prefix.InitialCatalog;
+            var wrongServer = Ph02Builder(); wrongServer.DataSource = "OTHER-SERVER";
+            var remote = Ph02Builder(); remote.DataSource = "sql.example.remote";
+            return Task.FromResult(
+                !SqlTestConnectionGate.EvaluatePh02Sql(suffix.ConnectionString, SqlTestConnectionGate.Ph02SqlSuiteName).IsAccepted
+                && !SqlTestConnectionGate.EvaluatePh02Sql(prefix.ConnectionString, SqlTestConnectionGate.Ph02SqlSuiteName).IsAccepted
+                && !SqlTestConnectionGate.EvaluatePh02Sql(wrongServer.ConnectionString, SqlTestConnectionGate.Ph02SqlSuiteName).IsAccepted
+                && !SqlTestConnectionGate.EvaluatePh02Sql(remote.ConnectionString, SqlTestConnectionGate.Ph02SqlSuiteName).IsAccepted
+                && !SqlTestConnectionGate.EvaluatePh02Sql(
+                    "Server=DESKTOP-OJ3U2B4;Database=KemraPH02Verification_20261212;User Id=sa;Password=secret;Encrypt=True;TrustServerCertificate=False",
+                    SqlTestConnectionGate.Ph02SqlSuiteName).IsAccepted
+                && !SqlTestConnectionGate.EvaluatePh02Sql(
+                    "Server=DESKTOP-OJ3U2B4;Database=KemraPH02Verification_20261212;Integrated Security=True;Encrypt=False;TrustServerCertificate=False",
+                    SqlTestConnectionGate.Ph02SqlSuiteName).IsAccepted
+                && !SqlTestConnectionGate.EvaluatePh02Sql(
+                    "Server=DESKTOP-OJ3U2B4;Database=KemraPH02Verification_20261212;Integrated Security=True;Encrypt=True;TrustServerCertificate=True",
+                    SqlTestConnectionGate.Ph02SqlSuiteName).IsAccepted);
+        });
+
+        await checkAsync("PH02 gate rejects missing TLS settings, duplicate/extra keys, and malformed strings", () =>
+        {
+            var noEncrypt = Ph02Builder(); noEncrypt.Remove("Encrypt");
+            var noTrust = Ph02Builder(); noTrust.Remove("TrustServerCertificate");
+            var valid = Ph02Builder().ConnectionString;
+            return Task.FromResult(
+                !SqlTestConnectionGate.EvaluatePh02Sql(noEncrypt.ConnectionString, SqlTestConnectionGate.Ph02SqlSuiteName).IsAccepted
+                && !SqlTestConnectionGate.EvaluatePh02Sql(noTrust.ConnectionString, SqlTestConnectionGate.Ph02SqlSuiteName).IsAccepted
+                && !SqlTestConnectionGate.EvaluatePh02Sql(valid + ";Timeout=30", SqlTestConnectionGate.Ph02SqlSuiteName).IsAccepted
+                && !SqlTestConnectionGate.EvaluatePh02Sql(valid + ";Database=KemraPH02Verification_20261212", SqlTestConnectionGate.Ph02SqlSuiteName).IsAccepted
+                && !SqlTestConnectionGate.EvaluatePh02Sql("not a connection string", SqlTestConnectionGate.Ph02SqlSuiteName).IsAccepted
+                && !SqlTestConnectionGate.EvaluatePh02Sql(string.Empty, SqlTestConnectionGate.Ph02SqlSuiteName).IsAccepted);
+        });
     }
 
     private sealed class StubDbConnection(System.Data.ConnectionState state) : System.Data.Common.DbConnection

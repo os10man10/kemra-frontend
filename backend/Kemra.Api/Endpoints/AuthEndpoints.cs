@@ -1,3 +1,4 @@
+using Kemra.Api.Data;
 using Kemra.Api.Models;
 using Microsoft.AspNetCore.Antiforgery;
 using Microsoft.AspNetCore.Builder;
@@ -19,8 +20,13 @@ public sealed record LoginRequest(string Email, string Password);
 /// </summary>
 public sealed record LoginResponse(bool Authenticated);
 
-/// <summary>Minimal session probe. Deliberately carries no email, role or user identifier.</summary>
-public sealed record SessionResponse(bool Authenticated);
+/// <summary>
+/// Session probe (PH02 completion). Additive: authenticated flag plus the
+/// caller's effective roles and catalog permissions for frontend navigation
+/// and guards. Deliberately carries no email, user identifier, or secrets;
+/// backend authorization remains authoritative for every operation.
+/// </summary>
+public sealed record SessionResponse(bool Authenticated, string[] Roles, string[] Permissions);
 
 /// <summary>
 /// Cookie-based admin authentication. Login and logout are CSRF-protected; logout and the
@@ -64,6 +70,8 @@ public static class AuthEndpoints
             SignInManager<ApplicationUser> signInManager,
             UserManager<ApplicationUser> userManager,
             RoleManager<ApplicationRole> roleManager,
+            KemraDbContext db,
+            HttpContext httpContext,
             IPasswordHasher<ApplicationUser> passwordHasher) =>
         {
             if (string.IsNullOrWhiteSpace(request.Email) || string.IsNullOrEmpty(request.Password))
@@ -83,7 +91,7 @@ public static class AuthEndpoints
                     return InvalidCredentials();
                 }
 
-                return await SignInOwnerAsync(signInManager, userManager, user, request.Password, roleManager);
+                return await SignInOwnerAsync(signInManager, userManager, user, request.Password, roleManager, db, httpContext.TraceIdentifier);
             }
             catch (Exception)
             {
@@ -105,6 +113,7 @@ public static class AuthEndpoints
         endpoints.MapPost(LogoutRoute, async (
             SignInManager<ApplicationUser> signInManager,
             UserManager<ApplicationUser> userManager,
+            KemraDbContext db,
             HttpContext httpContext) =>
         {
             try
@@ -121,6 +130,18 @@ public static class AuthEndpoints
                 {
                     var stampResult = await userManager.UpdateSecurityStampAsync(user);
                     if (!stampResult.Succeeded)
+                    {
+                        return AuthenticationUnavailable();
+                    }
+
+                    // PH02: audit the sign-out (fail-closed). The stamp is already
+                    // rotated, so sessions are revoked either way; an audit failure
+                    // surfaces 503 instead of a silent success.
+                    try
+                    {
+                        await WriteSignInAuditAsync(db, user.Id, httpContext.TraceIdentifier, "AdminUserSignedOut", "succeeded");
+                    }
+                    catch (Exception)
                     {
                         return AuthenticationUnavailable();
                     }
@@ -145,8 +166,35 @@ public static class AuthEndpoints
         .ProducesProblem(StatusCodes.Status403Forbidden)
         .ProducesProblem(StatusCodes.Status503ServiceUnavailable);
 
-        endpoints.MapGet(SessionRoute, () =>
-            Results.Ok(new SessionResponse(true)))
+        endpoints.MapGet(SessionRoute, async (
+            UserManager<ApplicationUser> userManager,
+            RoleManager<ApplicationRole> roleManager,
+            HttpContext httpContext) =>
+        {
+            var user = await userManager.GetUserAsync(httpContext.User);
+            if (user is null)
+            {
+                // Fake/test principals without a stored user still probe as
+                // authenticated with no grants; production cookies are always
+                // revalidated against a stored user by the session validator.
+                return Results.Ok(new SessionResponse(true, [], []));
+            }
+            var roles = (await userManager.GetRolesAsync(user)).ToArray();
+            string[] permissions;
+            if (await userManager.IsInRoleAsync(user, AdminRoles.Owner))
+            {
+                permissions = AdminPermissions.All.ToArray();
+            }
+            else
+            {
+                var granted = new HashSet<string>(
+                    (await PermissionClaimChecks.GetPermissionClaimsAsync(user, userManager, roleManager))
+                        .Select(claim => claim.Value),
+                    StringComparer.OrdinalIgnoreCase);
+                permissions = AdminPermissions.All.Where(p => granted.Contains(p)).ToArray();
+            }
+            return Results.Ok(new SessionResponse(true, roles, permissions));
+        })
             .RequireAuthorization()
             .WithName("GetAdminSession")
             .WithTags("AdminAuth")
@@ -170,29 +218,69 @@ public static class AuthEndpoints
         UserManager<ApplicationUser> userManager,
         ApplicationUser user,
         string password,
-        RoleManager<ApplicationRole>? roleManager = null)
+        RoleManager<ApplicationRole>? roleManager = null,
+        KemraDbContext? db = null,
+        string? correlationId = null)
     {
         var passwordCheck = await signInManager.CheckPasswordSignInAsync(
             user, password, lockoutOnFailure: true);
         if (!passwordCheck.Succeeded)
         {
-            return InvalidCredentials();
+            return await FailSignInAsync(db, correlationId, user.Id,
+                passwordCheck.IsLockedOut ? "locked_out" : "invalid_password");
         }
 
         // Disabled accounts are indistinguishable from every other rejection (generic 401).
         if (!user.IsEnabled)
         {
-            return InvalidCredentials();
+            return await FailSignInAsync(db, correlationId, user.Id, "disabled");
         }
 
         if (!await userManager.IsInRoleAsync(user, AdminRoles.Owner)
             && !await PermissionClaimChecks.HasAnyPermissionAsync(user, userManager, roleManager))
         {
-            return InvalidCredentials();
+            return await FailSignInAsync(db, correlationId, user.Id, "not_authorized");
         }
 
         await signInManager.SignInAsync(user, isPersistent: false);
+        if (db is not null)
+        {
+            try
+            {
+                await WriteSignInAuditAsync(db, user.Id, correlationId, "AdminUserSignedIn", "succeeded");
+            }
+            catch (Exception)
+            {
+                // Fail-closed: never leave an unaudited session active.
+                await signInManager.SignOutAsync();
+                return AuthenticationUnavailable();
+            }
+        }
         return Results.Ok(new LoginResponse(true));
+    }
+
+    private static async Task<IResult> FailSignInAsync(KemraDbContext? db, string? correlationId, int userId, string category)
+    {
+        if (db is not null)
+        {
+            try
+            {
+                await WriteSignInAuditAsync(db, userId, correlationId, "AdminUserSignInFailed", category);
+            }
+            catch (Exception)
+            {
+                return AuthenticationUnavailable();
+            }
+        }
+        return InvalidCredentials();
+    }
+
+    private static async Task WriteSignInAuditAsync(
+        KemraDbContext db, int userId, string? correlationId, string action, string category)
+    {
+        PartyAudit.Add(db, userId, correlationId, action, "AdminUser", userId.ToString(),
+            null, new { category }, null, DateTimeOffset.UtcNow);
+        await db.SaveChangesAsync();
     }
 
     /// <summary>

@@ -45,12 +45,17 @@ public static class StoreSettingsEndpoints
         admin.MapPut("", async (
             AdminStoreSettingsDto request,
             KemraDbContext db,
+            HttpContext httpContext,
             CancellationToken cancellationToken) =>
         {
             if (!TryValidate(request, out var values, out var errors))
             {
                 return Results.ValidationProblem(errors);
             }
+
+            var actorId = await PartyAudit.ResolveRequiredActorIdAsync(db, httpContext, cancellationToken);
+            if (actorId is null) { return ActorUnavailable(); }
+            await using var tx = await db.Database.BeginTransactionAsync(cancellationToken);
 
             var validated = values!;
             var socials = validated.Socials ?? new StoreSettingsSocialsDto(null, null, null, null);
@@ -101,6 +106,10 @@ public static class StoreSettingsEndpoints
                 try
                 {
                     await db.SaveChangesAsync(cancellationToken);
+                    PartyAudit.Add(db, actorId.Value, httpContext.TraceIdentifier, "store_settings.updated", "StoreSettings", "1",
+                        null, new { existing.DefaultCurrencyCode, existing.LowStockThreshold }, null, DateTimeOffset.UtcNow);
+                    await db.SaveChangesAsync(cancellationToken);
+                    await tx.CommitAsync(cancellationToken);
                 }
                 catch (DbUpdateException)
                 {
@@ -108,6 +117,18 @@ public static class StoreSettingsEndpoints
                 }
 
                 return Results.Ok(ToAdminDto(existing));
+            }
+            catch (DbUpdateException)
+            {
+                return SaveUnavailable();
+            }
+
+            PartyAudit.Add(db, actorId.Value, httpContext.TraceIdentifier, "store_settings.updated", "StoreSettings", "1",
+                null, new { store.DefaultCurrencyCode, store.LowStockThreshold }, null, DateTimeOffset.UtcNow);
+            try
+            {
+                await db.SaveChangesAsync(cancellationToken);
+                await tx.CommitAsync(cancellationToken);
             }
             catch (DbUpdateException)
             {
@@ -247,6 +268,12 @@ public static class StoreSettingsEndpoints
             statusCode: StatusCodes.Status503ServiceUnavailable,
             title: "Store settings could not be saved.",
             detail: "The store settings store is unavailable.");
+
+    private static IResult ActorUnavailable() =>
+        Results.Problem(
+            statusCode: StatusCodes.Status503ServiceUnavailable,
+            title: "Acting administrator could not be verified.",
+            detail: "The operation was not saved.");
 
     /// <summary>True only for a primary-key violation on the singleton StoreSettings row.</summary>
     public static bool IsStoreSettingsCreateRaceViolation(int sqlErrorNumber, string? sqlMessage) =>

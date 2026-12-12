@@ -80,8 +80,18 @@ public static class MediaEndpoints
                 Checksum = stored.ChecksumSha256,
                 CreatedAt = DateTimeOffset.UtcNow
             };
+            var actorId = await PartyAudit.ResolveRequiredActorIdAsync(db, request.HttpContext, ct);
+            if (actorId is null) { try { await storage.DeleteAsync(stored.StorageKey, ct); } catch { } return ActorUnavailable(); }
             db.MediaAssets.Add(asset);
-            try { await db.SaveChangesAsync(ct); }
+            await using var tx = await db.Database.BeginTransactionAsync(ct);
+            try
+            {
+                await db.SaveChangesAsync(ct);
+                PartyAudit.Add(db, actorId.Value, request.HttpContext.TraceIdentifier, "media.created", "MediaAsset", asset.Id.ToString(),
+                    null, new { asset.Kind, asset.MimeType }, null, DateTimeOffset.UtcNow);
+                await db.SaveChangesAsync(ct);
+                await tx.CommitAsync(ct);
+            }
             catch { try { await storage.DeleteAsync(stored.StorageKey, ct); } catch { } return Results.Problem(statusCode: 503, title: "media save unavailable"); }
 
             request.HttpContext.Response.Headers.CacheControl = "no-store";
@@ -140,15 +150,26 @@ public static class MediaEndpoints
         });
 
         // Update metadata. Alt text max 256; unknown assets 404.
-        admin.MapPut("/{id:int}", async (int id, AdminMediaUpdateRequest req, KemraDbContext db, CancellationToken ct) =>
+        admin.MapPut("/{id:int}", async (int id, AdminMediaUpdateRequest req, KemraDbContext db, HttpContext httpContext, CancellationToken ct) =>
         {
+            var actorId = await PartyAudit.ResolveRequiredActorIdAsync(db, httpContext, ct);
+            if (actorId is null) { return ActorUnavailable(); }
             var m = await db.MediaAssets.FirstOrDefaultAsync(x => x.Id == id, ct);
             if (m is null) return Results.NotFound();
             var alt = req?.AltText?.Trim();
             if (alt is { Length: > AltTextMaxLength })
                 return Results.Problem(statusCode: 400, title: "alt text too long", detail: $"Alt text must be at most {AltTextMaxLength} characters.");
+            var altChanged = !string.Equals(m.AltText ?? string.Empty, string.IsNullOrEmpty(alt) ? string.Empty : alt, StringComparison.Ordinal);
             m.AltText = string.IsNullOrEmpty(alt) ? null : alt;
-            try { await db.SaveChangesAsync(ct); }
+            await using var tx = await db.Database.BeginTransactionAsync(ct);
+            try
+            {
+                await db.SaveChangesAsync(ct);
+                PartyAudit.Add(db, actorId.Value, httpContext.TraceIdentifier, "media.updated", "MediaAsset", id.ToString(),
+                    null, new { altTextChanged = altChanged }, null, DateTimeOffset.UtcNow);
+                await db.SaveChangesAsync(ct);
+                await tx.CommitAsync(ct);
+            }
             catch (DbUpdateException) { return Results.Problem(statusCode: 503, title: "media update unavailable"); }
             var cnt = await db.ProductImages.CountAsync(p => p.MediaAssetId == id, ct);
             var catCnt = await db.Categories.CountAsync(c => c.ImageMediaAssetId == id, ct);
@@ -161,8 +182,10 @@ public static class MediaEndpoints
         // Safe delete: blocked when referenced by any product image, category, collection or banner;
         // stored file removed only after DB row removal and only for this provider; never
         // deletes a file used elsewhere. Unreferenced assets are removed safely.
-        admin.MapDelete("/{id:int}", async (int id, [Microsoft.AspNetCore.Mvc.FromServices] KemraDbContext db, [Microsoft.AspNetCore.Mvc.FromServices] IMediaStorageProvider storage, CancellationToken ct) =>
+        admin.MapDelete("/{id:int}", async (int id, [Microsoft.AspNetCore.Mvc.FromServices] KemraDbContext db, [Microsoft.AspNetCore.Mvc.FromServices] IMediaStorageProvider storage, HttpContext httpContext, CancellationToken ct) =>
         {
+            var actorId = await PartyAudit.ResolveRequiredActorIdAsync(db, httpContext, ct);
+            if (actorId is null) { return ActorUnavailable(); }
             var m = await db.MediaAssets.FirstOrDefaultAsync(x => x.Id == id, ct);
             if (m is null) return Results.NotFound();
 
@@ -174,9 +197,17 @@ public static class MediaEndpoints
                 return Results.Problem(statusCode: 409, title: "media still referenced",
                     detail: "This media asset is used by a product, category, collection or banner and cannot be deleted.");
 
-            var key = m.StorageKey; var provider = m.StorageProvider;
+            var key = m.StorageKey; var provider = m.StorageProvider; var kind = m.Kind;
             db.MediaAssets.Remove(m);
-            try { await db.SaveChangesAsync(ct); }
+            await using var tx = await db.Database.BeginTransactionAsync(ct);
+            try
+            {
+                await db.SaveChangesAsync(ct);
+                PartyAudit.Add(db, actorId.Value, httpContext.TraceIdentifier, "media.deleted", "MediaAsset", id.ToString(),
+                    new { kind }, null, null, DateTimeOffset.UtcNow);
+                await db.SaveChangesAsync(ct);
+                await tx.CommitAsync(ct);
+            }
             catch (DbUpdateException) { return Results.Problem(statusCode: 409, title: "media still referenced",
                 detail: "This media asset is used by a product, category, collection or banner and cannot be deleted."); }
             if (provider == storage.Name && !string.IsNullOrEmpty(key)) { try { await storage.DeleteAsync(key, ct); } catch { } }
@@ -206,6 +237,12 @@ public static class MediaEndpoints
     }
 
     public static string PublicUrl(string key) => $"/api/v1/media/content/{key}";
+
+    private static IResult ActorUnavailable() =>
+        Results.Problem(
+            statusCode: StatusCodes.Status503ServiceUnavailable,
+            title: "Acting administrator could not be verified.",
+            detail: "The operation was not saved.");
 
     private static AdminMediaDto Dto(MediaAsset m, int productImageCount, int categoryImageCount, int collectionImageCount, int bannerMediaCount, int bannerPosterCount) =>
         new(m.Id, m.Url, m.MimeType, m.Bytes, m.Width, m.Height, m.Kind, m.CreatedAt, productImageCount,

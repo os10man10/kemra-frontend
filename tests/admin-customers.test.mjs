@@ -62,7 +62,7 @@ test("contact and address forms reset only after successful saves (F-08) and sur
 test("customers route is registered under the protected admin layout", async () => {
   const app = await read("../src/App.jsx");
   assert.match(app, /import\("\.\/pages\/Admin\/AdminCustomersPage"\)/);
-  assert.match(app, /<Route path="customers" element=\{<AdminCustomersPage \/>\} \/>/);
+  assert.match(app, /<Route path="customers" element=\{<RequirePermission permission="customers\.read"><AdminCustomersPage \/><\/RequirePermission>\} \/>/);
   const adminPage = await read("../src/pages/Admin/AdminPage.jsx");
   assert.match(adminPage, /to: "\/admin\/customers"/);
 });
