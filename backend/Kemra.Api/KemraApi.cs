@@ -378,6 +378,8 @@ public static class KemraApi
         app.MapAuthEndpoints();
 app.MapAdminUsersEndpoints();
         app.MapAdminCatalogEndpoints();
+app.MapCustomersEndpoints();
+app.MapSuppliersEndpoints();
 
         return app;
     }

@@ -26,6 +26,10 @@ public static class AdminPermissions
     public const string MediaWrite = "media.write";
     public const string StoreSettingsRead = "settings.read";
     public const string StoreSettingsWrite = "settings.write";
+    public const string CustomersRead = "customers.read";
+    public const string CustomersWrite = "customers.write";
+    public const string SuppliersRead = "suppliers.read";
+    public const string SuppliersWrite = "suppliers.write";
 
     // Backwards-compatible aliases for each module's write/update permission.
     public const string Catalog = CatalogWrite;
@@ -49,5 +53,9 @@ public static class AdminPermissions
         MediaWrite,
         StoreSettingsRead,
         StoreSettingsWrite,
+        CustomersRead,
+        CustomersWrite,
+        SuppliersRead,
+        SuppliersWrite,
     ];
 }
