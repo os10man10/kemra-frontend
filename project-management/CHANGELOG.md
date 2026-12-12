@@ -171,6 +171,58 @@ append-only; corrections are new entries, never edits to history.
   rollback proof (NOT VERIFIED), live migration (NOT AUTHORIZED), Git staging/commit (NOT
   AUTHORIZED by this entry).
 
+## 2026-12-12 — PH02 identity completion implemented in source (system change)
+
+- What changed and why: implemented the remaining authorized PH02 scope in one pass — additive
+  session response (`roles`/`permissions`, catalog-filtered, Owner = full catalog) with frontend
+  permission-aware guards/navigation (backend remains authoritative); Owner-only employee password
+  reset endpoint + lifecycle operation (stamp rotation, lockout clear, fail-closed audit, no
+  passwords/hashes in payloads; employees have no self-service change/reset route); login
+  success/failure and logout audit events (fail-closed on success); fail-closed audit writers for
+  banner/media/store-settings mutations. Category/collection audit expansion, step-up
+  authentication triggers/mechanism, and the ADR-O14 lockout-DoS enhancement remain deferred
+  owner decisions (see Master §8.2). Customer accounts/recovery/social auth are NOT implemented —
+  no customer authentication subsystem exists in Batch 1 scope (Batch 6 dependency recorded).
+- Evidence: backend build exit 0; `party-model` 12/12, `party-endpoints` 16/16 (incl. new PH02
+  session/reset contract checks), `admin-auth-endpoints` suite incl. new reset service check;
+  frontend tests and build per implementation report. SQL-backed verification of the new
+  reset/audit paths remains pending separate disposable-database authorization.
+- Master Roadmap impact: §2B #5 evidence updated (remains Partially Done pending commit and the
+  deferred items above); no other status changed.
+
+## 2026-12-12 — PH02 formal closure recorded: IMPLEMENTED WITH EXPLICIT DEFERRED GATES (system change)
+
+- What changed and why: recorded formal PH02 source-implementation closure following the
+  independent read-only PH02 audit (verdict READY WITH EXPLICIT DEFERRED GATES). Implemented in
+  source: additive session response (roles/permissions, catalog-filtered) with frontend
+  permission-aware guards/navigation; Owner-only employee password reset (stamp rotation,
+  lockout clear, fail-closed audit) with no employee self-service change/recovery route;
+  login success/failure and logout auditing; fail-closed audit writers for banner, media, and
+  store-settings mutations. Category/collection audit conversion, step-up authentication,
+  ADR-O14 lockout-DoS enhancement, and ADR-O10 retention remain open owner/Phase-13 items.
+  Customer authentication and password recovery are NOT implemented (no customer auth subsystem
+  exists; Batch 6 / ADR-O17 dependency recorded).
+- Evidence: previously captured implementation-pass results only (not re-executed for closure) —
+  backend build 0 errors; party-model 12/12; party-endpoints 16/16; admin-auth-endpoints 29/29;
+  frontend tests 81/81 + production build PASS; session-state check PASS; lint 8 pre-existing
+  errors unchanged. SQL-backed verification of the new reset/audit paths remains pending
+  separate disposable-database authorization; concurrency and audit-failure rollback remain
+  NOT VERIFIED.
+- Master Roadmap impact: §2B #5 evidence updated; status remains **Partially Done**. PH02 changes
+  are uncommitted in the working tree — this entry claims no commit or push, and production
+  runtime remains UNKNOWN / OWNER ACTION REQUIRED.
+
+## 2026-12-12 — PH02 SQL verification completed (system change)
+
+- What changed and why: authorized SQL-backed verification of the PH02 reset/audit paths
+  completed on 2026-12-12. This entry supersedes the earlier pending-verification wording in
+  the two preceding PH02 entries (2026-12-12), which remain unchanged as historical records.
+- Evidence: `ph02-sql` — 10 passed / 0 failed / 0 skipped, on the exact authorized disposable
+  database `KemraPH02Verification_20261212` (DB_ID 13). Database retained; test fixtures
+  cleaned. No live database was touched.
+- Master Roadmap impact: §2B #5 evidence updated by D1 correction; status remains
+  **Partially Done** with all other deferred gates unchanged.
+
 ## Entry template
 
 ```markdown
