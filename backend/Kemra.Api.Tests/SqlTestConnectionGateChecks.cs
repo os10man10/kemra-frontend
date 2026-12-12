@@ -589,6 +589,75 @@ internal static class SqlTestConnectionGateChecks
             var ok = SqlTestConnectionGate.TryCreateMssqlServerVerifiedOptions(MssqlSrv(), zeroDbId, out var options, out var reason);
             return Task.FromResult(!ok && options is null && reason.Contains("expected DB_ID must be a positive integer", StringComparison.Ordinal));
         });
+
+        static SqlConnectionStringBuilder Batch1Builder() => new()
+        {
+            DataSource = SqlTestConnectionGate.RequiredDataSource,
+            InitialCatalog = SqlTestConnectionGate.Batch1VerificationDatabase,
+            IntegratedSecurity = true,
+            Encrypt = SqlConnectionEncryptOption.Mandatory,
+            TrustServerCertificate = false
+        };
+
+        await checkAsync("Batch1 gate accepts exact database/server/auth/TLS only for explicit party-sql suite", () =>
+        {
+            var valid = Batch1Builder().ConnectionString;
+            return Task.FromResult(
+                SqlTestConnectionGate.EvaluatePartySql(valid, SqlTestConnectionGate.PartySqlSuiteName).IsAccepted
+                && !SqlTestConnectionGate.EvaluatePartySql(valid, "party-model").IsAccepted
+                && !SqlTestConnectionGate.EvaluatePartySql(valid, null).IsAccepted
+                && !SqlTestConnectionGate.EvaluatePartySql(valid, string.Empty).IsAccepted
+                && !SqlTestConnectionGate.EvaluatePartySql(valid, "PARTY-SQL").IsAccepted);
+        });
+
+        await checkAsync("Batch1 gate is not reachable through Path A or disposable paths, and Path A DB is rejected by the new path", () =>
+        {
+            var batch1 = Batch1Builder().ConnectionString;
+            var pathA = SafeBuilder().ConnectionString;
+            return Task.FromResult(
+                !SqlTestConnectionGate.Evaluate(batch1).IsAccepted
+                && SqlTestConnectionGate.Evaluate(pathA).IsAccepted
+                && !SqlTestConnectionGate.EvaluatePartySql(pathA, SqlTestConnectionGate.PartySqlSuiteName).IsAccepted
+                && !SqlTestConnectionGate.EvaluateMssqlServerDisposable(batch1).IsAccepted
+                && !SqlTestConnectionGate.EvaluateDisposableLocalDb(batch1).IsAccepted);
+        });
+
+        await checkAsync("Batch1 gate rejects suffix/prefix/wrong-server/remote/SQL-auth/TLS violations", () =>
+        {
+            var suffix = Batch1Builder(); suffix.InitialCatalog += "_Extra";
+            var prefix = Batch1Builder(); prefix.InitialCatalog = "X" + prefix.InitialCatalog;
+            var wrongServer = Batch1Builder(); wrongServer.DataSource = "OTHER-SERVER";
+            var remote = Batch1Builder(); remote.DataSource = "sql.example.remote";
+            var valid = Batch1Builder().ConnectionString;
+            return Task.FromResult(
+                !SqlTestConnectionGate.EvaluatePartySql(suffix.ConnectionString, SqlTestConnectionGate.PartySqlSuiteName).IsAccepted
+                && !SqlTestConnectionGate.EvaluatePartySql(prefix.ConnectionString, SqlTestConnectionGate.PartySqlSuiteName).IsAccepted
+                && !SqlTestConnectionGate.EvaluatePartySql(wrongServer.ConnectionString, SqlTestConnectionGate.PartySqlSuiteName).IsAccepted
+                && !SqlTestConnectionGate.EvaluatePartySql(remote.ConnectionString, SqlTestConnectionGate.PartySqlSuiteName).IsAccepted
+                && !SqlTestConnectionGate.EvaluatePartySql(
+                    "Server=DESKTOP-OJ3U2B4;Database=KemraBatch1Verification_20261212;User Id=sa;Password=secret;Encrypt=True;TrustServerCertificate=False",
+                    SqlTestConnectionGate.PartySqlSuiteName).IsAccepted
+                && !SqlTestConnectionGate.EvaluatePartySql(
+                    "Server=DESKTOP-OJ3U2B4;Database=KemraBatch1Verification_20261212;Integrated Security=True;Encrypt=False;TrustServerCertificate=False",
+                    SqlTestConnectionGate.PartySqlSuiteName).IsAccepted
+                && !SqlTestConnectionGate.EvaluatePartySql(
+                    "Server=DESKTOP-OJ3U2B4;Database=KemraBatch1Verification_20261212;Integrated Security=True;Encrypt=True;TrustServerCertificate=True",
+                    SqlTestConnectionGate.PartySqlSuiteName).IsAccepted);
+        });
+
+        await checkAsync("Batch1 gate rejects missing TLS settings, duplicate/extra keys, and malformed strings", () =>
+        {
+            var noEncrypt = Batch1Builder(); noEncrypt.Remove("Encrypt");
+            var noTrust = Batch1Builder(); noTrust.Remove("TrustServerCertificate");
+            var valid = Batch1Builder().ConnectionString;
+            return Task.FromResult(
+                !SqlTestConnectionGate.EvaluatePartySql(noEncrypt.ConnectionString, SqlTestConnectionGate.PartySqlSuiteName).IsAccepted
+                && !SqlTestConnectionGate.EvaluatePartySql(noTrust.ConnectionString, SqlTestConnectionGate.PartySqlSuiteName).IsAccepted
+                && !SqlTestConnectionGate.EvaluatePartySql(valid + ";Timeout=30", SqlTestConnectionGate.PartySqlSuiteName).IsAccepted
+                && !SqlTestConnectionGate.EvaluatePartySql(valid + ";Database=KemraBatch1Verification_20261212", SqlTestConnectionGate.PartySqlSuiteName).IsAccepted
+                && !SqlTestConnectionGate.EvaluatePartySql("not a connection string", SqlTestConnectionGate.PartySqlSuiteName).IsAccepted
+                && !SqlTestConnectionGate.EvaluatePartySql(string.Empty, SqlTestConnectionGate.PartySqlSuiteName).IsAccepted);
+        });
     }
 
     private sealed class StubDbConnection(System.Data.ConnectionState state) : System.Data.Common.DbConnection

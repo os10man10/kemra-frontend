@@ -18,6 +18,7 @@ public sealed class TestAuthHandler : AuthenticationHandler<AuthenticationScheme
     public const string SchemeName = "TestAdmin";
     public const string RoleHeader = "X-Test-Role";
     public const string PermissionHeader = "X-Test-Permission";
+    public const string UserIdHeader = "X-Test-User-Id";
 
     public TestAuthHandler(
         IOptionsMonitor<AuthenticationSchemeOptions> options,
@@ -37,7 +38,9 @@ public sealed class TestAuthHandler : AuthenticationHandler<AuthenticationScheme
         }
 
         var identity = new ClaimsIdentity(Scheme.Name);
-        identity.AddClaim(new Claim(ClaimTypes.NameIdentifier, "1"));
+        var userIdHeader = Request.Headers[UserIdHeader].ToString();
+        identity.AddClaim(new Claim(ClaimTypes.NameIdentifier,
+            int.TryParse(userIdHeader, out var parsedUserId) && parsedUserId > 0 ? parsedUserId.ToString() : "1"));
         identity.AddClaim(new Claim(ClaimTypes.Name, "test-user"));
         if (!string.IsNullOrWhiteSpace(role))
         {

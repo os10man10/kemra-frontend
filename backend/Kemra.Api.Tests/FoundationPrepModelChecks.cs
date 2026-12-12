@@ -172,7 +172,7 @@ public static class FoundationPrepModelChecks
                 && journalSource.FindProperty(nameof(JournalSourceEvent.ProcessedAt))!.IsNullable);
         });
 
-        await checkAsync("C12 snapshot consistency: working snapshot body equals Designer#15 model; Designer#14 has prep entities without lifecycle columns", () =>
+        await checkAsync("C12 snapshot consistency: working snapshot body equals Designer#16 model; Designer#15 has lifecycle, Designer#14 prep without lifecycle", () =>
         {
             string ReadMigration(string name)
             {
@@ -188,11 +188,13 @@ public static class FoundationPrepModelChecks
             }
 
             var snapshot = ReadMigration("KemraDbContextModelSnapshot.cs");
+            var designer16 = ReadMigration("20261212104727_AddBatch1PartyMasterData.Designer.cs");
             var designer15 = ReadMigration("20261211104709_AddAdminAccountLifecycle.Designer.cs");
             var designer14 = ReadMigration("20261211084158_PH01FoundationPrep.Designer.cs");
             return Task.FromResult(
-                snapshot.Length > 0 && designer15.Length > 0 && designer14.Length > 0
-                && ModelBody(snapshot) == ModelBody(designer15)
+                snapshot.Length > 0 && designer16.Length > 0 && designer15.Length > 0 && designer14.Length > 0
+                && ModelBody(snapshot) == ModelBody(designer16)
+                && designer16.Contains("Customers", StringComparison.Ordinal)
                 && designer14.Contains("AuditLogs", StringComparison.Ordinal)
                 && designer14.Contains("OutboxMessages", StringComparison.Ordinal)
                 && designer14.Contains("JournalSourceEvents", StringComparison.Ordinal)

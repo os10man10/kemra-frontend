@@ -108,7 +108,7 @@ public static class StoreSettingsEndpointChecks
         {
             const string primaryKeyMessage =
                 "Violation of PRIMARY KEY constraint 'PK_StoreSettings'. Cannot insert duplicate key in object 'dbo.StoreSettings'.";
-            var source = File.ReadAllText(Path.Combine(ApiRoot(), "Endpoints", "StoreSettingsEndpoints.cs"));
+            var source = File.ReadAllText(Path.Combine(ApiRoot(), "Endpoints", "StoreSettingsEndpoints.cs")).Replace("\r\n", "\n");
             var raceIndex = source.IndexOf("when (IsStoreSettingsCreateRaceViolation(exception))", StringComparison.Ordinal);
             var genericIndex = source.IndexOf("catch (DbUpdateException)\n            {", raceIndex >= 0 ? raceIndex : 0, StringComparison.Ordinal);
 

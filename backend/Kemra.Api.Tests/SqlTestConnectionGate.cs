@@ -26,6 +26,19 @@ internal static class SqlTestConnectionGate
     internal const string ApprovedVerificationDatabase = "Kemra_Phase1_MSSQLSrv_20261211_SEC2605E";
     internal const string RequiredDataSource = "DESKTOP-OJ3U2B4";
 
+    /// <summary>
+    /// Batch 1 verification: the ONLY suite name the Batch1VerificationDatabase
+    /// path accepts. Callers must pass this explicitly; there is no inference.
+    /// </summary>
+    internal const string PartySqlSuiteName = "party-sql";
+
+    /// <summary>
+    /// Exact disposable database authorized solely for the party-sql suite via
+    /// <see cref="EvaluatePartySql"/>. Path A (<see cref="Evaluate"/>) does not
+    /// accept this database, and no other suite may use this path.
+    /// </summary>
+    internal const string Batch1VerificationDatabase = "KemraBatch1Verification_20261212";
+
     // ---- Strictly isolated disposable-LocalDB test-only path (separate from the gate above). ----
     /// <summary>Explicit test-only env var; no fallback to application ConnectionStrings:Kemra.</summary>
     internal const string DisposableTestConnectionSetting = "KEMRA_DISPOSABLE_LOCALDB_TEST_CONNECTION";
@@ -537,6 +550,29 @@ internal static class SqlTestConnectionGate
 
     internal static SqlTestConnectionGateResult Evaluate(string? dedicatedConnection)
     {
+        return EvaluateExactDatabase(dedicatedConnection, ApprovedVerificationDatabase);
+    }
+
+    /// <summary>
+    /// Batch 1 verification path: accepts ONLY the exact
+    /// <see cref="Batch1VerificationDatabase"/> on the required local server,
+    /// and ONLY when the caller explicitly identifies as the party-sql suite.
+    /// Every other validation (integrated security, explicit encryption,
+    /// certificate trust off, key whitelist) is identical to Path A. No
+    /// connection is opened; this is string validation only.
+    /// </summary>
+    internal static SqlTestConnectionGateResult EvaluatePartySql(string? dedicatedConnection, string? suiteName)
+    {
+        if (!string.Equals(suiteName, PartySqlSuiteName, StringComparison.Ordinal))
+        {
+            return SqlTestConnectionGateResult.Reject("the Batch 1 verification database is authorized only for the party-sql suite");
+        }
+
+        return EvaluateExactDatabase(dedicatedConnection, Batch1VerificationDatabase);
+    }
+
+    private static SqlTestConnectionGateResult EvaluateExactDatabase(string? dedicatedConnection, string expectedDatabase)
+    {
         if (string.IsNullOrWhiteSpace(dedicatedConnection))
         {
             return SqlTestConnectionGateResult.Reject($"{TestConnectionSetting} is not configured");
@@ -558,7 +594,7 @@ internal static class SqlTestConnectionGate
             return SqlTestConnectionGateResult.Reject($"{TestConnectionSetting} is not a valid SQL connection setting");
         }
 
-        if (!string.Equals(builder.InitialCatalog, ApprovedVerificationDatabase, StringComparison.OrdinalIgnoreCase))
+        if (!string.Equals(builder.InitialCatalog, expectedDatabase, StringComparison.OrdinalIgnoreCase))
         {
             return SqlTestConnectionGateResult.Reject("the configured database is not the approved isolated verification database");
         }
