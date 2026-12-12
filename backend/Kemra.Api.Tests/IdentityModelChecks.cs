@@ -116,9 +116,14 @@ public static class IdentityModelChecks
 
         await checkAsync("Identity FKs are required and cascade only inside the AspNet tables", () =>
         {
+            // PH02 Batch 4 actor FKs on AspNetUsers are deliberately Restrict (checked separately
+            // below); every remaining AspNet FK must still cascade inside the AspNet tables.
+            string[] lifecycleActorProperties = ["CreatedByAdminUserId", "DisabledByAdminUserId", "EnabledByAdminUserId"];
             var cascadesStayInsideIdentity = model.GetEntityTypes()
                 .Where(entity => entity.GetTableName() is { } name && name.StartsWith("AspNet", StringComparison.Ordinal))
                 .SelectMany(entity => entity.GetForeignKeys())
+                .Where(foreignKey => !(foreignKey.DeclaringEntityType == user
+                    && foreignKey.Properties.Any(property => lifecycleActorProperties.Contains(property.Name))))
                 .All(foreignKey => foreignKey.DeleteBehavior == DeleteBehavior.Cascade
                     && foreignKey.PrincipalEntityType.GetTableName() is { } principalTable
                     && principalTable.StartsWith("AspNet", StringComparison.Ordinal));
@@ -131,6 +136,37 @@ public static class IdentityModelChecks
                 && HasForeignKey(userRole, role, ["RoleId"], ["Id"])
                 && HasForeignKey(userLogin, user, ["UserId"], ["Id"])
                 && HasForeignKey(userToken, user, ["UserId"], ["Id"]));
+        });
+
+        await checkAsync("PH02-B4 lifecycle columns and self-referencing Restrict actor FKs exist without navigations", () =>
+        {
+            string[] actorProperties = ["CreatedByAdminUserId", "DisabledByAdminUserId", "EnabledByAdminUserId"];
+            var isEnabled = user.FindProperty("IsEnabled");
+
+            bool HasRestrictSelfForeignKey(string propertyName)
+            {
+                var foreignKey = user.GetForeignKeys().SingleOrDefault(candidate =>
+                    candidate.Properties.Select(property => property.Name).SequenceEqual([propertyName]));
+                return foreignKey is not null
+                    && foreignKey.PrincipalEntityType == user
+                    && foreignKey.PrincipalKey.Properties.Select(property => property.Name).SequenceEqual(["Id"])
+                    && foreignKey.DeleteBehavior == DeleteBehavior.Restrict
+                    && !foreignKey.IsRequired;
+            }
+
+            return Task.FromResult(
+                isEnabled is not null
+                && isEnabled.ClrType == typeof(bool)
+                && !isEnabled.IsNullable
+                && Equals(isEnabled.GetDefaultValue(), true)
+                && actorProperties.All(propertyName =>
+                    user.FindProperty(propertyName) is { } property
+                    && property.ClrType == typeof(int?)
+                    && property.IsNullable
+                    && HasRestrictSelfForeignKey(propertyName))
+                && !user.GetNavigations().Any(navigation =>
+                    actorProperties.Any(propertyName =>
+                        navigation.Name.Contains(propertyName.Replace("AdminUserId", string.Empty), StringComparison.Ordinal))));
         });
 
         await checkAsync("AddAdminIdentity migration has seven tables, movement references and no data or passkeys", () =>

@@ -182,7 +182,7 @@ public static class BannerEndpointChecks
 
         await withAppAsync("Development", async (app, client) =>
         {
-            await checkAsync("admin banner routes are GET/POST plus GET/PUT/DELETE with Owner policy and CSRF marker", () =>
+            await checkAsync("admin banner routes are GET/POST plus GET/PUT/DELETE with permission policy and CSRF marker", () =>
             {
                 var routeEndpoints = GetRouteEndpoints(app);
                 var list = routeEndpoints
@@ -196,7 +196,7 @@ public static class BannerEndpointChecks
                 return Task.FromResult(
                     list.Length == 2 && byId.Length == 3
                     && list.Concat(byId).All(endpoint =>
-                        endpoint.Metadata.GetMetadata<IAuthorizeData>()?.Policy == AdminPolicies.OwnerOnly
+                        endpoint.Metadata.GetMetadata<IAuthorizeData>()?.Policy == ExpectedBannerPolicy(endpoint)
                         && endpoint.Metadata.GetMetadata<RequireCsrfMetadata>() is not null)
                     && listMethods.Count(method => string.Equals(method, "GET", StringComparison.OrdinalIgnoreCase)) == 1
                     && listMethods.Count(method => string.Equals(method, "POST", StringComparison.OrdinalIgnoreCase)) == 1
@@ -302,6 +302,16 @@ public static class BannerEndpointChecks
             .SelectMany(source => source.Endpoints)
             .OfType<RouteEndpoint>()
             .ToArray();
+
+    private static string ExpectedBannerPolicy(RouteEndpoint endpoint)
+    {
+        var methods = endpoint.Metadata.GetMetadata<IHttpMethodMetadata>()?.HttpMethods ?? [];
+        return methods.Count > 0 && methods.All(method =>
+                string.Equals(method, "GET", StringComparison.OrdinalIgnoreCase)
+                || string.Equals(method, "HEAD", StringComparison.OrdinalIgnoreCase))
+            ? AdminPermissions.BannersRead
+            : AdminPermissions.BannersWrite;
+    }
 
     private static string BannerEndpointsSourcePath() =>
         Path.GetFullPath(Path.Combine(

@@ -223,7 +223,15 @@ public static class AuthInfrastructureChecks
                     BannerEndpoints.AdminBannersRoute + "/",
                     BannerEndpoints.BannerByIdRoute,
                     BannerEndpoints.BannerByIdRoute,
-                    BannerEndpoints.BannerByIdRoute
+                    BannerEndpoints.BannerByIdRoute,
+                    // Admin user management (PH02 Batch 4): list + create share the route.
+                    AdminUsersEndpoints.UsersRoute + "/",
+                    AdminUsersEndpoints.UsersRoute + "/",
+                    AdminUsersEndpoints.UsersRoute + "/{id:int}/disable",
+                    AdminUsersEndpoints.UsersRoute + "/{id:int}/enable",
+                    AdminUsersEndpoints.UsersRoute + "/{id:int}/roles",
+                    AdminUsersEndpoints.UsersRoute + "/roles/permissions",
+                    AdminUsersEndpoints.UsersRoute + "/roles/permissions/revoke"
                 ];
                 Array.Sort(expected, StringComparer.Ordinal);
 
@@ -242,7 +250,7 @@ public static class AuthInfrastructureChecks
                         || route.Contains("2fa", StringComparison.OrdinalIgnoreCase)));
             });
 
-            await checkAsync("Every non-auth admin endpoint requires AdminOwnerOnly and auth is limited to four named routes", () =>
+            await checkAsync("Every non-auth admin endpoint requires a module permission policy and auth is limited to four named routes", () =>
                 Task.FromResult(IsAdminPolicyGuardValid(GetRouteEndpoints(app))));
 
             await checkAsync("Every unsafe admin endpoint carries the shared CSRF marker", () =>
@@ -276,7 +284,7 @@ public static class AuthInfrastructureChecks
                     && options.Password.RequiredLength >= 12);
             });
 
-            await checkAsync("Login is rate limited; logout and session require the Owner policy", () =>
+            await checkAsync("Login is rate limited; logout and session require an authenticated admin (bare authorization)", () =>
             {
                 var endpoints = GetRouteEndpoints(app);
                 var login = endpoints.SingleOrDefault(endpoint =>
@@ -289,8 +297,10 @@ public static class AuthInfrastructureChecks
                 return Task.FromResult(
                     login?.Metadata.GetMetadata<EnableRateLimitingAttribute>()?.PolicyName
                         == AuthEndpoints.LoginRateLimitPolicy
-                    && logout?.Metadata.GetMetadata<IAuthorizeData>()?.Policy == AdminPolicies.OwnerOnly
-                    && session?.Metadata.GetMetadata<IAuthorizeData>()?.Policy == AdminPolicies.OwnerOnly);
+                    && logout?.Metadata.GetMetadata<IAuthorizeData>() is not null
+                    && string.IsNullOrEmpty(logout?.Metadata.GetMetadata<IAuthorizeData>()?.Policy)
+                    && session?.Metadata.GetMetadata<IAuthorizeData>() is not null
+                    && string.IsNullOrEmpty(session?.Metadata.GetMetadata<IAuthorizeData>()?.Policy));
             });
 
             await checkAsync("Anonymous probe is rejected with 401 and no redirect", async () =>
@@ -410,7 +420,15 @@ public static class AuthInfrastructureChecks
 
         return protectedSlices.Length > 0
             && protectedSlices.All(endpoint =>
-                endpoint.Metadata.GetMetadata<IAuthorizeData>()?.Policy == AdminPolicies.OwnerOnly);
+            {
+                var policy = endpoint.Metadata.GetMetadata<IAuthorizeData>()?.Policy ?? string.Empty;
+                var route = endpoint.RoutePattern.RawText ?? string.Empty;
+                // Admin-user management is deliberately Owner-only (PH02 Batch 4); every other
+                // non-auth admin slice must use a module permission policy from the catalog.
+                return AdminPermissions.All.Contains(policy)
+                    || (policy == AdminPolicies.OwnerOnly
+                        && route.StartsWith(AdminUsersEndpoints.UsersRoutePrefix, StringComparison.Ordinal));
+            });
     }
 
     private static bool HasCsrfMarkerOnUnsafeAdminEndpoints(IEnumerable<RouteEndpoint> endpoints)

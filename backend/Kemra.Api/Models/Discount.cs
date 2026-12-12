@@ -34,4 +34,7 @@ public sealed class Discount
 
     /// <summary>Global redemption cap; null means unlimited. When set it must be at least 1.</summary>
     public int? MaxUsageCount { get; set; }
+
+    /// <summary>SQL Server rowversion concurrency token.</summary>
+    public byte[]? RowVersion { get; set; }
 }

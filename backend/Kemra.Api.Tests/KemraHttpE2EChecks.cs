@@ -13,6 +13,8 @@ using Microsoft.AspNetCore.Hosting;
 using Microsoft.AspNetCore.Hosting.Server;
 using Microsoft.AspNetCore.Hosting.Server.Features;
 using Microsoft.AspNetCore.Identity;
+using Microsoft.EntityFrameworkCore;
+using Microsoft.EntityFrameworkCore.Infrastructure;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.DependencyInjection.Extensions;
 
@@ -192,6 +194,183 @@ public static class KemraHttpE2EChecks
             var body = await r.Content.ReadAsStringAsync();
             Evidence($"GET {SessionRoute} Owner -> {(int)r.StatusCode} {r.StatusCode}; Cache-Control={CC(r)}; body={Safe(body)}");
             return r.StatusCode == HttpStatusCode.OK && NoStore(r) && JsonTrue(body, "authenticated") && !Leaks(body);
+        });
+
+        await Check(checkAsync, "PH02 permission user logs in through real login, catalog authorized, orders forbidden, session allowed", async app =>
+        {
+            var viewer = app.Store.SeedNonOwner("catalog-editor@example.test", OwnerPassword);
+            var viewerRole = app.Store.Roles.Roles.First(r => r.Name == "Viewer");
+            app.Store.Roles.RoleClaims.Add((viewerRole.Id, new Claim(AdminPermissions.ClaimType, AdminPermissions.CatalogRead)));
+            using var c = app.NewClient();
+            using var login = await LoginAsync(c, "catalog-editor@example.test", OwnerPassword);
+            var loginBody = await login.Content.ReadAsStringAsync();
+            var hasAuthCookie = c.HasCookie(AuthCookieName);
+
+            using var catalog = await c.Http.GetAsync(CategoriesRoute);
+            using var orders = await c.Http.GetAsync("/api/v1/admin/orders");
+            using var session = await c.Http.GetAsync(SessionRoute);
+            Evidence($"PH02 permission login -> {(int)login.StatusCode} {login.StatusCode}; authCookie={hasAuthCookie}; body={Safe(loginBody)}");
+            Evidence($"PH02 permission user GET {CategoriesRoute} -> {(int)catalog.StatusCode} {catalog.StatusCode}; orders -> {(int)orders.StatusCode} {orders.StatusCode}; session -> {(int)session.StatusCode} {session.StatusCode}");
+            // Authorized catalog call proceeds past authorization (then fails on the placeholder
+            // NoDatabase connection inside the endpoint); 401/403 would mean denied before it.
+            var catalogAuthorized = catalog.StatusCode != HttpStatusCode.Unauthorized && catalog.StatusCode != HttpStatusCode.Forbidden;
+            return login.StatusCode == HttpStatusCode.OK && hasAuthCookie && JsonTrue(loginBody, "authenticated")
+                && catalogAuthorized
+                && orders.StatusCode == HttpStatusCode.Forbidden
+                && session.StatusCode == HttpStatusCode.OK
+                && !Leaks(loginBody);
+        });
+
+        await Check(checkAsync, "PH02 revoking the only permission claim loses access on next request (401)", async app =>
+        {
+            app.Store.SeedNonOwner("catalog-editor@example.test", OwnerPassword);
+            var viewerRole = app.Store.Roles.Roles.First(r => r.Name == "Viewer");
+            app.Store.Roles.RoleClaims.Add((viewerRole.Id, new Claim(AdminPermissions.ClaimType, AdminPermissions.CatalogRead)));
+            using var c = app.NewClient();
+            using var login = await LoginAsync(c, "catalog-editor@example.test", OwnerPassword);
+            using var before = await c.Http.GetAsync(CategoriesRoute);
+            app.Store.Roles.RoleClaims.RemoveAll(x => x.RoleId == viewerRole.Id
+                && string.Equals(x.Claim.Type, AdminPermissions.ClaimType, StringComparison.OrdinalIgnoreCase));
+            using var after = await c.Http.GetAsync(CategoriesRoute);
+            Evidence($"PH02 revoke: login={(int)login.StatusCode}; catalog before revoke={(int)before.StatusCode}; after revoke={(int)after.StatusCode}; Cache-Control={CC(after)}");
+            var beforeAuthorized = before.StatusCode != HttpStatusCode.Unauthorized && before.StatusCode != HttpStatusCode.Forbidden;
+            return login.StatusCode == HttpStatusCode.OK && beforeAuthorized
+                && after.StatusCode == HttpStatusCode.Unauthorized && NoStore(after);
+        });
+
+        await Check(checkAsync, "PH02-B3 read-only permission user can read catalog over real cookie but write is forbidden", async app =>
+        {
+            app.Store.SeedNonOwner("catalog-reader@example.test", OwnerPassword);
+            var viewerRole = app.Store.Roles.Roles.First(r => r.Name == "Viewer");
+            app.Store.Roles.RoleClaims.Add((viewerRole.Id, new Claim(AdminPermissions.ClaimType, AdminPermissions.CatalogRead)));
+            using var c = app.NewClient();
+            using var login = await LoginAsync(c, "catalog-reader@example.test", OwnerPassword);
+            using var read = await c.Http.GetAsync(CategoriesRoute);
+            var csrf = await CsrfAsync(c);
+            using var write = await SendAsync(c, HttpMethod.Post, CategoriesRoute, new { }, csrf);
+            Evidence($"PH02-B3 read-only: login={(int)login.StatusCode}; GET catalog={(int)read.StatusCode}; POST catalog={(int)write.StatusCode}");
+            var readAuthorized = read.StatusCode != HttpStatusCode.Unauthorized && read.StatusCode != HttpStatusCode.Forbidden;
+            return login.StatusCode == HttpStatusCode.OK && readAuthorized
+                && write.StatusCode == HttpStatusCode.Forbidden;
+        });
+
+        await Check(checkAsync, "PH02-B3 write-only user cannot read, gaining read allows it, revoking all permissions mid-session yields 401", async app =>
+        {
+            app.Store.SeedNonOwner("catalog-writer@example.test", OwnerPassword);
+            var viewerRole = app.Store.Roles.Roles.First(r => r.Name == "Viewer");
+            app.Store.Roles.RoleClaims.Add((viewerRole.Id, new Claim(AdminPermissions.ClaimType, AdminPermissions.CatalogWrite)));
+            using var c = app.NewClient();
+            using var login = await LoginAsync(c, "catalog-writer@example.test", OwnerPassword);
+
+            using var readForbidden = await c.Http.GetAsync(CategoriesRoute);
+            var csrf1 = await CsrfAsync(c);
+            using var writeAllowed = await SendAsync(c, HttpMethod.Post, CategoriesRoute, new { }, csrf1);
+
+            // Grant read mid-session: the per-request validator must pick it up without re-login.
+            app.Store.Roles.RoleClaims.Add((viewerRole.Id, new Claim(AdminPermissions.ClaimType, AdminPermissions.CatalogRead)));
+            using var readAllowed = await c.Http.GetAsync(CategoriesRoute);
+
+            // Revoke every permission mid-session: the next request must lose the session (401).
+            app.Store.Roles.RoleClaims.RemoveAll(x => x.RoleId == viewerRole.Id
+                && string.Equals(x.Claim.Type, AdminPermissions.ClaimType, StringComparison.OrdinalIgnoreCase));
+            var csrf2 = await CsrfAsync(c);
+            using var afterRevoke = await SendAsync(c, HttpMethod.Post, CategoriesRoute, new { }, csrf2);
+
+            Evidence($"PH02-B3 write-only: login={(int)login.StatusCode}; GET before grant={(int)readForbidden.StatusCode}; POST={(int)writeAllowed.StatusCode}; GET after read grant={(int)readAllowed.StatusCode}; POST after revoke all={(int)afterRevoke.StatusCode}");
+            var writeAuthorized = writeAllowed.StatusCode != HttpStatusCode.Unauthorized && writeAllowed.StatusCode != HttpStatusCode.Forbidden;
+            var readAuthorized = readAllowed.StatusCode != HttpStatusCode.Unauthorized && readAllowed.StatusCode != HttpStatusCode.Forbidden;
+            return login.StatusCode == HttpStatusCode.OK
+                && readForbidden.StatusCode == HttpStatusCode.Forbidden && writeAuthorized && readAuthorized
+                && afterRevoke.StatusCode == HttpStatusCode.Unauthorized;
+        });
+
+        await Check(checkAsync, "PH02-B4 Owner creates account; disable kills live session and login; enable restores both", async app =>
+        {
+            const string createdPassword = "TestPassword1!";
+            using var oc = app.NewClient();
+            using var ownerLogin = await LoginAsync(oc, OwnerEmail, OwnerPassword);
+            var ownerCsrf = await CsrfAsync(oc);
+            using var create = await SendAsync(oc, HttpMethod.Post, "/api/v1/admin/users",
+                new { email = "reader@example.test", password = createdPassword, roleName = "CatalogReader", permissions = new[] { "catalog.read" } }, ownerCsrf);
+            var createBody = await create.Content.ReadAsStringAsync();
+            var readerId = 0;
+            try
+            {
+                using var doc = JsonDocument.Parse(createBody);
+                if (doc.RootElement.TryGetProperty("id", out var idValue)) { readerId = idValue.GetInt32(); }
+            }
+            catch (JsonException) { }
+
+            using var rc = app.NewClient();
+            using var readerLogin = await LoginAsync(rc, "reader@example.test", createdPassword);
+            using var beforeDisable = await rc.Http.GetAsync(CategoriesRoute);
+
+            var ownerCsrf2 = await CsrfAsync(oc);
+            using var disable = await SendAsync(oc, HttpMethod.Post, $"/api/v1/admin/users/{readerId}/disable", null, ownerCsrf2);
+            using var afterDisable = await rc.Http.GetAsync(CategoriesRoute);
+
+            using var rc2 = app.NewClient();
+            using var loginWhileDisabled = await LoginAsync(rc2, "reader@example.test", createdPassword);
+
+            var ownerCsrf3 = await CsrfAsync(oc);
+            using var enable = await SendAsync(oc, HttpMethod.Post, $"/api/v1/admin/users/{readerId}/enable", null, ownerCsrf3);
+            using var rc3 = app.NewClient();
+            using var loginAfterEnable = await LoginAsync(rc3, "reader@example.test", createdPassword);
+            using var afterEnable = await rc3.Http.GetAsync(CategoriesRoute);
+
+            Evidence($"PH02-B4 lifecycle: ownerLogin={(int)ownerLogin.StatusCode}; create={(int)create.StatusCode} id={readerId}; createBody={Safe(createBody)}; readerLogin={(int)readerLogin.StatusCode}; GET before disable={(int)beforeDisable.StatusCode}; disable={(int)disable.StatusCode}; GET after disable={(int)afterDisable.StatusCode}; login while disabled={(int)loginWhileDisabled.StatusCode}; enable={(int)enable.StatusCode}; login after enable={(int)loginAfterEnable.StatusCode}; GET after enable={(int)afterEnable.StatusCode}");
+            bool Authorized(HttpStatusCode s) => s != HttpStatusCode.Unauthorized && s != HttpStatusCode.Forbidden;
+            return readerId > 0
+                && create.StatusCode == HttpStatusCode.Created && Authorized(beforeDisable.StatusCode)
+                && disable.StatusCode == HttpStatusCode.OK
+                && afterDisable.StatusCode == HttpStatusCode.Unauthorized
+                && loginWhileDisabled.StatusCode == HttpStatusCode.Unauthorized
+                && enable.StatusCode == HttpStatusCode.OK && Authorized(afterEnable.StatusCode)
+                && !Leaks(createBody);
+        });
+
+        await Check(checkAsync, "PH02-B4 permission grant/revoke via Owner endpoints and last-Owner/self guards", async app =>
+        {
+            const string createdPassword = "TestPassword1!";
+            using var oc = app.NewClient();
+            using var ownerLogin = await LoginAsync(oc, OwnerEmail, OwnerPassword);
+            int ParseId(string body)
+            {
+                try { using var doc = JsonDocument.Parse(body); return doc.RootElement.TryGetProperty("id", out var v) ? v.GetInt32() : 0; }
+                catch (JsonException) { return 0; }
+            }
+
+            var csrf1 = await CsrfAsync(oc);
+            using var create = await SendAsync(oc, HttpMethod.Post, "/api/v1/admin/users",
+                new { email = "operator@example.test", password = createdPassword, roleName = "Operators", permissions = new[] { "catalog.read", "orders.read" } }, csrf1);
+            var operatorId = ParseId(await create.Content.ReadAsStringAsync());
+
+            using var uc = app.NewClient();
+            using var operatorLogin = await LoginAsync(uc, "operator@example.test", createdPassword);
+            using var ordersBefore = await uc.Http.GetAsync("/api/v1/admin/orders");
+
+            var csrf2 = await CsrfAsync(oc);
+            using var revoke = await SendAsync(oc, HttpMethod.Post, "/api/v1/admin/users/roles/permissions/revoke",
+                new { roleName = "Operators", permissions = new[] { "orders.read" } }, csrf2);
+            using var ordersAfter = await uc.Http.GetAsync("/api/v1/admin/orders");
+            using var catalogAfter = await uc.Http.GetAsync(CategoriesRoute);
+
+            // Guards: an Owner cannot disable themselves, nor strip the last Owner's role.
+            var csrf3 = await CsrfAsync(oc);
+            using var selfDisable = await SendAsync(oc, HttpMethod.Post, "/api/v1/admin/users/1/disable", null, csrf3);
+            var csrf4 = await CsrfAsync(oc);
+            using var selfDemote = await SendAsync(oc, HttpMethod.Put, "/api/v1/admin/users/1/roles",
+                new { roles = new[] { "Viewer" } }, csrf4);
+            using var sessionStillOk = await oc.Http.GetAsync(SessionRoute);
+
+            Evidence($"PH02-B4 guards: create={(int)create.StatusCode} id={operatorId}; operatorLogin={(int)operatorLogin.StatusCode}; orders before revoke={(int)ordersBefore.StatusCode}; revoke={(int)revoke.StatusCode}; orders after revoke={(int)ordersAfter.StatusCode}; catalog after revoke={(int)catalogAfter.StatusCode}; selfDisable={(int)selfDisable.StatusCode}; selfDemote={(int)selfDemote.StatusCode}; owner session still={(int)sessionStillOk.StatusCode}");
+            bool Authorized(HttpStatusCode s) => s != HttpStatusCode.Unauthorized && s != HttpStatusCode.Forbidden;
+            return operatorId > 0 && Authorized(ordersBefore.StatusCode)
+                && revoke.StatusCode == HttpStatusCode.OK
+                && ordersAfter.StatusCode == HttpStatusCode.Forbidden && Authorized(catalogAfter.StatusCode)
+                && selfDisable.StatusCode == HttpStatusCode.BadRequest
+                && selfDemote.StatusCode == HttpStatusCode.BadRequest
+                && sessionStillOk.StatusCode == HttpStatusCode.OK;
         });
 
         await Check(checkAsync, "revoked Owner role loses access on subsequent request no-store", async app =>
@@ -839,6 +1018,13 @@ public static class KemraHttpE2EChecks
                 services.AddSingleton<IRoleStore<ApplicationRole>>(store.Roles);
                 services.RemoveAll<IRoleClaimStore<ApplicationRole>>();
                 services.AddSingleton<IRoleClaimStore<ApplicationRole>>(store.Roles);
+                // Audit writers persist through KemraDbContext; swap its SQL registration
+                // for an EF InMemory context so lifecycle endpoints never open SQL here.
+                services.RemoveAll<DbContextOptions<KemraDbContext>>();
+                services.RemoveAll<IDbContextOptionsConfiguration<KemraDbContext>>();
+                services.AddDbContext<KemraDbContext>(options =>
+                    options.UseInMemoryDatabase("kemra-e2e-tests-" + Guid.NewGuid().ToString("N"))
+                        .ConfigureWarnings(w => w.Ignore(Microsoft.EntityFrameworkCore.Diagnostics.InMemoryEventId.TransactionIgnoredWarning)));
             }, webHost => TestHttpsCertificate.ConfigureKestrel(webHost, testCertificate));
 
             configure?.Invoke(app);

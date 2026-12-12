@@ -132,7 +132,7 @@ public sealed record AdminBannerValues(
     DateTimeOffset? EndsAt);
 
 /// <summary>
-/// Admin banners API (Phase 2E-2a). The whole group uses the shared AdminOwnerOnly
+/// Admin banners API (Phase 2E-2a). The whole group uses the shared banners permission policy
 /// policy + CSRF marker via <see cref="AdminEndpointGroups.MapAdminGroup"/>.
 /// Validation mirrors the Banner model exactly (text lengths from KemraDbContext,
 /// destination Category XOR Collection, CtaLink never combined with a structured
@@ -160,7 +160,7 @@ public static class BannerEndpoints
 
     public static IEndpointRouteBuilder MapBannerEndpoints(this IEndpointRouteBuilder endpoints)
     {
-        var banners = endpoints.MapAdminGroup(BannersRelativeRoute);
+        var banners = endpoints.MapAdminGroup(BannersRelativeRoute, AdminPermissions.BannersRead, AdminPermissions.BannersWrite);
 
         banners.MapGet("", async (
             KemraDbContext db,

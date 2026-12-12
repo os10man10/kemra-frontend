@@ -5,6 +5,7 @@ using Kemra.Api.Endpoints;
 using Kemra.Api.Models;
 using Microsoft.AspNetCore.Antiforgery;
 using Microsoft.AspNetCore.Authentication.Cookies;
+using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.DataProtection;
 using Microsoft.AspNetCore.Hosting;
 using Microsoft.AspNetCore.HttpOverrides;
@@ -182,7 +183,12 @@ public static class KemraApi
         {
             options.AddPolicy(AdminPolicies.OwnerOnly, policy =>
                 policy.RequireRole(AdminRoles.Owner));
+            foreach (var permission in AdminPermissions.All)
+            {
+                options.AddPolicy(permission, policy => policy.Requirements.Add(new PermissionRequirement(permission)));
+            }
         });
+        builder.Services.AddSingleton<IAuthorizationHandler, PermissionAuthorizationHandler>();
 
         // Login uses a chained per-IP + service-wide fixed window. The rate limiter runs
         // before endpoint validation/CSRF, so failed and rejected attempts both count.
@@ -326,6 +332,7 @@ public static class KemraApi
         app.MapBannerEndpoints();
         app.MapPublicBannerEndpoints();
         app.MapAuthEndpoints();
+app.MapAdminUsersEndpoints();
         app.MapAdminCatalogEndpoints();
 
         return app;

@@ -28,4 +28,7 @@ public sealed class Variant
     public string OptionsHash { get; set; } = string.Empty;
 
     public ICollection<VariantOptionValue> OptionValues { get; set; } = new List<VariantOptionValue>();
+
+    /// <summary>SQL Server rowversion concurrency token.</summary>
+    public byte[]? RowVersion { get; set; }
 }

@@ -30,7 +30,7 @@ public static class DiscountModelChecks
         "UsageLimit", "MaxUses", "MaxRedemptions", "PerCustomerLimit",
         "FreeShipping", "BuyXGetY", "Automatic", "StartTime", "EndTime",
         "TimeZoneId", "StartsAtUtc", "EndsAtUtc", "CurrencyCode",
-        "CreatedAt", "UpdatedAt", "RowVersion", "PaymentGateway", "PaymentProvider",
+        "CreatedAt", "UpdatedAt", "PaymentGateway", "PaymentProvider",
         "ApiKey", "Secret", "Secrets"
     ];
 
@@ -158,7 +158,8 @@ public static class DiscountModelChecks
                 .Select(property => property.Name)
                 .ToArray();
 
-            return Task.FromResult(ForbiddenFields.All(name => !propertyNames.Contains(name, StringComparer.Ordinal)));
+            return Task.FromResult(ForbiddenFields.All(name => !propertyNames.Contains(name, StringComparer.Ordinal))
+                && propertyNames.Contains("RowVersion", StringComparer.Ordinal));
         });
 
         await checkAsync("Orders stores DiscountCodeSnapshot plus a nullable DiscountId FK (Restrict) with its index", () =>
@@ -252,7 +253,8 @@ public static class DiscountModelChecks
                 "HasDatabaseName(\"IX_Discounts_Code\")",
                 "CK_Discounts_Code_Length", "CK_Discounts_Type", "CK_Discounts_Value_Positive",
                 "CK_Discounts_Percentage_Max", "CK_Discounts_MinimumSubtotal_NonNegative",
-                "CK_Discounts_Date_Order"
+                "CK_Discounts_Date_Order",
+                "b.Property<byte[]>(\"RowVersion\")"
             ];
 
             string[] forbiddenMigrationTokens =

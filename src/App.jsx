@@ -33,6 +33,7 @@ const AdminAnalyticsPage = lazy(() => import("./pages/Admin/AdminAnalyticsPage")
 const AdminShippingPage = lazy(() => import("./pages/Admin/AdminShippingPage"));
 const AdminMediaPage = lazy(() => import("./pages/Admin/AdminMediaPage"));
 const AdminDepartmentsPage = lazy(() => import("./pages/Admin/AdminDepartmentsPage"));
+const AdminUsersPage = lazy(() => import("./pages/Admin/AdminUsersPage"));
 import SiteFooter from "./components/SiteFooter";
 import { CartProvider, useCart } from "./context/CartContext";
 import { FavoritesProvider } from "./FavoritesContext";
@@ -209,6 +210,7 @@ function AppShell() {
                     <Route path="shipping" element={<AdminShippingPage />} />
                     <Route path="media" element={<AdminMediaPage />} />
                     <Route path="departments" element={<AdminDepartmentsPage />} />
+          <Route path="users" element={<AdminUsersPage />} />
                     <Route path="*" element={<NotFoundPage />} />
                   </Route>
                   <Route path="/login" element={<AuthPage />} />

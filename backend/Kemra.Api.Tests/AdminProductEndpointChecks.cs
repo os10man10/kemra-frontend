@@ -187,7 +187,7 @@ public static class AdminProductEndpointChecks
                 return Task.FromResult(
                     routeEndpoints.Length == 2
                     && routeEndpoints.All(endpoint =>
-                        endpoint.Metadata.GetMetadata<IAuthorizeData>()?.Policy == AdminPolicies.OwnerOnly
+                        endpoint.Metadata.GetMetadata<IAuthorizeData>()?.Policy == (endpoint.Metadata.GetMetadata<IHttpMethodMetadata>()?.HttpMethods.Any(method => string.Equals(method, "GET", StringComparison.OrdinalIgnoreCase)) == true ? AdminPermissions.CatalogRead : AdminPermissions.CatalogWrite)
                         && endpoint.Metadata.GetMetadata<RequireCsrfMetadata>() is not null)
                     && methods.Count(method => string.Equals(method, "GET", StringComparison.OrdinalIgnoreCase)) == 1
                     && methods.Count(method => string.Equals(method, "POST", StringComparison.OrdinalIgnoreCase)) == 1);

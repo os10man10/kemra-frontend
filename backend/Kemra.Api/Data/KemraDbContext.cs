@@ -60,10 +60,17 @@ public sealed class KemraDbContext : IdentityDbContext<ApplicationUser, Applicat
 
     public DbSet<Discount> Discounts => Set<Discount>();
 
+    public DbSet<AuditLog> AuditLogs => Set<AuditLog>();
+
+    public DbSet<OutboxMessage> OutboxMessages => Set<OutboxMessage>();
+
+    public DbSet<JournalSourceEvent> JournalSourceEvents => Set<JournalSourceEvent>();
+
     protected override void OnModelCreating(ModelBuilder modelBuilder)
     {
         base.OnModelCreating(modelBuilder);
 
+        ConfigureAdminUsers(modelBuilder);
         ConfigureAudiences(modelBuilder);
         ConfigureCategories(modelBuilder);
         ConfigureCollections(modelBuilder);
@@ -84,6 +91,33 @@ public sealed class KemraDbContext : IdentityDbContext<ApplicationUser, Applicat
         ConfigureOrderEvents(modelBuilder);
         ConfigureStoreSettings(modelBuilder);
         ConfigureDiscounts(modelBuilder);
+        ConfigureAuditLogs(modelBuilder);
+        ConfigureOutboxMessages(modelBuilder);
+        ConfigureJournalSourceEvents(modelBuilder);
+    }
+
+    // PH02 Batch 4 lifecycle columns on AspNetUsers. The matching EF migration (columns,
+    // IsEnabled default true, self-referencing Restrict FKs for the actor fields) is a
+    // separately reviewed/approved follow-up and is intentionally not created here.
+    private static void ConfigureAdminUsers(ModelBuilder modelBuilder)
+    {
+        modelBuilder.Entity<ApplicationUser>(entity =>
+        {
+            entity.Property(user => user.IsEnabled).IsRequired().HasDefaultValue(true);
+
+            // Self-referencing actor FKs (PH02 Batch 4), FK-only (no navigation properties).
+            // Restrict prevents deleting an admin who is recorded as actor for other accounts
+            // and avoids SQL Server multiple-cascade-path errors with three FKs to one table.
+            entity.HasOne<ApplicationUser>().WithMany()
+                .HasForeignKey(user => user.CreatedByAdminUserId)
+                .OnDelete(DeleteBehavior.Restrict);
+            entity.HasOne<ApplicationUser>().WithMany()
+                .HasForeignKey(user => user.DisabledByAdminUserId)
+                .OnDelete(DeleteBehavior.Restrict);
+            entity.HasOne<ApplicationUser>().WithMany()
+                .HasForeignKey(user => user.EnabledByAdminUserId)
+                .OnDelete(DeleteBehavior.Restrict);
+        });
     }
 
     private static void ConfigureAudiences(ModelBuilder modelBuilder)
@@ -118,6 +152,7 @@ public sealed class KemraDbContext : IdentityDbContext<ApplicationUser, Applicat
             });
             entity.HasKey(category => category.Id);
             entity.Property(category => category.Id).UseIdentityColumn();
+            entity.Property(category => category.RowVersion).IsRowVersion();
             entity.Property(category => category.Slug).IsRequired().HasMaxLength(128);
             entity.Property(category => category.Name).IsRequired().HasMaxLength(128);
             entity.Property(category => category.Description).HasMaxLength(CategoryDescriptionMaxLength);
@@ -150,6 +185,7 @@ public sealed class KemraDbContext : IdentityDbContext<ApplicationUser, Applicat
             });
             entity.HasKey(collection => collection.Id);
             entity.Property(collection => collection.Id).UseIdentityColumn();
+            entity.Property(collection => collection.RowVersion).IsRowVersion();
             entity.Property(collection => collection.Slug).IsRequired().HasMaxLength(128);
             entity.Property(collection => collection.Name).IsRequired().HasMaxLength(128);
             entity.Property(collection => collection.Description).HasMaxLength(CollectionDescriptionMaxLength);
@@ -312,6 +348,7 @@ public sealed class KemraDbContext : IdentityDbContext<ApplicationUser, Applicat
             });
             entity.HasKey(variant => variant.Id);
             entity.Property(variant => variant.Id).UseIdentityColumn();
+            entity.Property(variant => variant.RowVersion).IsRowVersion();
             entity.Property(variant => variant.Sku).HasMaxLength(128);
             entity.Property(variant => variant.Barcode).HasMaxLength(128);
             entity.Property(variant => variant.Price).HasColumnType("decimal(18,2)");
@@ -642,6 +679,8 @@ public sealed class KemraDbContext : IdentityDbContext<ApplicationUser, Applicat
                 .HasDatabaseName("IX_Orders_IdempotencyKey");
             entity.HasIndex(order => order.DiscountId)
                 .HasDatabaseName("IX_Orders_DiscountId");
+            entity.HasIndex(order => order.CreatedAt)
+                .HasDatabaseName("IX_Orders_CreatedAt");
             entity.HasOne(order => order.Discount)
                 .WithMany()
                 .HasForeignKey(order => order.DiscountId)
@@ -761,6 +800,7 @@ public sealed class KemraDbContext : IdentityDbContext<ApplicationUser, Applicat
             });
             entity.HasKey(storeSettings => storeSettings.Id);
             entity.Property(storeSettings => storeSettings.Id).ValueGeneratedNever();
+            entity.Property(storeSettings => storeSettings.RowVersion).IsRowVersion();
             entity.Property(storeSettings => storeSettings.DefaultCurrencyCode)
                 .IsRequired()
                 .HasMaxLength(3)
@@ -803,6 +843,7 @@ public sealed class KemraDbContext : IdentityDbContext<ApplicationUser, Applicat
             });
             entity.HasKey(discount => discount.Id);
             entity.Property(discount => discount.Id).UseIdentityColumn();
+            entity.Property(discount => discount.RowVersion).IsRowVersion();
             entity.Property(discount => discount.Code).IsRequired().HasMaxLength(20);
             entity.Property(discount => discount.DiscountType).IsRequired().HasMaxLength(16);
             entity.Property(discount => discount.Value).HasColumnType("decimal(18,2)");
@@ -818,6 +859,126 @@ public sealed class KemraDbContext : IdentityDbContext<ApplicationUser, Applicat
             entity.HasIndex(discount => discount.Code)
                 .IsUnique()
                 .HasDatabaseName("IX_Discounts_Code");
+        });
+    }
+
+    private static void ConfigureAuditLogs(ModelBuilder modelBuilder)
+    {
+        modelBuilder.Entity<AuditLog>(entity =>
+        {
+            entity.ToTable("AuditLogs", table =>
+            {
+                table.HasCheckConstraint("CK_AuditLogs_ActorKind", "[ActorKind] IN ('Admin', 'System', 'Worker', 'Guest', 'Customer')");
+                table.HasCheckConstraint(
+                    "CK_AuditLogs_ActorCompatibility",
+                    "(([ActorKind] = 'Admin' AND [AdminUserId] IS NOT NULL AND [CustomerId] IS NULL) "
+                    + "OR ([ActorKind] = 'Customer' AND [CustomerId] IS NOT NULL AND [AdminUserId] IS NULL) "
+                    + "OR ([ActorKind] IN ('System', 'Worker', 'Guest') AND [AdminUserId] IS NULL AND [CustomerId] IS NULL))");
+            });
+            entity.HasKey(log => log.Id);
+            entity.Property(log => log.Id).UseIdentityColumn();
+            entity.Property(log => log.ActorKind).IsRequired().HasMaxLength(20);
+            entity.Property(log => log.Action).IsRequired().HasMaxLength(100);
+            entity.Property(log => log.EntityType).IsRequired().HasMaxLength(100);
+            entity.Property(log => log.EntityId).IsRequired().HasMaxLength(64);
+            entity.Property(log => log.Reason).HasMaxLength(500);
+            entity.Property(log => log.CorrelationId).IsRequired();
+            entity.Property(log => log.OccurredAt).IsRequired();
+
+            entity.HasOne(log => log.AdminUser)
+                .WithMany()
+                .HasForeignKey(log => log.AdminUserId)
+                .OnDelete(DeleteBehavior.Restrict);
+            entity.HasOne(log => log.SourceOutboxMessage)
+                .WithMany()
+                .HasForeignKey(log => log.SourceOutboxMessageId)
+                .OnDelete(DeleteBehavior.Restrict);
+
+            entity.HasIndex(log => log.SourceOutboxMessageId)
+                .IsUnique()
+                .HasFilter("[SourceOutboxMessageId] IS NOT NULL")
+                .HasDatabaseName("IX_AuditLogs_SourceOutboxMessageId");
+            entity.HasIndex(log => new { log.EntityType, log.EntityId, log.OccurredAt })
+                .HasDatabaseName("IX_AuditLogs_Entity");
+            entity.HasIndex(log => log.CorrelationId)
+                .HasDatabaseName("IX_AuditLogs_CorrelationId");
+            entity.HasIndex(log => new { log.ActorKind, log.AdminUserId, log.OccurredAt })
+                .HasDatabaseName("IX_AuditLogs_Actor");
+            entity.HasIndex(log => new { log.CustomerId, log.OccurredAt })
+                .HasDatabaseName("IX_AuditLogs_Customer");
+        });
+    }
+
+    private static void ConfigureOutboxMessages(ModelBuilder modelBuilder)
+    {
+        modelBuilder.Entity<OutboxMessage>(entity =>
+        {
+            entity.ToTable("OutboxMessages", table =>
+            {
+                table.HasCheckConstraint("CK_OutboxMessages_Attempts_NonNegative", "[Attempts] >= 0");
+            });
+            entity.HasKey(message => message.Id);
+            entity.Property(message => message.Id).UseIdentityColumn();
+            entity.Property(message => message.AggregateType).IsRequired().HasMaxLength(100);
+            entity.Property(message => message.AggregateId).IsRequired().HasMaxLength(64);
+            entity.Property(message => message.EventType).IsRequired().HasMaxLength(100);
+            entity.Property(message => message.PayloadJson).IsRequired();
+            entity.Property(message => message.CorrelationId).IsRequired();
+            entity.Property(message => message.IdempotencyKey).IsRequired().HasMaxLength(200);
+            entity.Property(message => message.Status).IsRequired().HasMaxLength(20);
+            entity.Property(message => message.Attempts).IsRequired().HasDefaultValue(0);
+            entity.Property(message => message.LastErrorCode).HasMaxLength(100);
+            entity.Property(message => message.CreatedAt).IsRequired();
+            entity.Property(message => message.RowVersion).IsRowVersion();
+
+            entity.HasIndex(message => message.IdempotencyKey)
+                .IsUnique()
+                .HasDatabaseName("IX_OutboxMessages_IdempotencyKey");
+            entity.HasIndex(message => new { message.AggregateType, message.AggregateId, message.AggregateSequence })
+                .IsUnique()
+                .HasFilter("[AggregateSequence] IS NOT NULL")
+                .HasDatabaseName("IX_OutboxMessages_Aggregate_Sequence");
+            entity.HasIndex(message => new { message.Status, message.NextRetryAt, message.LeaseExpiresAt })
+                .HasDatabaseName("IX_OutboxMessages_Polling");
+        });
+    }
+
+    private static void ConfigureJournalSourceEvents(ModelBuilder modelBuilder)
+    {
+        modelBuilder.Entity<JournalSourceEvent>(entity =>
+        {
+            entity.ToTable("JournalSourceEvents", table =>
+            {
+                table.HasCheckConstraint("CK_JournalSourceEvents_Attempts_NonNegative", "[Attempts] >= 0");
+            });
+            entity.HasKey(sourceEvent => sourceEvent.Id);
+            entity.Property(sourceEvent => sourceEvent.Id).UseIdentityColumn();
+            entity.Property(sourceEvent => sourceEvent.SourceType).IsRequired().HasMaxLength(100);
+            entity.Property(sourceEvent => sourceEvent.SourceId).IsRequired().HasMaxLength(64);
+            entity.Property(sourceEvent => sourceEvent.EventType).IsRequired().HasMaxLength(100);
+            entity.Property(sourceEvent => sourceEvent.PostingRuleCode).IsRequired().HasMaxLength(100);
+            entity.Property(sourceEvent => sourceEvent.SequenceNo).IsRequired();
+            entity.Property(sourceEvent => sourceEvent.Status).IsRequired().HasMaxLength(20);
+            entity.Property(sourceEvent => sourceEvent.Attempts).IsRequired().HasDefaultValue(0);
+            entity.Property(sourceEvent => sourceEvent.LastErrorCode).HasMaxLength(100);
+            entity.Property(sourceEvent => sourceEvent.CorrelationId).IsRequired();
+            entity.Property(sourceEvent => sourceEvent.CreatedAt).IsRequired();
+            entity.Property(sourceEvent => sourceEvent.RowVersion).IsRowVersion();
+
+            entity.HasIndex(sourceEvent => new
+                {
+                    sourceEvent.SourceType,
+                    sourceEvent.SourceId,
+                    sourceEvent.EventType,
+                    sourceEvent.PostingRuleCode,
+                    sourceEvent.SequenceNo,
+                })
+                .IsUnique()
+                .HasDatabaseName("IX_JournalSourceEvents_SourceIdentity");
+            entity.HasIndex(sourceEvent => sourceEvent.JournalId)
+                .IsUnique()
+                .HasFilter("[JournalId] IS NOT NULL")
+                .HasDatabaseName("IX_JournalSourceEvents_JournalId");
         });
     }
 }

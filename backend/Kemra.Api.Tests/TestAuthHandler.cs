@@ -1,5 +1,6 @@
 using System.Security.Claims;
 using System.Text.Encodings.Web;
+using Kemra.Api;
 using Microsoft.AspNetCore.Authentication;
 using Microsoft.AspNetCore.Http;
 using Microsoft.Extensions.Logging;
@@ -9,12 +10,14 @@ namespace Kemra.Api.Tests;
 
 /// <summary>
 /// Harness-only authentication scheme. It never touches Identity stores or a database.
-/// No X-Test-Role header means "no identity"; a role header creates a test principal.
+/// No X-Test-Role/X-Test-Permission header means "no identity"; a role header creates a test
+/// principal, and a comma-separated permission header adds permission claims to it.
 /// </summary>
 public sealed class TestAuthHandler : AuthenticationHandler<AuthenticationSchemeOptions>
 {
     public const string SchemeName = "TestAdmin";
     public const string RoleHeader = "X-Test-Role";
+    public const string PermissionHeader = "X-Test-Permission";
 
     public TestAuthHandler(
         IOptionsMonitor<AuthenticationSchemeOptions> options,
@@ -27,15 +30,24 @@ public sealed class TestAuthHandler : AuthenticationHandler<AuthenticationScheme
     protected override Task<AuthenticateResult> HandleAuthenticateAsync()
     {
         var role = Request.Headers[RoleHeader].ToString();
-        if (string.IsNullOrWhiteSpace(role))
+        var permissions = Request.Headers[PermissionHeader].ToString();
+        if (string.IsNullOrWhiteSpace(role) && string.IsNullOrWhiteSpace(permissions))
         {
             return Task.FromResult(AuthenticateResult.NoResult());
         }
 
         var identity = new ClaimsIdentity(Scheme.Name);
-        identity.AddClaim(new Claim(ClaimTypes.NameIdentifier, "test-user"));
+        identity.AddClaim(new Claim(ClaimTypes.NameIdentifier, "1"));
         identity.AddClaim(new Claim(ClaimTypes.Name, "test-user"));
-        identity.AddClaim(new Claim(ClaimTypes.Role, role));
+        if (!string.IsNullOrWhiteSpace(role))
+        {
+            identity.AddClaim(new Claim(ClaimTypes.Role, role));
+        }
+
+        foreach (var permission in permissions.Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries))
+        {
+            identity.AddClaim(new Claim(AdminPermissions.ClaimType, permission));
+        }
         var principal = new ClaimsPrincipal(identity);
 
         return Task.FromResult(AuthenticateResult.Success(new AuthenticationTicket(principal, Scheme.Name)));

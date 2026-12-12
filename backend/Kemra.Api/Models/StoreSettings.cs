@@ -32,4 +32,7 @@ public sealed class StoreSettings
     public string? WhatsAppUrl { get; set; }
 
     public string? TikTokUrl { get; set; }
+
+    /// <summary>SQL Server rowversion concurrency token.</summary>
+    public byte[]? RowVersion { get; set; }
 }

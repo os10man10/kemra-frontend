@@ -24,4 +24,7 @@ public sealed class Collection
     public MediaAsset? Image { get; set; }
 
     public ICollection<ProductCollection> ProductCollections { get; set; } = new List<ProductCollection>();
+
+    /// <summary>SQL Server rowversion concurrency token.</summary>
+    public byte[]? RowVersion { get; set; }
 }

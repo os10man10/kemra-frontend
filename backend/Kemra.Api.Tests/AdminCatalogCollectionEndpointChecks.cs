@@ -27,7 +27,7 @@ public static class AdminCatalogCollectionEndpointChecks
 {
     // Explicit opt-in for this slice only. ConnectionStrings__Kemra alone never enables it.
     private const string TestConnectionSetting = "KEMRA_ADMIN_CATALOG_TEST_CONNECTION";
-    private const string DocumentedTestDatabase = "KemraMigrationCheck_20261126";
+    private const string DocumentedTestDatabase = "Kemra_Phase1_MSSQLSrv_20261211_SEC2605E";
 
     // Same strict server identity required by the Product P2 SQL gate. The database name alone
     // is never enough to enable SQL-backed checks.
@@ -97,7 +97,7 @@ public static class AdminCatalogCollectionEndpointChecks
             var other = ResolveSqlTestPlan(true, builder.ConnectionString);
             return Task.FromResult(
                 !other.ShouldRun
-                && other.SkipReason.Contains("documented separate test database", StringComparison.Ordinal));
+                && other.SkipReason.Contains("approved isolated verification database", StringComparison.Ordinal));
         });
 
         await checkAsync("collection SQL gate rejects (local) as the SQL Server instance without connecting", () =>
@@ -342,7 +342,7 @@ public static class AdminCatalogCollectionEndpointChecks
                 return Task.FromResult(
                     routeEndpoints.Length == 2
                     && routeEndpoints.All(endpoint =>
-                        endpoint.Metadata.GetMetadata<IAuthorizeData>()?.Policy == AdminPolicies.OwnerOnly
+                        endpoint.Metadata.GetMetadata<IAuthorizeData>()?.Policy == (endpoint.Metadata.GetMetadata<IHttpMethodMetadata>()?.HttpMethods.Any(method => string.Equals(method, "GET", StringComparison.OrdinalIgnoreCase)) == true ? AdminPermissions.CatalogRead : AdminPermissions.CatalogWrite)
                         && endpoint.Metadata.GetMetadata<RequireCsrfMetadata>() is not null)
                     && methods.Count(method => string.Equals(method, "GET", StringComparison.OrdinalIgnoreCase)) == 1
                     && methods.Count(method => string.Equals(method, "POST", StringComparison.OrdinalIgnoreCase)) == 1);
@@ -360,7 +360,7 @@ public static class AdminCatalogCollectionEndpointChecks
                 return Task.FromResult(
                     routeEndpoints.Length == 2
                     && routeEndpoints.All(endpoint =>
-                        endpoint.Metadata.GetMetadata<IAuthorizeData>()?.Policy == AdminPolicies.OwnerOnly
+                        endpoint.Metadata.GetMetadata<IAuthorizeData>()?.Policy == (endpoint.Metadata.GetMetadata<IHttpMethodMetadata>()?.HttpMethods.Any(method => string.Equals(method, "GET", StringComparison.OrdinalIgnoreCase)) == true ? AdminPermissions.CatalogRead : AdminPermissions.CatalogWrite)
                         && endpoint.Metadata.GetMetadata<RequireCsrfMetadata>() is not null)
                     && methods.Count(method => string.Equals(method, "PUT", StringComparison.OrdinalIgnoreCase)) == 1
                     && methods.Count(method => string.Equals(method, "DELETE", StringComparison.OrdinalIgnoreCase)) == 1);

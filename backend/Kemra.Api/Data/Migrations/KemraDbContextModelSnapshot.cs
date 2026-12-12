@@ -67,12 +67,32 @@ namespace Kemra.Api.Data.Migrations
                         .IsConcurrencyToken()
                         .HasColumnType("nvarchar(max)");
 
+                    b.Property<int?>("CreatedByAdminUserId")
+                        .HasColumnType("int");
+
+                    b.Property<DateTimeOffset?>("DisabledAt")
+                        .HasColumnType("datetimeoffset");
+
+                    b.Property<int?>("DisabledByAdminUserId")
+                        .HasColumnType("int");
+
                     b.Property<string>("Email")
                         .HasMaxLength(256)
                         .HasColumnType("nvarchar(256)");
 
                     b.Property<bool>("EmailConfirmed")
                         .HasColumnType("bit");
+
+                    b.Property<DateTimeOffset?>("EnabledAt")
+                        .HasColumnType("datetimeoffset");
+
+                    b.Property<int?>("EnabledByAdminUserId")
+                        .HasColumnType("int");
+
+                    b.Property<bool>("IsEnabled")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("bit")
+                        .HasDefaultValue(true);
 
                     b.Property<bool>("LockoutEnabled")
                         .HasColumnType("bit");
@@ -108,6 +128,12 @@ namespace Kemra.Api.Data.Migrations
                         .HasColumnType("nvarchar(256)");
 
                     b.HasKey("Id");
+
+                    b.HasIndex("CreatedByAdminUserId");
+
+                    b.HasIndex("DisabledByAdminUserId");
+
+                    b.HasIndex("EnabledByAdminUserId");
 
                     b.HasIndex("NormalizedEmail")
                         .HasDatabaseName("EmailIndex");
@@ -175,6 +201,88 @@ namespace Kemra.Api.Data.Migrations
                             Id = 5,
                             Code = "NotSpecified",
                             Label = "Not specified"
+                        });
+                });
+
+            modelBuilder.Entity("Kemra.Api.Models.AuditLog", b =>
+                {
+                    b.Property<int>("Id")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("int");
+
+                    SqlServerPropertyBuilderExtensions.UseIdentityColumn(b.Property<int>("Id"));
+
+                    b.Property<string>("Action")
+                        .IsRequired()
+                        .HasMaxLength(100)
+                        .HasColumnType("nvarchar(100)");
+
+                    b.Property<string>("ActorKind")
+                        .IsRequired()
+                        .HasMaxLength(20)
+                        .HasColumnType("nvarchar(20)");
+
+                    b.Property<int?>("AdminUserId")
+                        .HasColumnType("int");
+
+                    b.Property<string>("AfterJson")
+                        .HasColumnType("nvarchar(max)");
+
+                    b.Property<string>("BeforeJson")
+                        .HasColumnType("nvarchar(max)");
+
+                    b.Property<Guid>("CorrelationId")
+                        .HasColumnType("uniqueidentifier");
+
+                    b.Property<int?>("CustomerId")
+                        .HasColumnType("int");
+
+                    b.Property<string>("EntityId")
+                        .IsRequired()
+                        .HasMaxLength(64)
+                        .HasColumnType("nvarchar(64)");
+
+                    b.Property<string>("EntityType")
+                        .IsRequired()
+                        .HasMaxLength(100)
+                        .HasColumnType("nvarchar(100)");
+
+                    b.Property<DateTimeOffset>("OccurredAt")
+                        .HasColumnType("datetimeoffset");
+
+                    b.Property<string>("Reason")
+                        .HasMaxLength(500)
+                        .HasColumnType("nvarchar(500)");
+
+                    b.Property<int?>("SourceOutboxMessageId")
+                        .HasColumnType("int");
+
+                    b.HasKey("Id");
+
+                    b.HasIndex("AdminUserId");
+
+                    b.HasIndex("CorrelationId")
+                        .HasDatabaseName("IX_AuditLogs_CorrelationId");
+
+                    b.HasIndex("SourceOutboxMessageId")
+                        .IsUnique()
+                        .HasDatabaseName("IX_AuditLogs_SourceOutboxMessageId")
+                        .HasFilter("[SourceOutboxMessageId] IS NOT NULL");
+
+                    b.HasIndex("CustomerId", "OccurredAt")
+                        .HasDatabaseName("IX_AuditLogs_Customer");
+
+                    b.HasIndex("ActorKind", "AdminUserId", "OccurredAt")
+                        .HasDatabaseName("IX_AuditLogs_Actor");
+
+                    b.HasIndex("EntityType", "EntityId", "OccurredAt")
+                        .HasDatabaseName("IX_AuditLogs_Entity");
+
+                    b.ToTable("AuditLogs", null, t =>
+                        {
+                            t.HasCheckConstraint("CK_AuditLogs_ActorCompatibility", "(([ActorKind] = 'Admin' AND [AdminUserId] IS NOT NULL AND [CustomerId] IS NULL) OR ([ActorKind] = 'Customer' AND [CustomerId] IS NOT NULL AND [AdminUserId] IS NULL) OR ([ActorKind] IN ('System', 'Worker', 'Guest') AND [AdminUserId] IS NULL AND [CustomerId] IS NULL))");
+
+                            t.HasCheckConstraint("CK_AuditLogs_ActorKind", "[ActorKind] IN ('Admin', 'System', 'Worker', 'Guest', 'Customer')");
                         });
                 });
 
@@ -351,6 +459,11 @@ namespace Kemra.Api.Data.Migrations
                     b.Property<int>("Position")
                         .HasColumnType("int");
 
+                    b.Property<byte[]>("RowVersion")
+                        .IsConcurrencyToken()
+                        .ValueGeneratedOnAddOrUpdate()
+                        .HasColumnType("rowversion");
+
                     b.Property<bool>("ShowOnHome")
                         .HasColumnType("bit");
 
@@ -405,6 +518,11 @@ namespace Kemra.Api.Data.Migrations
                     b.Property<int>("Position")
                         .HasColumnType("int");
 
+                    b.Property<byte[]>("RowVersion")
+                        .IsConcurrencyToken()
+                        .ValueGeneratedOnAddOrUpdate()
+                        .HasColumnType("rowversion");
+
                     b.Property<string>("Slug")
                         .IsRequired()
                         .HasMaxLength(128)
@@ -456,6 +574,11 @@ namespace Kemra.Api.Data.Migrations
                         .ValueGeneratedOnAdd()
                         .HasColumnType("decimal(18,2)")
                         .HasDefaultValue(0m);
+
+                    b.Property<byte[]>("RowVersion")
+                        .IsConcurrencyToken()
+                        .ValueGeneratedOnAddOrUpdate()
+                        .HasColumnType("rowversion");
 
                     b.Property<DateOnly?>("StartsAt")
                         .HasColumnType("date");
@@ -604,6 +727,85 @@ namespace Kemra.Api.Data.Migrations
                         .HasFilter("[BatchId] IS NOT NULL");
 
                     b.ToTable("InventoryMovements", (string)null);
+                });
+
+            modelBuilder.Entity("Kemra.Api.Models.JournalSourceEvent", b =>
+                {
+                    b.Property<int>("Id")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("int");
+
+                    SqlServerPropertyBuilderExtensions.UseIdentityColumn(b.Property<int>("Id"));
+
+                    b.Property<int>("Attempts")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("int")
+                        .HasDefaultValue(0);
+
+                    b.Property<Guid>("CorrelationId")
+                        .HasColumnType("uniqueidentifier");
+
+                    b.Property<DateTimeOffset>("CreatedAt")
+                        .HasColumnType("datetimeoffset");
+
+                    b.Property<string>("EventType")
+                        .IsRequired()
+                        .HasMaxLength(100)
+                        .HasColumnType("nvarchar(100)");
+
+                    b.Property<int?>("JournalId")
+                        .HasColumnType("int");
+
+                    b.Property<string>("LastErrorCode")
+                        .HasMaxLength(100)
+                        .HasColumnType("nvarchar(100)");
+
+                    b.Property<string>("PostingRuleCode")
+                        .IsRequired()
+                        .HasMaxLength(100)
+                        .HasColumnType("nvarchar(100)");
+
+                    b.Property<DateTimeOffset?>("ProcessedAt")
+                        .HasColumnType("datetimeoffset");
+
+                    b.Property<byte[]>("RowVersion")
+                        .IsConcurrencyToken()
+                        .ValueGeneratedOnAddOrUpdate()
+                        .HasColumnType("rowversion");
+
+                    b.Property<long>("SequenceNo")
+                        .HasColumnType("bigint");
+
+                    b.Property<string>("SourceId")
+                        .IsRequired()
+                        .HasMaxLength(64)
+                        .HasColumnType("nvarchar(64)");
+
+                    b.Property<string>("SourceType")
+                        .IsRequired()
+                        .HasMaxLength(100)
+                        .HasColumnType("nvarchar(100)");
+
+                    b.Property<string>("Status")
+                        .IsRequired()
+                        .HasMaxLength(20)
+                        .HasColumnType("nvarchar(20)");
+
+                    b.HasKey("Id");
+
+                    b.HasIndex("JournalId")
+                        .IsUnique()
+                        .HasDatabaseName("IX_JournalSourceEvents_JournalId")
+                        .HasFilter("[JournalId] IS NOT NULL");
+
+                    b.HasIndex("SourceType", "SourceId", "EventType", "PostingRuleCode", "SequenceNo")
+                        .IsUnique()
+                        .HasDatabaseName("IX_JournalSourceEvents_SourceIdentity");
+
+                    b.ToTable("JournalSourceEvents", null, t =>
+                        {
+                            t.HasCheckConstraint("CK_JournalSourceEvents_Attempts_NonNegative", "[Attempts] >= 0");
+                        });
                 });
 
             modelBuilder.Entity("Kemra.Api.Models.MediaAsset", b =>
@@ -756,6 +958,9 @@ namespace Kemra.Api.Data.Migrations
                         .HasColumnType("datetimeoffset");
 
                     b.HasKey("Id");
+
+                    b.HasIndex("CreatedAt")
+                        .HasDatabaseName("IX_Orders_CreatedAt");
 
                     b.HasIndex("DiscountId")
                         .HasDatabaseName("IX_Orders_DiscountId");
@@ -957,6 +1162,95 @@ namespace Kemra.Api.Data.Migrations
                             t.HasCheckConstraint("CK_OrderItems_Quantity_Positive", "[Quantity] > 0");
 
                             t.HasCheckConstraint("CK_OrderItems_UnitPriceSnapshot_NonNegative", "[UnitPriceSnapshot] >= 0");
+                        });
+                });
+
+            modelBuilder.Entity("Kemra.Api.Models.OutboxMessage", b =>
+                {
+                    b.Property<int>("Id")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("int");
+
+                    SqlServerPropertyBuilderExtensions.UseIdentityColumn(b.Property<int>("Id"));
+
+                    b.Property<string>("AggregateId")
+                        .IsRequired()
+                        .HasMaxLength(64)
+                        .HasColumnType("nvarchar(64)");
+
+                    b.Property<long?>("AggregateSequence")
+                        .HasColumnType("bigint");
+
+                    b.Property<string>("AggregateType")
+                        .IsRequired()
+                        .HasMaxLength(100)
+                        .HasColumnType("nvarchar(100)");
+
+                    b.Property<int>("Attempts")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("int")
+                        .HasDefaultValue(0);
+
+                    b.Property<Guid>("CorrelationId")
+                        .HasColumnType("uniqueidentifier");
+
+                    b.Property<DateTimeOffset>("CreatedAt")
+                        .HasColumnType("datetimeoffset");
+
+                    b.Property<string>("EventType")
+                        .IsRequired()
+                        .HasMaxLength(100)
+                        .HasColumnType("nvarchar(100)");
+
+                    b.Property<string>("IdempotencyKey")
+                        .IsRequired()
+                        .HasMaxLength(200)
+                        .HasColumnType("nvarchar(200)");
+
+                    b.Property<string>("LastErrorCode")
+                        .HasMaxLength(100)
+                        .HasColumnType("nvarchar(100)");
+
+                    b.Property<DateTimeOffset?>("LeaseExpiresAt")
+                        .HasColumnType("datetimeoffset");
+
+                    b.Property<DateTimeOffset?>("NextRetryAt")
+                        .HasColumnType("datetimeoffset");
+
+                    b.Property<string>("PayloadJson")
+                        .IsRequired()
+                        .HasColumnType("nvarchar(max)");
+
+                    b.Property<DateTimeOffset?>("ProcessedAt")
+                        .HasColumnType("datetimeoffset");
+
+                    b.Property<byte[]>("RowVersion")
+                        .IsConcurrencyToken()
+                        .ValueGeneratedOnAddOrUpdate()
+                        .HasColumnType("rowversion");
+
+                    b.Property<string>("Status")
+                        .IsRequired()
+                        .HasMaxLength(20)
+                        .HasColumnType("nvarchar(20)");
+
+                    b.HasKey("Id");
+
+                    b.HasIndex("IdempotencyKey")
+                        .IsUnique()
+                        .HasDatabaseName("IX_OutboxMessages_IdempotencyKey");
+
+                    b.HasIndex("AggregateType", "AggregateId", "AggregateSequence")
+                        .IsUnique()
+                        .HasDatabaseName("IX_OutboxMessages_Aggregate_Sequence")
+                        .HasFilter("[AggregateSequence] IS NOT NULL");
+
+                    b.HasIndex("Status", "NextRetryAt", "LeaseExpiresAt")
+                        .HasDatabaseName("IX_OutboxMessages_Polling");
+
+                    b.ToTable("OutboxMessages", null, t =>
+                        {
+                            t.HasCheckConstraint("CK_OutboxMessages_Attempts_NonNegative", "[Attempts] >= 0");
                         });
                 });
 
@@ -1221,6 +1515,11 @@ namespace Kemra.Api.Data.Migrations
                         .HasColumnType("int")
                         .HasDefaultValue(4);
 
+                    b.Property<byte[]>("RowVersion")
+                        .IsConcurrencyToken()
+                        .ValueGeneratedOnAddOrUpdate()
+                        .HasColumnType("rowversion");
+
                     b.Property<string>("SupportEmail")
                         .IsRequired()
                         .HasMaxLength(256)
@@ -1281,6 +1580,11 @@ namespace Kemra.Api.Data.Migrations
 
                     b.Property<int>("ProductId")
                         .HasColumnType("int");
+
+                    b.Property<byte[]>("RowVersion")
+                        .IsConcurrencyToken()
+                        .ValueGeneratedOnAddOrUpdate()
+                        .HasColumnType("rowversion");
 
                     b.Property<string>("Sku")
                         .HasMaxLength(128)
@@ -1439,6 +1743,41 @@ namespace Kemra.Api.Data.Migrations
                     b.ToTable("AspNetUserTokens", (string)null);
                 });
 
+            modelBuilder.Entity("Kemra.Api.Models.ApplicationUser", b =>
+                {
+                    b.HasOne("Kemra.Api.Models.ApplicationUser", null)
+                        .WithMany()
+                        .HasForeignKey("CreatedByAdminUserId")
+                        .OnDelete(DeleteBehavior.Restrict);
+
+                    b.HasOne("Kemra.Api.Models.ApplicationUser", null)
+                        .WithMany()
+                        .HasForeignKey("DisabledByAdminUserId")
+                        .OnDelete(DeleteBehavior.Restrict);
+
+                    b.HasOne("Kemra.Api.Models.ApplicationUser", null)
+                        .WithMany()
+                        .HasForeignKey("EnabledByAdminUserId")
+                        .OnDelete(DeleteBehavior.Restrict);
+                });
+
+            modelBuilder.Entity("Kemra.Api.Models.AuditLog", b =>
+                {
+                    b.HasOne("Kemra.Api.Models.ApplicationUser", "AdminUser")
+                        .WithMany()
+                        .HasForeignKey("AdminUserId")
+                        .OnDelete(DeleteBehavior.Restrict);
+
+                    b.HasOne("Kemra.Api.Models.OutboxMessage", "SourceOutboxMessage")
+                        .WithMany()
+                        .HasForeignKey("SourceOutboxMessageId")
+                        .OnDelete(DeleteBehavior.Restrict);
+
+                    b.Navigation("AdminUser");
+
+                    b.Navigation("SourceOutboxMessage");
+                });
+
             modelBuilder.Entity("Kemra.Api.Models.Banner", b =>
                 {
                     b.HasOne("Kemra.Api.Models.Category", "Category")
@@ -1540,6 +1879,16 @@ namespace Kemra.Api.Data.Migrations
                     b.Navigation("Order");
 
                     b.Navigation("User");
+                });
+
+            modelBuilder.Entity("Kemra.Api.Models.Order", b =>
+                {
+                    b.HasOne("Kemra.Api.Models.Discount", "Discount")
+                        .WithMany()
+                        .HasForeignKey("DiscountId")
+                        .OnDelete(DeleteBehavior.Restrict);
+
+                    b.Navigation("Discount");
                 });
 
             modelBuilder.Entity("Kemra.Api.Models.OrderCustomerSnapshot", b =>
@@ -1782,14 +2131,7 @@ namespace Kemra.Api.Data.Migrations
 
             modelBuilder.Entity("Kemra.Api.Models.Order", b =>
                 {
-                    b.HasOne("Kemra.Api.Models.Discount", "Discount")
-                        .WithMany()
-                        .HasForeignKey("DiscountId")
-                        .OnDelete(DeleteBehavior.Restrict);
-
                     b.Navigation("CustomerSnapshot");
-
-                    b.Navigation("Discount");
 
                     b.Navigation("Events");
 

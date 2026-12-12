@@ -21,7 +21,7 @@ public static class StoreSettingsModelChecks
         "TenantId", "StoreId", "MultiStore", "IsMultiStore",
         "PaymentGateway", "PaymentProvider", "PaymentMethod",
         "ApiKey", "Secret", "Secrets", "EnvironmentSecret",
-        "RowVersion", "CreatedAt", "UpdatedAt", "Available", "SocialLinks"
+        "CreatedAt", "UpdatedAt", "Available", "SocialLinks"
     ];
 
     public static async Task RunAsync(Func<string, Func<Task<bool>>, Task> checkAsync)
@@ -124,7 +124,8 @@ public static class StoreSettingsModelChecks
                 .Select(property => property.Name)
                 .ToArray();
 
-            return Task.FromResult(ForbiddenFields.All(name => !propertyNames.Contains(name, StringComparer.Ordinal)));
+            return Task.FromResult(ForbiddenFields.All(name => !propertyNames.Contains(name, StringComparer.Ordinal))
+                && propertyNames.Contains("RowVersion", StringComparer.Ordinal));
         });
 
         await checkAsync("AddStoreSettings migration creates and drops only StoreSettings with the expected schema and no data", () =>
@@ -173,7 +174,8 @@ public static class StoreSettingsModelChecks
                 ".HasMaxLength(220)",
                 ".HasMaxLength(2048)",
                 "CK_StoreSettings_Singleton",
-                "CK_StoreSettings_LowStockThreshold"
+                "CK_StoreSettings_LowStockThreshold",
+                "b.Property<byte[]>(\"RowVersion\")"
             ];
 
             string[] forbiddenMigrationTokens =

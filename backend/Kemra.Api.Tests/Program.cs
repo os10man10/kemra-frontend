@@ -705,6 +705,7 @@ await CatalogModelChecks.RunAsync(CheckAsync);
 await CatalogModelChecks.RunHierarchyAsync(CheckAsync);
 await InventoryModelChecks.RunAsync(CheckAsync);
 await OrderModelChecks.RunAsync(CheckAsync);
+await FoundationPrepModelChecks.RunAsync(CheckAsync);
 await IdentityModelChecks.RunAsync(CheckAsync);
 await BannerModelChecks.RunAsync(CheckAsync);
 await StoreSettingsModelChecks.RunAsync(CheckAsync);

@@ -37,6 +37,43 @@ public static class AuthEndpointChecks
         Func<string, Func<Task<bool>>, Task> checkAsync,
         Func<string, Func<WebApplication, HttpClient, Task>, Action<WebApplication>?, Task> withAppAsync)
     {
+        // WP4: lifecycle disable writes its audit row in the same operation, with a safe
+        // payload (no password, hash, or security stamp). EF InMemory context + persisted
+        // in-memory identity store; no SQL is contacted.
+        await checkAsync("WP4 audit: DisableAsync writes AdminUserDisabled with actor/target and no secrets", async () =>
+        {
+            var store = new TestPersistedIdentityStore();
+            var actorSeed = store.SeedOwner("actor@example.test", "NotARealPassword1!");
+            var targetSeed = store.SeedOwner("target@example.test", "NotARealPassword1!");
+            var options = new DbContextOptionsBuilder<KemraDbContext>()
+                .UseInMemoryDatabase("kemra-audit-tests-" + Guid.NewGuid().ToString("N"))
+                .ConfigureWarnings(w => w.Ignore(Microsoft.EntityFrameworkCore.Diagnostics.InMemoryEventId.TransactionIgnoredWarning))
+                .Options;
+            await using var db = new KemraDbContext(options);
+            var userManager = new UserManager<ApplicationUser>(
+                store.Users, Options.Create(new IdentityOptions()), new PasswordHasher<ApplicationUser>(),
+                [], [], new UpperInvariantLookupNormalizer(), new IdentityErrorDescriber(),
+                null!, NullLogger<UserManager<ApplicationUser>>.Instance);
+            var roleManager = new RoleManager<ApplicationRole>(
+                store.Roles, [], new UpperInvariantLookupNormalizer(), new IdentityErrorDescriber(),
+                NullLogger<RoleManager<ApplicationRole>>.Instance);
+            var lifecycle = new AdminAccountLifecycleService(userManager, roleManager, db);
+            var actor = await userManager.FindByIdAsync(actorSeed.Id.ToString());
+            var result = actor is null ? null : await lifecycle.DisableAsync(actor, targetSeed.Id);
+            var row = await db.AuditLogs.AsNoTracking().SingleOrDefaultAsync();
+            return result is { Success: true }
+                && row is not null
+                && row.Action == "AdminUserDisabled"
+                && row.ActorKind == "Admin"
+                && row.AdminUserId == actorSeed.Id
+                && row.EntityType == "AdminUser"
+                && row.EntityId == targetSeed.Id.ToString()
+                && row.AfterJson is not null
+                && !row.AfterJson.Contains("NotARealPassword1!", StringComparison.Ordinal)
+                && (targetSeed.PasswordHash is null || !row.AfterJson.Contains(targetSeed.PasswordHash, StringComparison.Ordinal))
+                && (targetSeed.SecurityStamp is null || !row.AfterJson.Contains(targetSeed.SecurityStamp, StringComparison.Ordinal));
+        });
+
         await withAppAsync("Development", async (app, client) =>
         {
             using var cookies = CreateCookieClient(client);
@@ -219,7 +256,15 @@ public static class AuthEndpointChecks
                     BannerEndpoints.AdminBannersRoute + "/",
                     BannerEndpoints.BannerByIdRoute,
                     BannerEndpoints.BannerByIdRoute,
-                    BannerEndpoints.BannerByIdRoute
+                    BannerEndpoints.BannerByIdRoute,
+                    // Admin user management (PH02 Batch 4): list + create share the route.
+                    AdminUsersEndpoints.UsersRoute + "/",
+                    AdminUsersEndpoints.UsersRoute + "/",
+                    AdminUsersEndpoints.UsersRoute + "/{id:int}/disable",
+                    AdminUsersEndpoints.UsersRoute + "/{id:int}/enable",
+                    AdminUsersEndpoints.UsersRoute + "/{id:int}/roles",
+                    AdminUsersEndpoints.UsersRoute + "/roles/permissions",
+                    AdminUsersEndpoints.UsersRoute + "/roles/permissions/revoke"
                 ];
                 Array.Sort(expected, StringComparer.Ordinal);
 
@@ -331,7 +376,11 @@ public static class AuthEndpointChecks
             var roleManager = new RoleManager<ApplicationRole>(
                 store.Roles, [], new UpperInvariantLookupNormalizer(), new IdentityErrorDescriber(),
                 NullLogger<RoleManager<ApplicationRole>>.Instance);
-            var lifecycle = new AdminAccountLifecycleService(userManager, roleManager);
+            var lifecycleDb = new KemraDbContext(new DbContextOptionsBuilder<KemraDbContext>()
+                .UseInMemoryDatabase("kemra-auth-lifecycle-" + Guid.NewGuid().ToString("N"))
+                .ConfigureWarnings(w => w.Ignore(Microsoft.EntityFrameworkCore.Diagnostics.InMemoryEventId.TransactionIgnoredWarning))
+                .Options);
+            var lifecycle = new AdminAccountLifecycleService(userManager, roleManager, lifecycleDb);
             var actor = await userManager.FindByIdAsync(actorSeed.Id.ToString());
             var disableResult = actor is null ? null : await lifecycle.DisableAsync(actor, 1);
 
@@ -363,6 +412,32 @@ public static class AuthEndpointChecks
                     && relogin.StatusCode == HttpStatusCode.OK
                     && sessionAfterRelogin.StatusCode == HttpStatusCode.OK));
         }, seedViewer: false);
+
+        // WP2: a permissioned non-Owner admin can probe the session and log out through
+        // the real login endpoint (login gate admits holders of any stored permission).
+        await WithInMemoryOwnerAppAsync(async (cookies, store) =>
+        {
+            var viewerRole = store.Roles.Roles.First(r => r.Name == "Viewer");
+            store.Roles.RoleClaims.Add((viewerRole.Id, new Claim(AdminPermissions.ClaimType, AdminPermissions.CatalogRead)));
+            var token = await GetCsrfTokenAsync(cookies);
+            using var loginReq = new HttpRequestMessage(HttpMethod.Post, AuthEndpoints.LoginRoute)
+            {
+                Content = JsonContent.Create(new { email = "viewer@example.test", password = "NotARealPassword1!" })
+            };
+            loginReq.Headers.Add(AuthEndpoints.CsrfHeaderName, token);
+            var login = await cookies.SendAsync(loginReq);
+            var session = await cookies.GetAsync(AuthEndpoints.SessionRoute);
+            var logoutToken = await GetCsrfTokenAsync(cookies);
+            using var logoutReq = new HttpRequestMessage(HttpMethod.Post, AuthEndpoints.LogoutRoute);
+            logoutReq.Headers.Add(AuthEndpoints.CsrfHeaderName, logoutToken);
+            var logout = await cookies.SendAsync(logoutReq);
+            var afterLogout = await cookies.GetAsync(AuthEndpoints.SessionRoute);
+            await checkAsync("WP2: permissioned non-Owner can probe session and log out", () =>
+                Task.FromResult(login.StatusCode == HttpStatusCode.OK
+                    && session.StatusCode == HttpStatusCode.OK
+                    && logout.StatusCode == HttpStatusCode.OK
+                    && afterLogout.StatusCode == HttpStatusCode.Unauthorized));
+        }, seedViewer: true);
 
         await WithInMemoryOwnerAppAsync(async (cookies, _) =>
         {
@@ -679,6 +754,13 @@ await checkAsync("A rejected role check issues no authentication cookie", async 
                     services.AddSingleton<IRoleStore<ApplicationRole>>(store.Roles);
                     services.RemoveAll<IRoleClaimStore<ApplicationRole>>();
                     services.AddSingleton<IRoleClaimStore<ApplicationRole>>(store.Roles);
+                    // Audit writers persist through KemraDbContext; swap its SQL registration
+                    // for an EF InMemory context so lifecycle endpoints never open SQL here.
+                    services.RemoveAll<DbContextOptions<KemraDbContext>>();
+                    services.RemoveAll<IDbContextOptionsConfiguration<KemraDbContext>>();
+                    services.AddDbContext<KemraDbContext>(options =>
+                        options.UseInMemoryDatabase("kemra-auth-tests-" + Guid.NewGuid().ToString("N"))
+                            .ConfigureWarnings(w => w.Ignore(Microsoft.EntityFrameworkCore.Diagnostics.InMemoryEventId.TransactionIgnoredWarning)));
                 },
                 webHost => TestHttpsCertificate.ConfigureKestrel(webHost, testCertificate));
 

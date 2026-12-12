@@ -28,7 +28,7 @@ public static class StoreSettingsEndpoints
         .WithTags("StoreSettings")
         .Produces<PublicStoreSettingsDto>(StatusCodes.Status200OK);
 
-        var admin = endpoints.MapAdminGroup(AdminRelativeRoute);
+        var admin = endpoints.MapAdminGroup(AdminRelativeRoute, AdminPermissions.StoreSettingsRead, AdminPermissions.StoreSettingsWrite);
 
         admin.MapGet("", async (KemraDbContext db, CancellationToken cancellationToken) =>
         {

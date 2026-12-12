@@ -32,4 +32,7 @@ public sealed class Category
     public ICollection<Category> Children { get; set; } = new List<Category>();
 
     public ICollection<Product> Products { get; set; } = new List<Product>();
+
+    /// <summary>SQL Server rowversion concurrency token.</summary>
+    public byte[]? RowVersion { get; set; }
 }

@@ -129,7 +129,13 @@ public sealed class InMemoryUserStore :
     public Task SetUserNameAsync(ApplicationUser user, string? userName, CancellationToken ct) { user.UserName = userName; return Task.CompletedTask; }
     public Task<string?> GetNormalizedUserNameAsync(ApplicationUser user, CancellationToken ct) => Task.FromResult(user.NormalizedUserName);
     public Task SetNormalizedUserNameAsync(ApplicationUser user, string? normalizedName, CancellationToken ct) { user.NormalizedUserName = normalizedName; return Task.CompletedTask; }
-    public Task<IdentityResult> CreateAsync(ApplicationUser user, CancellationToken ct) { Users.Add(user); return Task.FromResult(IdentityResult.Success); }
+    public Task<IdentityResult> CreateAsync(ApplicationUser user, CancellationToken ct)
+    {
+        // Simulate a database identity column: EF/SQL Server generates the key on insert,
+        // so a caller-created user with Id 0 must receive the next id here.
+        if (user.Id == 0) { user.Id = Users.Count == 0 ? 1 : Users.Max(u => u.Id) + 1; }
+        Users.Add(user); return Task.FromResult(IdentityResult.Success);
+    }
     public Task<IdentityResult> UpdateAsync(ApplicationUser user, CancellationToken ct)
     {
         // Stored object is shared by reference; mutations applied by UserManager are already visible.
@@ -258,7 +264,11 @@ public sealed class InMemoryRoleStore : IRoleStore<ApplicationRole>, IRoleClaimS
 
     public ApplicationRole? FindByNormalizedName(string normalizedName) => Roles.FirstOrDefault(r => r.NormalizedName == normalizedName);
 
-    public Task<IdentityResult> CreateAsync(ApplicationRole role, CancellationToken ct) { Roles.Add(role); return Task.FromResult(IdentityResult.Success); }
+    public Task<IdentityResult> CreateAsync(ApplicationRole role, CancellationToken ct)
+    {
+        if (role.Id == 0) { role.Id = Roles.Count == 0 ? 1 : Roles.Max(r => r.Id) + 1; }
+        Roles.Add(role); return Task.FromResult(IdentityResult.Success);
+    }
     public Task<IdentityResult> UpdateAsync(ApplicationRole role, CancellationToken ct) => Task.FromResult(IdentityResult.Success);
     public Task<IdentityResult> DeleteAsync(ApplicationRole role, CancellationToken ct) { Roles.RemoveAll(r => r.Id == role.Id); RoleClaims.RemoveAll(x => x.RoleId == role.Id); return Task.FromResult(IdentityResult.Success); }
     public Task<string> GetRoleIdAsync(ApplicationRole role, CancellationToken ct) => Task.FromResult(role.Id.ToString());

@@ -15,7 +15,7 @@ public sealed record AdminMediaUpdateRequest(string? AltText);
 public sealed record AdminMediaListDto(IReadOnlyList<AdminMediaDto> Items, int Page, int PageSize, int Total, int TotalPages);
 
 /// <summary>
-/// Media library + secure upload. Admin operations Owner-only + CSRF + no-store. Binary bytes
+/// Media library + secure upload. Admin operations require media permissions (Owner bypass) + CSRF + no-store. Binary bytes
 /// stored by <see cref="IMediaStorageProvider"/>, never in DB; server-generated keys; safe
 /// public retrieval; deletion blocked when referenced by any product image, category,
 /// collection or banner (primary or poster media); no external provider assumed.
@@ -34,8 +34,8 @@ public static class MediaEndpoints
     public static IEndpointRouteBuilder MapMediaEndpoints(this IEndpointRouteBuilder endpoints)
     {
         var admin = endpoints.MapGroup(AdminRoute)
-            .RequireAuthorization(AdminPolicies.OwnerOnly)
-            .RequireCsrf();
+            .RequireCsrf()
+            .RequireReadWriteAuthorization(AdminPermissions.MediaRead, AdminPermissions.MediaWrite);
 
         admin.MapPost("", async (HttpRequest request, KemraDbContext db, IMediaStorageProvider storage, Microsoft.Extensions.Options.IOptions<MediaStorageOptions> opts, CancellationToken ct) =>
         {

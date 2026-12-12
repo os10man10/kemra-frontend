@@ -55,12 +55,13 @@ public static class AuthEndpoints
         })
         .WithName("GetAdminCsrfToken")
         .WithTags("AdminAuth")
-        .Produces<CsrfTokenResponse>(StatusCodes.Status200OK);
+        .Produces<CsrfTokenResponse>(StatusCodes.Status200OK)
 
         endpoints.MapPost(LoginRoute, async (
             LoginRequest request,
             SignInManager<ApplicationUser> signInManager,
             UserManager<ApplicationUser> userManager,
+            RoleManager<ApplicationRole> roleManager,
             IPasswordHasher<ApplicationUser> passwordHasher) =>
         {
             if (string.IsNullOrWhiteSpace(request.Email) || string.IsNullOrEmpty(request.Password))
@@ -80,7 +81,7 @@ public static class AuthEndpoints
                     return InvalidCredentials();
                 }
 
-                return await SignInOwnerAsync(signInManager, userManager, user, request.Password);
+                return await SignInOwnerAsync(signInManager, userManager, user, request.Password, roleManager);
             }
             catch (Exception)
             {
@@ -129,7 +130,7 @@ public static class AuthEndpoints
                 return AuthenticationUnavailable();
             }
         })
-        .RequireAuthorization(AdminPolicies.OwnerOnly)
+        .RequireAuthorization()
         .RequireCsrf()
         .WithName("AdminLogout")
         .WithTags("AdminAuth")
@@ -141,7 +142,7 @@ public static class AuthEndpoints
 
         endpoints.MapGet(SessionRoute, () =>
             Results.Ok(new SessionResponse(true)))
-            .RequireAuthorization(AdminPolicies.OwnerOnly)
+            .RequireAuthorization()
             .WithName("GetAdminSession")
             .WithTags("AdminAuth")
             .Produces<SessionResponse>(StatusCodes.Status200OK)
@@ -152,15 +153,19 @@ public static class AuthEndpoints
     }
 
     /// <summary>
-    /// Checks password and lockout first, then the Owner role, and only then writes the
-    /// authentication cookie. Every rejection returns the same generic failure so unknown
-    /// emails, wrong passwords, locked accounts and non-Owners are indistinguishable.
+    /// Checks password and lockout first, then admin access (Owner role, or at least one
+    /// currently stored permission claim on the user or one of its roles), and only then
+    /// writes the authentication cookie. Every rejection returns the same generic failure
+    /// so unknown emails, wrong passwords, locked accounts and non-admins are indistinguishable.
+    /// The optional <paramref name="roleManager"/> keeps existing test callers source-compatible;
+    /// production login always passes it so role permission claims are honored.
     /// </summary>
     public static async Task<IResult> SignInOwnerAsync(
         SignInManager<ApplicationUser> signInManager,
         UserManager<ApplicationUser> userManager,
         ApplicationUser user,
-        string password)
+        string password,
+        RoleManager<ApplicationRole>? roleManager = null)
     {
         var passwordCheck = await signInManager.CheckPasswordSignInAsync(
             user, password, lockoutOnFailure: true);
@@ -169,7 +174,14 @@ public static class AuthEndpoints
             return InvalidCredentials();
         }
 
-        if (!await userManager.IsInRoleAsync(user, AdminRoles.Owner))
+        // Disabled accounts are indistinguishable from every other rejection (generic 401).
+        if (!user.IsEnabled)
+        {
+            return InvalidCredentials();
+        }
+
+        if (!await userManager.IsInRoleAsync(user, AdminRoles.Owner)
+            && !await PermissionClaimChecks.HasAnyPermissionAsync(user, userManager, roleManager))
         {
             return InvalidCredentials();
         }

@@ -15,7 +15,7 @@ using Microsoft.Net.Http.Headers;
 
 namespace Kemra.Api.Endpoints;
 
-/// <summary>Admin catalog endpoints guarded by the Owner-only policy.</summary>
+/// <summary>Admin catalog endpoints guarded by per-module permission policies (Owner bypasses centrally) plus CSRF.</summary>
 public static class AdminCatalogEndpoints
 {
     public const string AdminCatalogGroupRoute = "/api/v1/admin/catalog";
@@ -97,12 +97,12 @@ public static class AdminCatalogEndpoints
 
     public static IEndpointRouteBuilder MapAdminCatalogEndpoints(this IEndpointRouteBuilder endpoints)
     {
-        // MapAdminGroup applies AdminOwnerOnly plus the marked CSRF filter once. The final
+        // MapAdminGroup applies the module permission policy plus the marked CSRF filter once. The final
         // route remains /api/v1/admin/catalog/categories for both GET and POST.
         var catalog = endpoints.MapAdminGroup(
-            AdminCatalogGroupRoute[AdminEndpointGroups.AdminPrefix.Length..]);
-        var orders = endpoints.MapAdminGroup("/orders");
-        var discounts = endpoints.MapAdminGroup("/discounts");
+            AdminCatalogGroupRoute[AdminEndpointGroups.AdminPrefix.Length..], AdminPermissions.CatalogRead, AdminPermissions.CatalogWrite);
+        var orders = endpoints.MapAdminGroup("/orders", AdminPermissions.OrdersRead, AdminPermissions.OrdersUpdate);
+        var discounts = endpoints.MapAdminGroup("/discounts", AdminPermissions.DiscountsRead, AdminPermissions.DiscountsWrite);
 
         discounts.MapGet("", async (KemraDbContext db, CancellationToken cancellationToken) =>
         {

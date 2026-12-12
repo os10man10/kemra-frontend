@@ -31,7 +31,15 @@ public static class AdminOwnerSessionValidator
                 return;
             }
 
-            if (!await userManager.IsInRoleAsync(session.User, AdminRoles.Owner))
+            var roleManager = services.GetService<RoleManager<ApplicationRole>>();
+            var isOwner = await userManager.IsInRoleAsync(session.User, AdminRoles.Owner);
+            var permissionClaims = await PermissionClaimChecks.GetPermissionClaimsAsync(
+                session.User, userManager, roleManager);
+
+            // Owner keeps full access; any other admin needs at least one currently stored
+            // permission claim. Revoking the last permission therefore revokes the session
+            // on the very next request (fail closed via the catch below / RejectAsync).
+            if (!isOwner && permissionClaims.Count == 0)
             {
                 await RejectAsync(context);
                 return;
@@ -42,6 +50,23 @@ public static class AdminOwnerSessionValidator
             // If reconstruction fails, the catch below rejects the principal (fail closed).
             var principalFactory = services.GetRequiredService<IUserClaimsPrincipalFactory<ApplicationUser>>();
             var refreshedPrincipal = await principalFactory.CreateAsync(session.User);
+
+            // The default principal factory does not surface role permission claims, so add the
+            // freshly read catalog permissions explicitly (deduplicated) for the policy handler.
+            var primaryIdentity = refreshedPrincipal.Identities.FirstOrDefault();
+            if (primaryIdentity is not null)
+            {
+                foreach (var claim in permissionClaims)
+                {
+                    if (!primaryIdentity.HasClaim(existing =>
+                        string.Equals(existing.Type, claim.Type, StringComparison.OrdinalIgnoreCase)
+                        && string.Equals(existing.Value, claim.Value, StringComparison.OrdinalIgnoreCase)))
+                    {
+                        primaryIdentity.AddClaim(claim);
+                    }
+                }
+            }
+
             context.ReplacePrincipal(refreshedPrincipal);
             context.ShouldRenew = true;
         }
@@ -106,7 +131,13 @@ public static class AdminOwnerSessionValidator
             return (false, null);
         }
 
-        // No custom disabled flag exists; Identity lockout is the current disabled/locked-out state.
+        // PH02 Batch 4: an administratively disabled account loses its session immediately,
+        // independently of lockout state. Identity lockout remains the failed-login state.
+        if (!user.IsEnabled)
+        {
+            return (false, null);
+        }
+
         if (user.LockoutEnabled && await userManager.IsLockedOutAsync(user))
         {
             return (false, null);
