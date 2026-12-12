@@ -47,12 +47,60 @@ public static class KemraApi
     /// <summary>Admin session lifetime. Sliding renewal is enabled so an active owner is not logged out mid-task.</summary>
     public static readonly TimeSpan AdminSessionLifetime = TimeSpan.FromHours(8);
 
+    /// <summary>
+    /// Registers the SQL Server DbContext. Shared by the web pipeline and the
+    /// production Owner-provisioning CLI so both use identical provider configuration.
+    /// Registering services never opens a connection.
+    /// </summary>
+    public static IServiceCollection AddKemraDatabase(IServiceCollection services, string connectionString)
+    {
+        services.AddDbContext<KemraDbContext>(options =>
+        {
+            options.UseSqlServer(connectionString);
+        });
+        return services;
+    }
+
+    /// <summary>
+    /// Registers Identity stores, password/lockout policy and stamp validation.
+    /// Shared by the web pipeline and the production Owner-provisioning CLI so the
+    /// provisioning command enforces exactly the same policy as runtime sign-in.
+    /// </summary>
+    public static IServiceCollection ConfigureKemraIdentity(IServiceCollection services)
+    {
+        // Framework security-stamp revalidation supplements (and does not replace) Kemra's
+        // per-request user/lockout/Owner/stamp checks. Revalidate changed stamps periodically;
+        // a short interval bounds how long an already-open cookie can retain stale claims.
+        services.TryAddScoped<ISecurityStampValidator, SecurityStampValidator<ApplicationUser>>();
+        services.Configure<SecurityStampValidatorOptions>(options =>
+        {
+            options.ValidationInterval = TimeSpan.FromMinutes(5);
+        });
+
+        services
+            .AddIdentityCore<ApplicationUser>(options =>
+            {
+                // Lockout is enforced by SignInManager when lockoutOnFailure is true.
+                options.Lockout.AllowedForNewUsers = true;
+                options.Lockout.MaxFailedAccessAttempts = 5;
+                options.Lockout.DefaultLockoutTimeSpan = TimeSpan.FromMinutes(5);
+                options.Password.RequiredLength = AdminPasswordMinimumLength;
+            })
+            .AddRoles<ApplicationRole>()
+            .AddEntityFrameworkStores<KemraDbContext>()
+            .AddSignInManager();
+        return services;
+    }
+
     public static WebApplication CreateApp(
         string[] args,
         Action<IServiceCollection>? configureServices = null,
         Action<IWebHostBuilder>? configureWebHost = null)
     {
         var builder = WebApplication.CreateBuilder(args);
+        // Global request-body ceiling for JSON/admin endpoints; the media upload route
+        // raises its own explicit per-endpoint limit (52 MiB) via request-size attributes.
+        builder.WebHost.ConfigureKestrel(options => options.Limits.MaxRequestBodySize = 2 * 1024 * 1024);
         configureWebHost?.Invoke(builder.WebHost);
 
         if (builder.Environment.IsProduction())
@@ -97,10 +145,7 @@ public static class KemraApi
                     : "ConnectionStrings:Kemra must be explicitly configured; no fallback connection string is used.");
         }
 
-        builder.Services.AddDbContext<KemraDbContext>(options =>
-        {
-            options.UseSqlServer(kemraConnectionString);
-        });
+        AddKemraDatabase(builder.Services, kemraConnectionString);
 
         builder.Services.AddScoped<IDatabaseReadinessProbe, KemraDatabaseReadinessProbe>();
 
@@ -134,24 +179,7 @@ public static class KemraApi
         // Framework security-stamp revalidation supplements (and does not replace) Kemra's
         // per-request user/lockout/Owner/stamp checks. Revalidate changed stamps periodically;
         // a short interval bounds how long an already-open cookie can retain stale claims.
-        builder.Services.TryAddScoped<ISecurityStampValidator, SecurityStampValidator<ApplicationUser>>();
-        builder.Services.Configure<SecurityStampValidatorOptions>(options =>
-        {
-            options.ValidationInterval = TimeSpan.FromMinutes(5);
-        });
-
-        builder.Services
-            .AddIdentityCore<ApplicationUser>(options =>
-            {
-                // Lockout is enforced by SignInManager when lockoutOnFailure is true.
-                options.Lockout.AllowedForNewUsers = true;
-                options.Lockout.MaxFailedAccessAttempts = 5;
-                options.Lockout.DefaultLockoutTimeSpan = TimeSpan.FromMinutes(5);
-                options.Password.RequiredLength = AdminPasswordMinimumLength;
-            })
-            .AddRoles<ApplicationRole>()
-            .AddEntityFrameworkStores<KemraDbContext>()
-            .AddSignInManager();
+        ConfigureKemraIdentity(builder.Services);
 
         // SignInManager defaults to IdentityConstants.ApplicationScheme, so the cookie and
         // the default authenticate/challenge/sign-in schemes must all use that same name.

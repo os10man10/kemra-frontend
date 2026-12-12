@@ -4,7 +4,10 @@ using System.Text;
 using Kemra.Api.Data;
 using Kemra.Api.Models;
 using Microsoft.AspNetCore.Identity;
+using Microsoft.Data.SqlClient;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.EntityFrameworkCore.Storage;
+using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
 
 namespace Kemra.Api;
@@ -14,6 +17,7 @@ public enum ProvisionCommandMode
 {
     Normal,
     Provision,
+    ProvisionProduction,
     Invalid
 }
 
@@ -34,6 +38,35 @@ public static class AdminOwnerProvisioning
 {
     public const string CommandArgument = "--provision-owner";
 
+    /// <summary>Production first-Owner provisioning switch. Distinct from the Development command so intent is unambiguous.</summary>
+    public const string ProductionCommandArgument = "--provision-owner-production";
+
+    /// <summary>Environment name required by the production command.</summary>
+    public const string RequiredProductionEnvironmentName = "Production";
+
+    /// <summary>Environment variable that must name the expected production database.</summary>
+    public const string ExpectedDatabaseNameVariable = "Provisioning__ExpectedDatabaseName";
+
+    /// <summary>Environment variable that must name the expected production data source.</summary>
+    public const string ExpectedDataSourceVariable = "Provisioning__ExpectedDataSource";
+
+    /// <summary>
+    /// SQL Server application-lock resource serializing first-Owner provisioning across
+    /// processes and machines. Acquired exclusively and transaction-owned inside the
+    /// provisioning transaction, so the lock, the no-Owner check and the creation are atomic.
+    /// </summary>
+    public const string FirstOwnerLockResource = "Kemra.FirstOwnerProvisioning";
+
+    /// <summary>Milliseconds a production provisioning attempt waits for the first-owner lock before failing closed.</summary>
+    public const int FirstOwnerLockTimeoutMilliseconds = 30000;
+
+    /// <summary>
+    /// Client command timeout (seconds) for the applock call only. Must stay clearly longer
+    /// than <see cref="FirstOwnerLockTimeoutMilliseconds"/> so the server-side lock timeout
+    /// result (rc=-1) returns cleanly instead of racing the client command timeout.
+    /// </summary>
+    public const int FirstOwnerLockCommandTimeoutSeconds = 45;
+
     /// <summary>The command is intentionally limited to the local development database.</summary>
     public const string RequiredEnvironmentName = "Development";
 
@@ -52,11 +85,17 @@ public static class AdminOwnerProvisioning
     public static ProvisionCommand ParseCommand(string[] args)
     {
         var attempted = args.Any(argument =>
-            argument.StartsWith(CommandArgument, StringComparison.Ordinal));
+            argument.StartsWith(CommandArgument, StringComparison.Ordinal)
+            || argument.StartsWith(ProductionCommandArgument, StringComparison.Ordinal));
 
         if (!attempted)
         {
             return new ProvisionCommand(ProvisionCommandMode.Normal, args, null);
+        }
+
+        if (args.Length == 1 && string.Equals(args[0], ProductionCommandArgument, StringComparison.Ordinal))
+        {
+            return new ProvisionCommand(ProvisionCommandMode.ProvisionProduction, [], null);
         }
 
         if (args.Length == 1 && string.Equals(args[0], CommandArgument, StringComparison.Ordinal))
@@ -91,6 +130,14 @@ public static class AdminOwnerProvisioning
 
     private static async Task<int> RunCoreAsync(ProvisionCommand command, IProvisioningConsole console)
     {
+        // Production provisioning runs on a minimal service set only: it must never boot
+        // the web pipeline (no HTTP server, hosts/OpenAPI checks, media storage, key
+        // directories or probe files) and never flips the environment to Development.
+        if (command.Mode == ProvisionCommandMode.ProvisionProduction)
+        {
+            return await RunProductionCoreAsync(console);
+        }
+
         await using var app = KemraApi.CreateApp(command.AppArguments);
         using var scope = app.Services.CreateScope();
 
@@ -136,9 +183,162 @@ public static class AdminOwnerProvisioning
         var users = scope.ServiceProvider.GetRequiredService<UserManager<ApplicationUser>>();
         var roles = scope.ServiceProvider.GetRequiredService<RoleManager<ApplicationRole>>();
 
-        var outcome = await ProvisionAsync(db, users, roles, request);
+        var outcome = await ProvisionAsync(db, users, roles, request, acquireDatabaseLock: false);
         console.WriteLine(outcome.Message);
         return outcome.Succeeded ? 0 : 3;
+    }
+
+    /// <summary>
+    /// Production first-Owner provisioning on a minimal service set (DbContext + Identity
+    /// only). Every gate is evaluated before any credential prompt and before any database
+    /// connection is opened: the environment must be explicitly Production, both expected
+    /// settings must be configured and match the configured connection's database and data
+    /// source, and input must be an interactive terminal. The web pipeline is never built,
+    /// so no HTTP server, host/OpenAPI checks, media storage, key directories or probe
+    /// files are involved, and the environment is never changed. Migrations are never run.
+    /// </summary>
+    private static async Task<int> RunProductionCoreAsync(IProvisioningConsole console)
+    {
+        var environmentName = Environment.GetEnvironmentVariable("ASPNETCORE_ENVIRONMENT")
+            ?? Environment.GetEnvironmentVariable("DOTNET_ENVIRONMENT");
+        var expectedDatabaseName = Environment.GetEnvironmentVariable(ExpectedDatabaseNameVariable);
+        var expectedDataSource = Environment.GetEnvironmentVariable(ExpectedDataSourceVariable);
+
+        var configuration = new ConfigurationBuilder().AddEnvironmentVariables().Build();
+        var connectionString = configuration.GetConnectionString("Kemra");
+
+        string? actualDatabaseName = null;
+        string? actualDataSource = null;
+        if (!string.IsNullOrWhiteSpace(connectionString))
+        {
+            // Parsing the builder opens no connection; the database is touched only
+            // inside the provisioning transaction after every gate has passed.
+            var builder = new SqlConnectionStringBuilder(connectionString);
+            actualDatabaseName = builder.InitialCatalog;
+            actualDataSource = builder.DataSource;
+        }
+
+        var rejection = GetProductionTargetRejection(
+            environmentName,
+            expectedDatabaseName,
+            expectedDataSource,
+            actualDatabaseName,
+            actualDataSource,
+            console.IsInputRedirected);
+        if (rejection is not null)
+        {
+            console.WriteLine(rejection);
+            return 1;
+        }
+
+        var services = new ServiceCollection();
+        KemraApi.AddKemraDatabase(services, connectionString!);
+        KemraApi.ConfigureKemraIdentity(services);
+        await using var provider = services.BuildServiceProvider();
+        using var scope = provider.CreateScope();
+        var db = scope.ServiceProvider.GetRequiredService<KemraDbContext>();
+
+        ProvisioningRequest? request;
+        try
+        {
+            request = await ReadRequestAsync(console, actualDataSource!, actualDatabaseName!);
+        }
+        catch (Exception)
+        {
+            console.WriteLine("Could not read interactive input. Nothing was changed.");
+            return 1;
+        }
+
+        if (request is null)
+        {
+            return 2;
+        }
+
+        var users = scope.ServiceProvider.GetRequiredService<UserManager<ApplicationUser>>();
+        var roles = scope.ServiceProvider.GetRequiredService<RoleManager<ApplicationRole>>();
+
+        var outcome = await ProvisionAsync(db, users, roles, request, acquireDatabaseLock: true);
+        console.WriteLine(outcome.Message);
+        return outcome.Succeeded ? 0 : 3;
+    }
+
+    /// <summary>
+    /// Pure production-target guard, evaluated before any credential prompt or write.
+    /// Both expected settings must be configured and must match the database and data
+    /// source taken from the configured connection string; the rejection messages never
+    /// echo expected or actual values. Returns null when every gate passes.
+    /// </summary>
+    public static string? GetProductionTargetRejection(
+        string? environmentName,
+        string? expectedDatabaseName,
+        string? expectedDataSource,
+        string? databaseName,
+        string? dataSource,
+        bool isInputRedirected)
+    {
+        if (!string.Equals(environmentName, RequiredProductionEnvironmentName, StringComparison.OrdinalIgnoreCase))
+        {
+            return $"Refusing to provision: the environment must be explicitly {RequiredProductionEnvironmentName}.";
+        }
+
+        if (string.IsNullOrWhiteSpace(expectedDatabaseName))
+        {
+            return $"Refusing to provision: {ExpectedDatabaseNameVariable} is not configured.";
+        }
+
+        if (string.IsNullOrWhiteSpace(expectedDataSource))
+        {
+            return $"Refusing to provision: {ExpectedDataSourceVariable} is not configured.";
+        }
+
+        if (string.IsNullOrWhiteSpace(databaseName) || string.IsNullOrWhiteSpace(dataSource))
+        {
+            return "Refusing to provision: ConnectionStrings:Kemra is not configured for this process. Nothing was changed.";
+        }
+
+        if (!string.Equals(databaseName.Trim(), expectedDatabaseName.Trim(), StringComparison.Ordinal))
+        {
+            return "Refusing to provision: the target database does not match the expected database. Nothing was changed.";
+        }
+
+        if (!IsExpectedDataSourceMatch(expectedDataSource, dataSource))
+        {
+            return "Refusing to provision: the target data source does not match the expected data source. Nothing was changed.";
+        }
+
+        if (isInputRedirected)
+        {
+            return "Refusing to provision: interactive input is required (run from an interactive terminal). Nothing was changed.";
+        }
+
+        return null;
+    }
+
+    /// <summary>
+    /// Matches an expected data source against the connection's data source. Comparison is
+    /// case-insensitive after trimming and stripping a leading <c>tcp:</c> prefix; instance
+    /// and port parts remain part of the comparison, so operators must copy the value from
+    /// the configured connection string.
+    /// </summary>
+    public static bool IsExpectedDataSourceMatch(string? expected, string? actual)
+    {
+        if (string.IsNullOrWhiteSpace(expected) || string.IsNullOrWhiteSpace(actual))
+        {
+            return false;
+        }
+
+        return string.Equals(
+            NormalizeDataSource(expected),
+            NormalizeDataSource(actual),
+            StringComparison.OrdinalIgnoreCase);
+    }
+
+    private static string NormalizeDataSource(string value)
+    {
+        var normalized = value.Trim();
+        return normalized.StartsWith("tcp:", StringComparison.OrdinalIgnoreCase)
+            ? normalized[4..].Trim()
+            : normalized;
     }
 
     /// <summary>
@@ -296,11 +496,55 @@ public static class AdminOwnerProvisioning
                 || string.Equals(host, machineName.Trim(), StringComparison.OrdinalIgnoreCase));
     }
 
+    /// <summary>
+    /// Acquires the transaction-owned SQL Server application lock that serializes
+    /// first-Owner provisioning across processes and machines. Must be called on the
+    /// provisioning connection inside the transaction: sp_getapplock with
+    /// LockOwner=Transaction is held until commit/rollback, so a second provisioner
+    /// blocks here instead of racing the no-Owner decision. Returns the sp_getapplock
+    /// result code (0 = granted, 1 = granted after waiting, 2 = granted after a deadlock
+    /// chain); negative values are failures. Runtime lock behavior requires SQL Server
+    /// and is covered only by disposable-database tests, never by the no-DB suite.
+    /// </summary>
+    private static async Task<int> AcquireFirstOwnerLockAsync(KemraDbContext db)
+    {
+        // ADO command on the context's own connection, enlisted in the ambient EF
+        // transaction, so the transaction-owned application lock is held until
+        // commit/rollback. CommandTimeout (45s) deliberately exceeds the 30s applock
+        // timeout so a contended lock wait ends with the server's rc=-1 result instead
+        // of a client-side command timeout exception.
+        var connection = db.Database.GetDbConnection();
+        if (connection.State != ConnectionState.Open)
+        {
+            await connection.OpenAsync();
+        }
+
+        await using var command = connection.CreateCommand();
+        command.Transaction = db.Database.CurrentTransaction?.GetDbTransaction();
+        command.CommandTimeout = FirstOwnerLockCommandTimeoutSeconds;
+        command.CommandText =
+            "DECLARE @rc int; " +
+            "EXEC @rc = sys.sp_getapplock @Resource = @Resource, @LockMode = N'Exclusive', " +
+            "@LockOwner = N'Transaction', @LockTimeout = @LockTimeout; " +
+            "SELECT @rc;";
+        var resourceParameter = command.CreateParameter();
+        resourceParameter.ParameterName = "@Resource";
+        resourceParameter.Value = FirstOwnerLockResource;
+        command.Parameters.Add(resourceParameter);
+        var timeoutParameter = command.CreateParameter();
+        timeoutParameter.ParameterName = "@LockTimeout";
+        timeoutParameter.Value = FirstOwnerLockTimeoutMilliseconds;
+        command.Parameters.Add(timeoutParameter);
+        var result = await command.ExecuteScalarAsync();
+        return result is int value ? value : -1;
+    }
+
     private static async Task<ProvisioningOutcome> ProvisionAsync(
         KemraDbContext db,
         UserManager<ApplicationUser> users,
         RoleManager<ApplicationRole> roles,
-        ProvisioningRequest request)
+        ProvisioningRequest request,
+        bool acquireDatabaseLock)
     {
         // AddEntityFrameworkStores registers UserStore and RoleStore as scoped services over
         // this same KemraDbContext instance, and both save through it. One explicit
@@ -309,6 +553,21 @@ public static class AdminOwnerProvisioning
         // Any exception leaves this method through the await using, which rolls back.
         // Serializable plus the in-process gate reduces first-Owner races; DB constraints remain the final boundary.
         await using var transaction = await db.Database.BeginTransactionAsync(IsolationLevel.Serializable);
+
+        // Production only: take the database-wide transaction-owned application lock
+        // before the no-Owner decision, so two provisioners on different machines cannot
+        // both pass the check and create an Owner each. The Development command keeps its
+        // existing behavior (in-process gate + Serializable) unchanged.
+        if (acquireDatabaseLock)
+        {
+            var lockResult = await AcquireFirstOwnerLockAsync(db);
+            if (lockResult < 0)
+            {
+                return new ProvisioningOutcome(
+                    false,
+                    "Owner provisioning could not acquire the database-wide first-owner lock. Nothing was changed.");
+            }
+        }
 
         var existingOwners = await users.GetUsersInRoleAsync(AdminRoles.Owner);
         if (existingOwners.Count > 0)
@@ -376,6 +635,9 @@ public static class AdminOwnerProvisioning
 /// <summary>Interactive input surface, replaceable in checks that must not touch a console.</summary>
 public interface IProvisioningConsole
 {
+    /// <summary>True when input is redirected (pipe/file) instead of an interactive terminal. Defaults to interactive for test doubles.</summary>
+    bool IsInputRedirected => false;
+
     void WriteLine(string message);
 
     string? ReadLine(string prompt);
@@ -386,6 +648,8 @@ public interface IProvisioningConsole
 /// <summary>Console implementation that never echoes a password.</summary>
 public sealed class SystemProvisioningConsole : IProvisioningConsole
 {
+    public bool IsInputRedirected => Console.IsInputRedirected;
+
     public void WriteLine(string message) => Console.WriteLine(message);
 
     public string? ReadLine(string prompt)

@@ -191,6 +191,103 @@ public static class OwnerProvisioningChecks
                 && !request.ToString().Contains(password, StringComparison.Ordinal)
                 && request.ToString().Contains("[redacted]", StringComparison.Ordinal);
         });
+
+        await checkAsync("--provision-owner-production is recognized only as the single explicit argument and Development parsing is unchanged", () =>
+        {
+            var production = AdminOwnerProvisioning.ParseCommand([AdminOwnerProvisioning.ProductionCommandArgument]);
+            var productionExtra = AdminOwnerProvisioning.ParseCommand(
+                [AdminOwnerProvisioning.ProductionCommandArgument, "--password=secret"]);
+            var productionWithValue = AdminOwnerProvisioning.ParseCommand(
+                [AdminOwnerProvisioning.ProductionCommandArgument + "=true"]);
+            var development = AdminOwnerProvisioning.ParseCommand([AdminOwnerProvisioning.CommandArgument]);
+
+            return Task.FromResult(
+                production.Mode == ProvisionCommandMode.ProvisionProduction
+                && production.AppArguments.Length == 0
+                && production.Error is null
+                && productionExtra.Mode == ProvisionCommandMode.Invalid
+                && productionExtra.Error is not null
+                && !productionExtra.Error.Contains("secret", StringComparison.Ordinal)
+                && productionWithValue.Mode == ProvisionCommandMode.Invalid
+                && development.Mode == ProvisionCommandMode.Provision);
+        });
+
+        await checkAsync("Production provisioning is refused unless the environment is explicitly Production and both expected settings match", () =>
+        {
+            static string? Gate(string? env, string? expectedDb, string? expectedSource, string? db, string? source, bool redirected) =>
+                AdminOwnerProvisioning.GetProductionTargetRejection(env, expectedDb, expectedSource, db, source, redirected);
+
+            var valid = Gate("Production", "KemraProd", "sql.example.com", "KemraProd", "sql.example.com", false);
+            var lowercaseEnv = Gate("production", "KemraProd", "sql.example.com", "KemraProd", "sql.example.com", false);
+            var tcpAndCaseSource = Gate("Production", "KemraProd", "SQL.Example.COM,1433", "KemraProd", "tcp:sql.example.com,1433", false);
+            var dbMismatch = Gate("Production", "KemraProd", "sql.example.com", "OtherDb", "sql.example.com", false);
+            var sourceMismatch = Gate("Production", "KemraProd", "sql.example.com", "KemraProd", "evil.example.com", false);
+
+            return Task.FromResult(
+                valid is null
+                && lowercaseEnv is null
+                && tcpAndCaseSource is null
+                && Gate("Development", "KemraProd", "sql.example.com", "KemraProd", "sql.example.com", false) is not null
+                && Gate(null, "KemraProd", "sql.example.com", "KemraProd", "sql.example.com", false) is not null
+                && Gate("Production", null, "sql.example.com", "KemraProd", "sql.example.com", false) is not null
+                && Gate("Production", "   ", "sql.example.com", "KemraProd", "sql.example.com", false) is not null
+                && Gate("Production", "KemraProd", null, "KemraProd", "sql.example.com", false) is not null
+                && Gate("Production", "KemraProd", "sql.example.com", null, "sql.example.com", false) is not null
+                && Gate("Production", "KemraProd", "sql.example.com", "KemraProd", "", false) is not null
+                && dbMismatch is not null
+                && !dbMismatch.Contains("OtherDb", StringComparison.Ordinal)
+                && !dbMismatch.Contains("KemraProd", StringComparison.Ordinal)
+                && sourceMismatch is not null
+                && !sourceMismatch.Contains("evil.example.com", StringComparison.Ordinal)
+                && !sourceMismatch.Contains("sql.example.com", StringComparison.Ordinal)
+                && Gate("Production", "KemraProd", "sql.example.com", "KemraProd", "sql.example.com", true) is not null);
+        });
+
+        await checkAsync("Production data-source matching trims and strips tcp: but keeps instance and port significant", () =>
+        {
+            return Task.FromResult(
+                AdminOwnerProvisioning.IsExpectedDataSourceMatch("  sql.example.com  ", "sql.example.com")
+                && AdminOwnerProvisioning.IsExpectedDataSourceMatch("tcp:sql.example.com", "SQL.EXAMPLE.COM")
+                && !AdminOwnerProvisioning.IsExpectedDataSourceMatch("sql.example.com,1433", "sql.example.com")
+                && !AdminOwnerProvisioning.IsExpectedDataSourceMatch(@"sql.example.com\PROD", "sql.example.com")
+                && !AdminOwnerProvisioning.IsExpectedDataSourceMatch(null, "sql.example.com")
+                && !AdminOwnerProvisioning.IsExpectedDataSourceMatch("sql.example.com", null));
+        });
+
+        await checkAsync("Development provisioning target stays Development/KemraDev-only (production path stays separate)", () =>
+        {
+            const string machine = "BUILD-HOST-42";
+
+            return Task.FromResult(
+                AdminOwnerProvisioning.GetTargetRejection(
+                    AdminOwnerProvisioning.RequiredProductionEnvironmentName, "KemraProd", "sql.example.com", machine) is not null
+                && AdminOwnerProvisioning.GetTargetRejection("Development", "KemraDev", ".", machine) is null
+                && AdminOwnerProvisioning.GetProductionTargetRejection(
+                    AdminOwnerProvisioning.RequiredEnvironmentName, "KemraDev", ".", "KemraDev", ".", false) is not null);
+        });
+
+        await checkAsync("Production provisioning declares a database-wide first-owner lock (runtime behavior needs SQL Server)", () =>
+        {
+            // No-database slice only: the exclusive, transaction-owned sp_getapplock
+            // resource and timeout actually used inside the provisioning transaction.
+            // Cross-process exclusion itself is proven only against a real SQL Server
+            // (disposable-database suites), never claimed by this check.
+            return Task.FromResult(
+                AdminOwnerProvisioning.FirstOwnerLockResource == "Kemra.FirstOwnerProvisioning"
+                && AdminOwnerProvisioning.FirstOwnerLockTimeoutMilliseconds == 30000);
+        });
+
+        await checkAsync("Production applock command timeout stays clearly above the lock timeout", () =>
+        {
+            // No-database proof of the configured relationship only: the client command
+            // timeout used by the applock call (45s) must exceed the server-side lock
+            // timeout (30s) so a contended wait surfaces rc=-1 instead of a client
+            // command-timeout exception. Runtime behavior needs SQL Server.
+            return Task.FromResult(
+                AdminOwnerProvisioning.FirstOwnerLockCommandTimeoutSeconds == 45
+                && AdminOwnerProvisioning.FirstOwnerLockCommandTimeoutSeconds * 1000
+                    > AdminOwnerProvisioning.FirstOwnerLockTimeoutMilliseconds + 5000);
+        });
     }
 
     private sealed class FakeProvisioningConsole : IProvisioningConsole
