@@ -2,6 +2,16 @@
 
 Kemra is a React and Vite storefront for perfume, sneaker, and watch collections. The repository includes `backend/Kemra.Api`, an ASP.NET Core 10 API backed by EF Core + SQL Server. Product/catalog, checkout/orders, inventory, discounts, admin catalog/media/inventory/orders, and store settings use Kemra APIs; external payment, shipping, notifications, customer accounts, and real-time providers are not implemented. No connection string, secret, Owner account, or production domain is stored in this repository.
 
+## Documentation
+
+- [AGENTS.md](AGENTS.md) — agent/contributor instructions and authority order (read first).
+- [docs/KEMRA_MASTER_ERP_ROADMAP.md](docs/KEMRA_MASTER_ERP_ROADMAP.md) — central ERP roadmap: target architecture, phases 0–15, and the decision register.
+- [docs/BACKEND_DATA_MODEL.md](docs/BACKEND_DATA_MODEL.md) — detailed backend data model (tables, constraints, indexes).
+- [docs/BACKEND_ROADMAP.md](docs/BACKEND_ROADMAP.md) — backend implementation history and evidence record (supporting documentation under the Master Roadmap above).
+- [docs/ADMIN_SHOPIFY_ROADMAP.md](docs/ADMIN_SHOPIFY_ROADMAP.md) — admin panel supporting technical/historical reference (under the Master Roadmap above).
+- [backend/README.md](backend/README.md) and [backend/Kemra.Api/README.md](backend/Kemra.Api/README.md) — backend run/test details.
+- [project-management/README.md](project-management/README.md) and [project-management/TRACKER.md](project-management/TRACKER.md) — operational task tracker adopted under Master Roadmap §7.5 (subordinate to the Master Roadmap above; task registration does not imply implementation or verification).
+
 ## Run locally
 
 ```sh
