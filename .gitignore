@@ -32,3 +32,6 @@ dist-ssr
 /backend/.audit-*/
 /backend/Kemra.Api/output/
 /backend/Kemra.Api.Tests/output/
+
+# Local scratch (never source, never commit)
+/tmp/
