@@ -5,6 +5,7 @@ import {
   FiArrowRight,
   FiArrowUpRight,
   FiBarChart2,
+  FiBriefcase,
   FiClock,
   FiGrid,
   FiImage,
@@ -86,10 +87,17 @@ const dashboardSections = [
   },
   {
     title: "Customers",
-    description: "Review customer profiles, order history, and repeat purchases.",
-    status: "From latest orders",
+    description: "Manage customer profiles, contacts, addresses, and linked-order history.",
+    status: "Server managed",
     icon: <FiUsers aria-hidden="true" />,
     to: "/admin/customers",
+  },
+  {
+    title: "Suppliers",
+    description: "Manage supplier profiles, contacts, and addresses.",
+    status: "Server managed",
+    icon: <FiBriefcase aria-hidden="true" />,
+    to: "/admin/suppliers",
   },
   {
     title: "Analytics",
@@ -193,7 +201,7 @@ function AdminPage() {
           <div className="admin-nav__group" role="group" aria-label="Overview"><p className="admin-sidebar__label">Overview</p><NavLink className={({ isActive }) => `admin-nav__link${isActive ? " is-active" : ""}`} to="/admin" end onClick={closeMenu}><FiGrid aria-hidden="true" /><span>Dashboard</span></NavLink></div>
           <div className="admin-nav__group" role="group" aria-label="Catalog"><p className="admin-sidebar__label">Catalog</p><NavLink className={({ isActive }) => `admin-nav__link${isActive ? " is-active" : ""}`} to="/admin/products" onClick={closeMenu}><FiPackage aria-hidden="true" /><span>Products</span></NavLink><NavLink className={({ isActive }) => `admin-nav__link${isActive ? " is-active" : ""}`} to="/admin/departments" onClick={closeMenu}><FiGrid aria-hidden="true" /><span>Departments</span></NavLink><NavLink className={({ isActive }) => `admin-nav__link${isActive ? " is-active" : ""}`} to="/admin/media" onClick={closeMenu}><FiImage aria-hidden="true" /><span>Media Library</span></NavLink><NavLink className={({ isActive }) => `admin-nav__link${isActive ? " is-active" : ""}`} to="/admin/inventory" onClick={closeMenu}><FiInbox aria-hidden="true" /><span>Inventory</span></NavLink></div>
           <div className="admin-nav__group" role="group" aria-label="Marketing"><p className="admin-sidebar__label">Marketing</p><NavLink className={({ isActive }) => `admin-nav__link${isActive ? " is-active" : ""}`} to="/admin/collections" onClick={closeMenu}><FiLayers aria-hidden="true" /><span>Collections</span></NavLink><NavLink className={({ isActive }) => `admin-nav__link${isActive ? " is-active" : ""}`} to="/admin/banners" onClick={closeMenu}><FiImage aria-hidden="true" /><span>Hero banners</span></NavLink><NavLink className={({ isActive }) => `admin-nav__link${isActive ? " is-active" : ""}`} to="/admin/discounts" onClick={closeMenu}><FiTag aria-hidden="true" /><span>Discounts</span></NavLink></div>
-          <div className="admin-nav__group" role="group" aria-label="Sales"><p className="admin-sidebar__label">Sales</p><NavLink className={({ isActive }) => `admin-nav__link${isActive ? " is-active" : ""}`} to="/admin/orders" onClick={closeMenu}><FiShoppingBag aria-hidden="true" /><span>Orders</span></NavLink><NavLink className={({ isActive }) => `admin-nav__link${isActive ? " is-active" : ""}`} to="/admin/customers" onClick={closeMenu}><FiUsers aria-hidden="true" /><span>Customers</span></NavLink><NavLink className={({ isActive }) => `admin-nav__link${isActive ? " is-active" : ""}`} to="/admin/analytics" onClick={closeMenu}><FiBarChart2 aria-hidden="true" /><span>Analytics</span></NavLink><NavLink className={({ isActive }) => `admin-nav__link${isActive ? " is-active" : ""}`} to="/admin/shipping" onClick={closeMenu}><FiTruck aria-hidden="true" /><span>Shipping & tracking</span></NavLink></div>
+          <div className="admin-nav__group" role="group" aria-label="Sales"><p className="admin-sidebar__label">Sales</p><NavLink className={({ isActive }) => `admin-nav__link${isActive ? " is-active" : ""}`} to="/admin/orders" onClick={closeMenu}><FiShoppingBag aria-hidden="true" /><span>Orders</span></NavLink><NavLink className={({ isActive }) => `admin-nav__link${isActive ? " is-active" : ""}`} to="/admin/customers" onClick={closeMenu}><FiUsers aria-hidden="true" /><span>Customers</span></NavLink><NavLink className={({ isActive }) => `admin-nav__link${isActive ? " is-active" : ""}`} to="/admin/suppliers" onClick={closeMenu}><FiBriefcase aria-hidden="true" /><span>Suppliers</span></NavLink><NavLink className={({ isActive }) => `admin-nav__link${isActive ? " is-active" : ""}`} to="/admin/analytics" onClick={closeMenu}><FiBarChart2 aria-hidden="true" /><span>Analytics</span></NavLink><NavLink className={({ isActive }) => `admin-nav__link${isActive ? " is-active" : ""}`} to="/admin/shipping" onClick={closeMenu}><FiTruck aria-hidden="true" /><span>Shipping & tracking</span></NavLink></div>
           <div className="admin-nav__group" role="group" aria-label="Store"><p className="admin-sidebar__label">Store</p><NavLink className={({ isActive }) => `admin-nav__link${isActive ? " is-active" : ""}`} to="/admin/settings" onClick={closeMenu}><FiSettings aria-hidden="true" /><span>Store settings</span></NavLink><NavLink className={({ isActive }) => `admin-nav__link${isActive ? " is-active" : ""}`} to="/admin/users" onClick={closeMenu}><FiUsers aria-hidden="true" /><span>Admin users</span></NavLink></div>
           <div className="admin-nav__group" role="group" aria-label="General"><Link className="admin-nav__link admin-mobile-store-link" to="/" onClick={closeMenu}><FiArrowLeft aria-hidden="true" /><span>Back to storefront</span><FiArrowUpRight aria-hidden="true" /></Link></div>
         </nav>

@@ -29,6 +29,7 @@ const AdminStoreSettingsPage = lazy(() => import("./pages/Admin/AdminStoreSettin
 const AdminDiscountsPage = lazy(() => import("./pages/Admin/AdminDiscountsPage"));
 const AdminOrdersPage = lazy(() => import("./pages/Admin/AdminOrdersPage"));
 const AdminCustomersPage = lazy(() => import("./pages/Admin/AdminCustomersPage"));
+const AdminSuppliersPage = lazy(() => import("./pages/Admin/AdminSuppliersPage"));
 const AdminAnalyticsPage = lazy(() => import("./pages/Admin/AdminAnalyticsPage"));
 const AdminShippingPage = lazy(() => import("./pages/Admin/AdminShippingPage"));
 const AdminMediaPage = lazy(() => import("./pages/Admin/AdminMediaPage"));
@@ -206,6 +207,7 @@ function AppShell() {
                     <Route path="discounts" element={<AdminDiscountsPage />} />
                     <Route path="orders" element={<AdminOrdersPage />} />
                     <Route path="customers" element={<AdminCustomersPage />} />
+        <Route path="suppliers" element={<AdminSuppliersPage />} />
                     <Route path="analytics" element={<AdminAnalyticsPage />} />
                     <Route path="shipping" element={<AdminShippingPage />} />
                     <Route path="media" element={<AdminMediaPage />} />

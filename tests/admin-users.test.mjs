@@ -18,7 +18,7 @@ test("admin users service targets the backend endpoints with CSRF and credential
   assert.doesNotMatch(service, /localStorage\.(getItem|setItem|removeItem)/, "no browser-local persistence in the service");
 });
 
-test("permission catalog mirrors the backend twelve permissions", async () => {
+test("permission catalog mirrors the backend sixteen permissions", async () => {
   const service = await read("../src/services/adminUsers.js");
   const catalog = service.match(/export const ADMIN_PERMISSIONS = \[([\s\S]*?)\];/)[1];
   const values = [...catalog.matchAll(/"([a-z]+\.[a-z]+)"/g)].map((m) => m[1]);
@@ -29,6 +29,8 @@ test("permission catalog mirrors the backend twelve permissions", async () => {
     "banners.read", "banners.write",
     "media.read", "media.write",
     "settings.read", "settings.write",
+    "customers.read", "customers.write",
+    "suppliers.read", "suppliers.write",
   ]);
 });
 

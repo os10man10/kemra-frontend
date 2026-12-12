@@ -19,6 +19,10 @@ export const ADMIN_PERMISSIONS = [
   "media.write",
   "settings.read",
   "settings.write",
+  "customers.read",
+  "customers.write",
+  "suppliers.read",
+  "suppliers.write",
 ];
 
 export class AdminUserApiError extends Error {
