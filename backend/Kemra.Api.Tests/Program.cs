@@ -2,6 +2,7 @@ using System.Net;
 using System.Net.Http.Json;
 using System.Text.Json;
 using Kemra.Api;
+using Kemra.Api.Data;
 using Kemra.Api.Endpoints;
 using Kemra.Api.Models;
 using Kemra.Api.Tests;
@@ -10,7 +11,10 @@ using Microsoft.AspNetCore.Hosting.Server;
 using Microsoft.AspNetCore.Hosting.Server.Features;
 using Microsoft.AspNetCore.HttpsPolicy;
 using Microsoft.AspNetCore.Identity;
+using Microsoft.EntityFrameworkCore;
+using Microsoft.EntityFrameworkCore.Infrastructure;
 using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.DependencyInjection.Extensions;
 
 // Dependency-free smoke test: no test framework packages are available in the local
 // NuGet cache, so this console project exercises the real app pipeline over HTTP.
@@ -36,6 +40,7 @@ const string DiscountUsageGroupCSqlSuite = "discount-usage-c-sql";
 const string CategorySqlSuite = "admin-category-sql";
 const string CollectionSqlSuite = "admin-collection-sql";
 const string SqlGatePolicySuite = "admin-sql-gate-policy";
+const string MssqlSrvDisposableSuite = "admin-mssqlsrv-disposable";
 const string Phase14cSqlSuite = "admin-catalog-phase-1-4c-sql";
 const string TransportSecuritySuite = "transport-security";
 const string AdminCatalogHttpContractSuite = "admin-catalog-http-contract";
@@ -45,6 +50,8 @@ const string AdminReadinessSuite = "admin-readiness";
 const string AdminCatalogIntegritySuite = "admin-catalog-integrity";
 const string SmokeIsolationSuite = "admin-smoke-isolation";
 const string DisposableOwnerCsrfSuite = "disposable-owner-csrf";
+const string AdminSqlLifecycleSuite = "admin-sql-lifecycle";
+const string AdminSqlOwnerRaceSuite = "admin-sql-owner-race";
 const string TestSelectorDispatchSuite = "test-selector-dispatch";
 const string KemraHttpE2ESuite = "admin-kemra-http-e2e";
 const string BannerModelSuite = "banner-model";
@@ -52,7 +59,12 @@ const string BannerApiSuite = "banner-api";
 const string BannerIntegrationSuite = "banner-integration-sql";
 const string CorsDevSuite = "cors-dev";
 const string MediaUploadValidatorSuite = "media-upload-validator";
+const string AdminPermissionMatrixSuite = "admin-permission-matrix";
+const string G4Migration15RunnerSuite = "admin-g4-migration15-runner";
+const string G4Migration15PreflightLiveSuite = "admin-g4-migration15-preflight-live";
+const string G4Migration14RunnerSuite = "admin-g4-migration14-runner";
 const string AdminAuthEndpointsSuite = "admin-auth-endpoints";
+const string KemraDevMigrationExecutorSuite = "kemra-dev-migration-executor";
 string? selectedSuite = null;
 for (var index = 0; index < args.Length; index++)
 {
@@ -63,7 +75,7 @@ for (var index = 0; index < args.Length; index++)
             || string.IsNullOrWhiteSpace(args[index + 1])
             || args[index + 1].StartsWith("--", StringComparison.Ordinal))
         {
-            Console.Error.WriteLine("--suite requires a suite name. Supported suites: admin-product-p2-sql, admin-product-delete-sql, admin-product-p1-unit, admin-product-p2-unit, h01-inventory-unit, h01-inventory-sql, store-settings-unit, checkout-concurrency-unit, checkout-reservation-sql, discount-unit, discount-usage-sql, discount-usage-a-sql, discount-usage-b-sql, discount-usage-c-sql, admin-category-sql, admin-collection-sql, admin-sql-gate-policy, admin-catalog-phase-1-4c-sql, transport-security, admin-catalog-http-contract, admin-catalog-public-sql, admin-owner-session, admin-readiness, admin-catalog-integrity, admin-smoke-isolation, banner-model, banner-api, banner-integration-sql, cors-dev, media-upload-validator, phase2-media.");
+            Console.Error.WriteLine("--suite requires a suite name. Supported suites: admin-product-p2-sql, admin-product-delete-sql, admin-product-p1-unit, admin-product-p2-unit, h01-inventory-unit, h01-inventory-sql, store-settings-unit, checkout-concurrency-unit, checkout-reservation-sql, discount-unit, discount-usage-sql, discount-usage-a-sql, discount-usage-b-sql, discount-usage-c-sql, admin-category-sql, admin-collection-sql, admin-sql-gate-policy, admin-catalog-phase-1-4c-sql, transport-security, admin-catalog-http-contract, admin-catalog-public-sql, admin-owner-session, admin-readiness, admin-catalog-integrity, admin-smoke-isolation, banner-model, banner-api, banner-integration-sql, cors-dev, media-upload-validator, phase2-media, admin-mssqlsrv-disposable, admin-permission-matrix, admin-g4-migration15-runner, admin-g4-migration15-preflight-live.");
             return 1;
         }
 
@@ -111,21 +123,29 @@ if (selectedSuite is not null
     && !string.Equals(selectedSuite, CatalogSqlSuite, StringComparison.Ordinal)
     && !string.Equals(selectedSuite, AdminOwnerSessionSuite, StringComparison.Ordinal)
     && !string.Equals(selectedSuite, AdminAuthEndpointsSuite, StringComparison.Ordinal)
+    && !string.Equals(selectedSuite, KemraDevMigrationExecutorSuite, StringComparison.Ordinal)
     && !string.Equals(selectedSuite, AdminReadinessSuite, StringComparison.Ordinal)
     && !string.Equals(selectedSuite, AdminCatalogIntegritySuite, StringComparison.Ordinal)
     && !string.Equals(selectedSuite, SmokeIsolationSuite, StringComparison.Ordinal)
     && !string.Equals(selectedSuite, DisposableOwnerCsrfSuite, StringComparison.Ordinal)
+    && !string.Equals(selectedSuite, AdminSqlLifecycleSuite, StringComparison.Ordinal)
+    && !string.Equals(selectedSuite, AdminSqlOwnerRaceSuite, StringComparison.Ordinal)
     && !string.Equals(selectedSuite, TestSelectorDispatchSuite, StringComparison.Ordinal)
     && !string.Equals(selectedSuite, KemraHttpE2ESuite, StringComparison.Ordinal)
     && !string.Equals(selectedSuite, BannerModelSuite, StringComparison.Ordinal)
     && !string.Equals(selectedSuite, BannerApiSuite, StringComparison.Ordinal)
     && !string.Equals(selectedSuite, BannerIntegrationSuite, StringComparison.Ordinal)
     && !string.Equals(selectedSuite, CorsDevSuite, StringComparison.Ordinal)
+    && !string.Equals(selectedSuite, AdminPermissionMatrixSuite, StringComparison.Ordinal)
+    && !string.Equals(selectedSuite, G4Migration15RunnerSuite, StringComparison.Ordinal)
+    && !string.Equals(selectedSuite, G4Migration15PreflightLiveSuite, StringComparison.Ordinal)
+    && !string.Equals(selectedSuite, G4Migration14RunnerSuite, StringComparison.Ordinal)
     && !string.Equals(selectedSuite, MediaUploadValidatorSuite, StringComparison.Ordinal)
     && !string.Equals(selectedSuite, Phase2FinalSuite, StringComparison.Ordinal)
-    && !string.Equals(selectedSuite, Phase2MediaSuite, StringComparison.Ordinal))
+    && !string.Equals(selectedSuite, Phase2MediaSuite, StringComparison.Ordinal)
+    && !string.Equals(selectedSuite, MssqlSrvDisposableSuite, StringComparison.Ordinal))
 {
-    Console.Error.WriteLine("Unknown test suite. Supported suites: admin-product-p2-sql, admin-product-delete-sql, admin-product-p1-unit, admin-product-p2-unit, h01-inventory-unit, h01-inventory-sql, store-settings-unit, checkout-concurrency-unit, checkout-reservation-sql, discount-unit, discount-usage-sql, discount-usage-a-sql, discount-usage-b-sql, discount-usage-c-sql, admin-category-sql, admin-collection-sql, admin-sql-gate-policy, admin-catalog-phase-1-4c-sql, transport-security, admin-catalog-http-contract, admin-catalog-public-sql, admin-owner-session, admin-readiness, admin-catalog-integrity, admin-smoke-isolation, banner-model, banner-api, banner-integration-sql, cors-dev, media-upload-validator, phase2-media.");
+    Console.Error.WriteLine("Unknown test suite. Supported suites: admin-product-p2-sql, admin-product-delete-sql, admin-product-p1-unit, admin-product-p2-unit, h01-inventory-unit, h01-inventory-sql, store-settings-unit, checkout-concurrency-unit, checkout-reservation-sql, discount-unit, discount-usage-sql, discount-usage-a-sql, discount-usage-b-sql, discount-usage-c-sql, admin-category-sql, admin-collection-sql, admin-sql-gate-policy, admin-catalog-phase-1-4c-sql, transport-security, admin-catalog-http-contract, admin-catalog-public-sql, admin-owner-session, admin-readiness, admin-catalog-integrity, admin-smoke-isolation, banner-model, banner-api, banner-integration-sql, cors-dev, media-upload-validator, phase2-media, admin-mssqlsrv-disposable, admin-permission-matrix, admin-g4-migration15-runner, admin-g4-migration15-preflight-live, admin-auth-endpoints, admin-g4-migration14-runner, kemra-dev-migration-executor.");
     return 1;
 }
 
@@ -448,6 +468,143 @@ if (string.Equals(selectedSuite, SqlGatePolicySuite, StringComparison.Ordinal))
     return Complete();
 }
 
+if (string.Equals(selectedSuite, G4Migration15RunnerSuite, StringComparison.Ordinal))
+{
+    // G4-A protected migration runner checks: pure validation + disabled-execution proof. No app
+    // startup, no connection, and the runner's Execute mode is disabled in this phase by design.
+    await MssqlSrvMigration15RunnerChecks.RunAsync(CheckAsync);
+    return Complete();
+}
+
+if (string.Equals(selectedSuite, G4Migration14RunnerSuite, StringComparison.Ordinal))
+{
+    await MssqlSrvMigration14RunnerChecks.RunAsync(CheckAsync);
+    return Complete();
+}
+
+if (string.Equals(selectedSuite, G4Migration15PreflightLiveSuite, StringComparison.Ordinal))
+{
+    // G4-B.3 LIVE preflight only: proves EF applied/pending state through the protected factory
+    // (interceptor verifies identity/server/DB/DB_ID on first connection). Read-only APIs only —
+    // GetAppliedMigrationsAsync/GetPendingMigrationsAsync; ApplyAsync is never called here and
+    // ExecuteEnabled remains false. Requires the dedicated env settings; fails closed without them.
+    var liveConn = Environment.GetEnvironmentVariable(SqlTestConnectionGate.MssqlServerDisposableTestConnectionSetting);
+    var liveDbIdSetting = Environment.GetEnvironmentVariable(SqlTestConnectionGate.MssqlServerExpectedDbIdSetting);
+    var liveDbIdGate = SqlTestConnectionGate.EvaluateMssqlServerExpectedDbId(liveDbIdSetting);
+    await CheckAsync("G4 preflight live: dedicated connection setting and pinned DB_ID=9 are present", () =>
+        Task.FromResult(!string.IsNullOrWhiteSpace(liveConn)
+            && liveDbIdGate.IsAccepted
+            && string.Equals(liveDbIdGate.ConnectionString, "9", StringComparison.Ordinal)));
+    await CheckAsync("G4 preflight live: process identity is exactly KemraMigRunner", () =>
+        Task.FromResult(string.Equals(
+            System.Security.Principal.WindowsIdentity.GetCurrent().Name,
+            MssqlSrvMigration15Runner.ExpectedWindowsIdentity,
+            StringComparison.OrdinalIgnoreCase)));
+    await CheckAsync("G4 preflight live: execution remains disabled", () =>
+        Task.FromResult(!MssqlSrvMigration15Runner.ExecuteEnabled));
+    await CheckAsync("G4 preflight live: EF applied/pending state is exactly #14 applied and #15 alone pending", async () =>
+    {
+        var state = await MssqlSrvMigration15Runner.GetMigrationStateAsync(liveConn);
+        Console.WriteLine($"      [evidence] applied=[{string.Join(", ", state.AppliedMigrationIds)}]");
+        Console.WriteLine($"      [evidence] pending=[{string.Join(", ", state.PendingMigrationIds)}]");
+        Console.WriteLine($"      [evidence] validation={(state.Validation.IsValid ? "VALID" : state.Validation.Reason)}");
+        return state.Validation.IsValid;
+    });
+    return Complete();
+}
+
+if (string.Equals(selectedSuite, MssqlSrvDisposableSuite, StringComparison.Ordinal))
+{
+    // MSSQLSrv disposable wiring (fail-closed; no fallback to any other path): the suite is
+    // active only when its dedicated environment variable is present. Pre-app gates run first;
+    // the app-context proof below executes no query and opens no connection.
+    var mssqlConn = Environment.GetEnvironmentVariable(SqlTestConnectionGate.MssqlServerDisposableTestConnectionSetting);
+    var mssqlDbIdSetting = Environment.GetEnvironmentVariable(SqlTestConnectionGate.MssqlServerExpectedDbIdSetting);
+    var mssqlGate = SqlTestConnectionGate.EvaluateMssqlServerDisposable(mssqlConn);
+    var mssqlDbId = SqlTestConnectionGate.EvaluateMssqlServerExpectedDbId(mssqlDbIdSetting);
+
+    await CheckAsync("MSSQLSrv suite requires its dedicated connection setting (no fallback)", () =>
+        Task.FromResult(!string.IsNullOrWhiteSpace(mssqlConn)));
+    await CheckAsync("MSSQLSrv suite gate accepts the configured connection string", () =>
+        Task.FromResult(mssqlGate.IsAccepted));
+    await CheckAsync("MSSQLSrv suite requires a valid pinned Expected DB_ID", () =>
+        Task.FromResult(mssqlDbId.IsAccepted));
+
+    var currentIdentity = System.Security.Principal.WindowsIdentity.GetCurrent().Name;
+    var pinnedDbId = mssqlDbId.IsAccepted ? int.Parse(mssqlDbId.ConnectionString!) : 0;
+    string strictDbName;
+    try { strictDbName = new Microsoft.Data.SqlClient.SqlConnectionStringBuilder(mssqlConn ?? string.Empty).InitialCatalog ?? string.Empty; }
+    catch { strictDbName = string.Empty; }
+    var strictExp = new SqlTestConnectionGate.MssqlServerTargetExpectation(
+        @"DESKTOP-OJ3U2B4\KemraMigRunner",
+        SqlTestConnectionGate.RequiredDataSource,
+        strictDbName,
+        pinnedDbId);
+    await CheckAsync("MSSQLSrv strict MigRunner expectation matches only under that process", () =>
+    {
+        var strictOk = SqlTestConnectionGate.TryCreateMssqlServerVerifiedOptions(mssqlConn, strictExp, out _, out _);
+        var isMigRunner = string.Equals(currentIdentity, @"DESKTOP-OJ3U2B4\KemraMigRunner", StringComparison.OrdinalIgnoreCase);
+        return Task.FromResult(strictOk == isMigRunner && (strictOk || !mssqlGate.IsAccepted || !string.Equals(currentIdentity, @"DESKTOP-OJ3U2B4\KemraMigRunner", StringComparison.OrdinalIgnoreCase) || !mssqlDbId.IsAccepted ? strictOk == isMigRunner : true));
+    });
+
+    var runWiringProof = mssqlGate.IsAccepted && mssqlDbId.IsAccepted;
+    SqlTestConnectionGate.MssqlServerTargetExpectation? wiringExp = null;
+    await CheckAsync("MSSQLSrv factory builds verified options under the current process identity (no connection opened)", () =>
+    {
+        if (!runWiringProof) { return Task.FromResult(false); }
+        if (!SqlTestConnectionGate.TryCreateMssqlServerTargetExpectation(currentIdentity, mssqlConn, mssqlDbIdSetting, out wiringExp, out _)) { return Task.FromResult(false); }
+        var ok = SqlTestConnectionGate.TryCreateMssqlServerVerifiedOptions(mssqlConn, wiringExp, out var opts, out _);
+        if (!ok || opts is null) { return Task.FromResult(false); }
+        var core = opts.Extensions.OfType<CoreOptionsExtension>().SingleOrDefault();
+        return Task.FromResult(core is not null
+            && core.Interceptors.Count() == 1
+            && core.Interceptors.First() is SqlTestConnectionGate.MssqlServerTargetVerificationInterceptor);
+    });
+
+    var isMigRunnerProcess = string.Equals(currentIdentity, @"DESKTOP-OJ3U2B4\KemraMigRunner", StringComparison.OrdinalIgnoreCase);
+    await CheckAsync("MSSQLSrv live wiring requires the MigRunner process identity", () =>
+        Task.FromResult(!runWiringProof || isMigRunnerProcess));
+
+    if (runWiringProof && wiringExp is not null && isMigRunnerProcess)
+    {
+        var acceptedString = mssqlConn!;
+        var capturedExpectation = wiringExp;
+        await WithAppAsync("Development", async (app, client) =>
+        {
+            await CheckAsync("MSSQLSrv protected app context resolves with interceptor and accepted components (no query executed)", () =>
+            {
+                using var scope = app.Services.CreateScope();
+                var ctx = scope.ServiceProvider.GetRequiredService<KemraDbContext>();
+                var resolved = ctx.GetService<IDbContextOptions>();
+                var core = resolved.Extensions.OfType<CoreOptionsExtension>().SingleOrDefault();
+                var expected = new Microsoft.Data.SqlClient.SqlConnectionStringBuilder(acceptedString);
+                var actual = new Microsoft.Data.SqlClient.SqlConnectionStringBuilder(ctx.Database.GetConnectionString());
+                return Task.FromResult(core is not null
+                    && core.Interceptors.Count() == 1
+                    && core.Interceptors.First() is SqlTestConnectionGate.MssqlServerTargetVerificationInterceptor
+                    && string.Equals(actual.DataSource, expected.DataSource, StringComparison.OrdinalIgnoreCase)
+                    && string.Equals(actual.InitialCatalog, expected.InitialCatalog, StringComparison.OrdinalIgnoreCase)
+                    && actual.IntegratedSecurity == expected.IntegratedSecurity
+                    && actual.Encrypt == expected.Encrypt
+                    && actual.TrustServerCertificate == expected.TrustServerCertificate);
+            });
+        },
+        configure: null,
+        extraArgs: [$"--ConnectionStrings:Kemra={acceptedString}"],
+        configureServices: services =>
+        {
+            services.RemoveAll<DbContextOptions<KemraDbContext>>();
+            services.RemoveAll<IDbContextOptionsConfiguration<KemraDbContext>>();
+            services.AddDbContext<KemraDbContext>(options =>
+            {
+                options.UseSqlServer(acceptedString);
+                options.AddInterceptors(new SqlTestConnectionGate.MssqlServerTargetVerificationInterceptor(capturedExpectation));
+            });
+        });
+    }
+    return Complete();
+}
+
 if (string.Equals(selectedSuite, P1UnitSuite, StringComparison.Ordinal))
 {
     // Non-SQL P1-only mode: no database connection.
@@ -614,6 +771,13 @@ if (string.Equals(selectedSuite, AdminAuthEndpointsSuite, StringComparison.Ordin
     return Complete();
 }
 
+if (string.Equals(selectedSuite, KemraDevMigrationExecutorSuite, StringComparison.Ordinal))
+{
+    // Pure safety checks only: no connection, no migration, no execution (disabled by design).
+    await KemraDevMigrationExecutorChecks.RunAsync(CheckAsync);
+    return Complete();
+}
+
 if (string.Equals(selectedSuite, AdminReadinessSuite, StringComparison.Ordinal))
 {
     await AdminReadinessChecks.RunAsync(CheckAsync);
@@ -659,6 +823,13 @@ if (string.Equals(selectedSuite, CorsDevSuite, StringComparison.Ordinal))
     return Complete();
 }
 
+if (string.Equals(selectedSuite, AdminPermissionMatrixSuite, StringComparison.Ordinal))
+{
+    await AdminPermissionMatrixChecks.RunAsync(CheckAsync, (environment, runChecks, configure, extraArgs) =>
+        WithAppAsync(environment, runChecks, configure, extraArgs));
+    return Complete();
+}
+
 if (string.Equals(selectedSuite, MediaUploadValidatorSuite, StringComparison.Ordinal))
 {
     await MediaUploadValidatorChecks.RunAsync(CheckAsync);
@@ -683,6 +854,22 @@ if (string.Equals(selectedSuite, DisposableOwnerCsrfSuite, StringComparison.Ordi
     // Explicit test-only disposable connection; never a fallback; never printed.
     var disposable = Environment.GetEnvironmentVariable(SqlTestConnectionGate.DisposableTestConnectionSetting);
     await DisposableOwnerCsrfChecks.RunAsync(CheckAsync, disposable);
+    return Complete();
+}
+
+if (string.Equals(selectedSuite, AdminSqlLifecycleSuite, StringComparison.Ordinal))
+{
+    // Explicit disposable-LocalDB SQL lifecycle suite; never a fallback; never printed.
+    var disposable = Environment.GetEnvironmentVariable(SqlTestConnectionGate.DisposableTestConnectionSetting);
+    await AdminSqlLifecycleChecks.RunAsync(CheckAsync, disposable);
+    return Complete();
+}
+
+if (string.Equals(selectedSuite, AdminSqlOwnerRaceSuite, StringComparison.Ordinal))
+{
+    // Finding #1 concurrency proof on the existing SEC2601A temp DB only; identity-guarded inside.
+    var disposable = Environment.GetEnvironmentVariable(SqlTestConnectionGate.DisposableTestConnectionSetting);
+    await AdminSqlOwnerRaceChecks.RunAsync(CheckAsync, disposable);
     return Complete();
 }
 
@@ -891,7 +1078,8 @@ foreach (var environment in new[] { "Testing", "Production" })
                 {
                     var response = await client.GetAsync("/openapi/v1.json");
                     Console.WriteLine($"      status = {(int)response.StatusCode} {response.StatusCode}");
-                    return response.StatusCode == HttpStatusCode.NotFound;
+                    // FallbackPolicy denies anonymous access before routing reveals absence.
+                    return response.StatusCode == HttpStatusCode.Unauthorized;
                 });
 
                 await CheckAsync("Problem Details handles an exception as unified JSON", async () =>

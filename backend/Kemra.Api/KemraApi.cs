@@ -305,8 +305,8 @@ public static class KemraApi
 
         if (!app.Environment.IsDevelopment())
         {
-            // Production transport policy: HTTPS only. HSTS uses ASP.NET Core defaults (30 days,
-            // no includeSubDomains, no preload) until all affected domains are verified HTTPS-ready.
+            // Production transport policy: HTTPS only with a one-year HSTS policy covering
+            // subdomains. Preload deliberately not enabled (requires domain-level verification).
             app.UseHsts();
             app.UseHttpsRedirection();
         }

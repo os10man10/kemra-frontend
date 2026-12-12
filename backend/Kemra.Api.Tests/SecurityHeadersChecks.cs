@@ -21,10 +21,10 @@ public static class SecurityHeadersChecks
                 return HasBaselineSecurityHeaders(response);
             });
 
-            await checkAsync("Errors and unknown routes receive baseline security headers", async () =>
+            await checkAsync("Errors and unknown routes receive baseline security headers (unknown routes denied 401 by fallback policy)", async () =>
             {
                 using var response = await client.GetAsync("/no-such-route");
-                return response.StatusCode == System.Net.HttpStatusCode.NotFound
+                return response.StatusCode == System.Net.HttpStatusCode.Unauthorized
                     && HasBaselineSecurityHeaders(response);
             });
 

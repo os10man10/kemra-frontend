@@ -23,8 +23,9 @@ public sealed record LoginResponse(bool Authenticated);
 public sealed record SessionResponse(bool Authenticated);
 
 /// <summary>
-/// Cookie-based admin authentication. Login and logout are CSRF-protected; logout also
-/// requires the Owner policy. No registration or account-management endpoint exists here.
+/// Cookie-based admin authentication. Login and logout are CSRF-protected; logout and the
+/// session probe require any authenticated admin session (Owner or permissioned admin,
+/// as already enforced per-request by the session validator). No registration endpoint here.
 /// </summary>
 public static class AuthEndpoints
 {
@@ -124,6 +125,8 @@ public static class AuthEndpoints
                         return AuthenticationUnavailable();
                     }
                 }
+
+                await signInManager.SignOutAsync();
 
                 return Results.Ok(new LoginResponse(false));
             }

@@ -22,7 +22,7 @@ namespace Kemra.Api.Tests;
 public static class AdminProductP2SqlEndpointChecks
 {
     private const string TestConnectionSetting = "KEMRA_ADMIN_CATALOG_TEST_CONNECTION";
-    private const string DocumentedTestDatabase = "KemraMigrationCheck_20261126";
+    private const string DocumentedTestDatabase = "Kemra_Phase1_MSSQLSrv_20261211_SEC2605E";
     private const string RequiredDataSource = "DESKTOP-OJ3U2B4";
 
     public static async Task RunAsync(
