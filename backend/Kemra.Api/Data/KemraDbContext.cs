@@ -66,6 +66,20 @@ public sealed class KemraDbContext : IdentityDbContext<ApplicationUser, Applicat
 
     public DbSet<JournalSourceEvent> JournalSourceEvents => Set<JournalSourceEvent>();
 
+    public DbSet<Customer> Customers => Set<Customer>();
+
+    public DbSet<CustomerContact> CustomerContacts => Set<CustomerContact>();
+
+    public DbSet<CustomerAddress> CustomerAddresses => Set<CustomerAddress>();
+
+    public DbSet<ContactChallenge> ContactChallenges => Set<ContactChallenge>();
+
+    public DbSet<Supplier> Suppliers => Set<Supplier>();
+
+    public DbSet<SupplierContact> SupplierContacts => Set<SupplierContact>();
+
+    public DbSet<SupplierAddress> SupplierAddresses => Set<SupplierAddress>();
+
     protected override void OnModelCreating(ModelBuilder modelBuilder)
     {
         base.OnModelCreating(modelBuilder);
@@ -94,6 +108,13 @@ public sealed class KemraDbContext : IdentityDbContext<ApplicationUser, Applicat
         ConfigureAuditLogs(modelBuilder);
         ConfigureOutboxMessages(modelBuilder);
         ConfigureJournalSourceEvents(modelBuilder);
+        ConfigureCustomers(modelBuilder);
+        ConfigureCustomerContacts(modelBuilder);
+        ConfigureCustomerAddresses(modelBuilder);
+        ConfigureContactChallenges(modelBuilder);
+        ConfigureSuppliers(modelBuilder);
+        ConfigureSupplierContacts(modelBuilder);
+        ConfigureSupplierAddresses(modelBuilder);
     }
 
     // PH02 Batch 4 lifecycle columns on AspNetUsers. The matching EF migration (columns,
@@ -685,6 +706,12 @@ public sealed class KemraDbContext : IdentityDbContext<ApplicationUser, Applicat
                 .WithMany()
                 .HasForeignKey(order => order.DiscountId)
                 .OnDelete(DeleteBehavior.Restrict);
+            entity.HasOne(order => order.Customer)
+                .WithMany(customer => customer.Orders)
+                .HasForeignKey(order => order.CustomerId)
+                .OnDelete(DeleteBehavior.Restrict);
+            entity.HasIndex(order => new { order.CustomerId, order.CreatedAt })
+                .HasDatabaseName("IX_Orders_CustomerId_CreatedAt");
         });
     }
 
@@ -979,6 +1006,253 @@ public sealed class KemraDbContext : IdentityDbContext<ApplicationUser, Applicat
                 .IsUnique()
                 .HasFilter("[JournalId] IS NOT NULL")
                 .HasDatabaseName("IX_JournalSourceEvents_JournalId");
+        });
+    }
+
+    // Batch 1 party master data. Additive only: no changes to AuditLog CHECK
+    // constraints, snapshots, or historical money columns. Collation is the
+    // database default (exact target collation verification is gate D9).
+    private static void ConfigureCustomers(ModelBuilder modelBuilder)
+    {
+        modelBuilder.Entity<Customer>(entity =>
+        {
+            entity.ToTable("Customers", table =>
+            {
+                table.HasCheckConstraint("CK_Customers_Status", "[Status] IN ('Active', 'Disabled')");
+            });
+            entity.HasKey(customer => customer.Id);
+            entity.Property(customer => customer.Id).UseIdentityColumn();
+            entity.Property(customer => customer.DisplayName).IsRequired().HasMaxLength(200);
+            entity.Property(customer => customer.Status).IsRequired().HasMaxLength(20).HasDefaultValue("Active");
+            entity.Property(customer => customer.CreatedAt).IsRequired();
+            entity.Property(customer => customer.UpdatedAt).IsRequired();
+            entity.Property(customer => customer.RowVersion).IsRowVersion();
+            entity.HasIndex(customer => customer.Status).HasDatabaseName("IX_Customers_Status");
+            entity.HasIndex(customer => customer.CreatedAt).HasDatabaseName("IX_Customers_CreatedAt");
+        });
+    }
+
+    private static void ConfigureCustomerContacts(ModelBuilder modelBuilder)
+    {
+        modelBuilder.Entity<CustomerContact>(entity =>
+        {
+            entity.ToTable("CustomerContacts", table =>
+            {
+                table.HasCheckConstraint("CK_CustomerContacts_Channel", "[Channel] IN ('Email', 'Phone')");
+                table.HasCheckConstraint(
+                    "CK_CustomerContacts_VerificationStatus",
+                    "[VerificationStatus] IN ('Unverified', 'Verified', 'Revoked')");
+                table.HasCheckConstraint(
+                    "CK_CustomerContacts_Status", "[Status] IN ('Active', 'Revoked')");
+            });
+            entity.HasKey(contact => contact.Id);
+            entity.Property(contact => contact.Id).UseIdentityColumn();
+            entity.Property(contact => contact.Channel).IsRequired().HasMaxLength(20);
+            entity.Property(contact => contact.Label).HasMaxLength(50);
+            entity.Property(contact => contact.DisplayValue).IsRequired().HasMaxLength(256);
+            entity.Property(contact => contact.NormalizedValue).IsRequired().HasMaxLength(256);
+            entity.Property(contact => contact.IsPrimary).IsRequired().HasDefaultValue(false);
+            entity.Property(contact => contact.VerificationStatus).IsRequired().HasMaxLength(20).HasDefaultValue("Unverified");
+            entity.Property(contact => contact.Status).IsRequired().HasMaxLength(20).HasDefaultValue("Active");
+            entity.Property(contact => contact.CreatedAt).IsRequired();
+            entity.Property(contact => contact.UpdatedAt).IsRequired();
+            entity.Property(contact => contact.RowVersion).IsRowVersion();
+            entity.HasOne(contact => contact.Customer)
+                .WithMany(customer => customer.Contacts)
+                .HasForeignKey(contact => contact.CustomerId)
+                .OnDelete(DeleteBehavior.Restrict);
+            entity.HasIndex(contact => new { contact.CustomerId, contact.Channel })
+                .HasDatabaseName("IX_CustomerContacts_Customer_Channel");
+            entity.HasIndex(contact => contact.NormalizedValue)
+                .HasDatabaseName("IX_CustomerContacts_NormalizedValue");
+            entity.HasIndex(contact => new { contact.CustomerId, contact.Channel })
+                .IsUnique()
+                .HasFilter("[IsPrimary] = 1 AND [Status] = 'Active'")
+                .HasDatabaseName("UQ_CustomerContacts_PrimaryPerChannel");
+            entity.HasIndex(contact => contact.NormalizedValue)
+                .IsUnique()
+                .HasFilter("[Channel] = 'Email' AND [VerificationStatus] = 'Verified' AND [Status] = 'Active'")
+                .HasDatabaseName("UQ_CustomerContacts_VerifiedEmail");
+        });
+    }
+
+    private static void ConfigureCustomerAddresses(ModelBuilder modelBuilder)
+    {
+        modelBuilder.Entity<CustomerAddress>(entity =>
+        {
+            entity.ToTable("CustomerAddresses", table =>
+            {
+                table.HasCheckConstraint(
+                    "CK_CustomerAddresses_Kind", "[Kind] IN ('Shipping', 'Billing')");
+            });
+            entity.HasKey(address => address.Id);
+            entity.Property(address => address.Id).UseIdentityColumn();
+            entity.Property(address => address.Kind).IsRequired().HasMaxLength(20);
+            entity.Property(address => address.AddressLine1).IsRequired().HasMaxLength(256);
+            entity.Property(address => address.AddressLine2).HasMaxLength(256);
+            entity.Property(address => address.City).IsRequired().HasMaxLength(128);
+            entity.Property(address => address.Region).HasMaxLength(128);
+            entity.Property(address => address.PostalCode).HasMaxLength(32);
+            entity.Property(address => address.Country).IsRequired().HasMaxLength(128);
+            entity.Property(address => address.IsDefault).IsRequired().HasDefaultValue(false);
+            entity.Property(address => address.CreatedAt).IsRequired();
+            entity.Property(address => address.UpdatedAt).IsRequired();
+            entity.Property(address => address.RowVersion).IsRowVersion();
+            entity.HasOne(address => address.Customer)
+                .WithMany(customer => customer.Addresses)
+                .HasForeignKey(address => address.CustomerId)
+                .OnDelete(DeleteBehavior.Restrict);
+            entity.HasIndex(address => new { address.CustomerId, address.Kind })
+                .HasDatabaseName("IX_CustomerAddresses_Customer_Kind");
+            entity.HasIndex(address => new { address.CustomerId, address.Kind })
+                .IsUnique()
+                .HasFilter("[IsDefault] = 1")
+                .HasDatabaseName("UQ_CustomerAddresses_DefaultPerKind");
+        });
+    }
+
+    private static void ConfigureContactChallenges(ModelBuilder modelBuilder)
+    {
+        modelBuilder.Entity<ContactChallenge>(entity =>
+        {
+            entity.ToTable("ContactChallenges", table =>
+            {
+                table.HasCheckConstraint(
+                    "CK_ContactChallenges_Purpose",
+                    "[Purpose] IN ('VerifyContact', 'GuestOrderLink', 'AccountRecovery')");
+                table.HasCheckConstraint(
+                    "CK_ContactChallenges_Channel", "[Channel] IN ('Email', 'Phone')");
+                table.HasCheckConstraint("CK_ContactChallenges_Attempts_NonNegative", "[Attempts] >= 0");
+            });
+            entity.HasKey(challenge => challenge.Id);
+            entity.Property(challenge => challenge.Id).UseIdentityColumn();
+            entity.Property(challenge => challenge.PublicId).IsRequired();
+            entity.Property(challenge => challenge.Purpose).IsRequired().HasMaxLength(30);
+            entity.Property(challenge => challenge.Channel).IsRequired().HasMaxLength(20);
+            entity.Property(challenge => challenge.DestinationNormalized).IsRequired().HasMaxLength(256);
+            entity.Property(challenge => challenge.CodeSalt).IsRequired().HasMaxLength(128);
+            entity.Property(challenge => challenge.CodeHash).IsRequired().HasMaxLength(128);
+            entity.Property(challenge => challenge.Attempts).IsRequired().HasDefaultValue(0);
+            entity.Property(challenge => challenge.CreatedAt).IsRequired();
+            entity.Property(challenge => challenge.RowVersion).IsRowVersion();
+            entity.HasOne(challenge => challenge.Customer)
+                .WithMany(customer => customer.Challenges)
+                .HasForeignKey(challenge => challenge.CustomerId)
+                .OnDelete(DeleteBehavior.Restrict);
+            entity.HasOne(challenge => challenge.CustomerContact)
+                .WithMany(contact => contact.Challenges)
+                .HasForeignKey(challenge => challenge.CustomerContactId)
+                .OnDelete(DeleteBehavior.Restrict);
+            entity.HasOne(challenge => challenge.Order)
+                .WithMany()
+                .HasForeignKey(challenge => challenge.OrderId)
+                .OnDelete(DeleteBehavior.Restrict);
+            entity.HasOne(challenge => challenge.IssuedByAdminUser)
+                .WithMany()
+                .HasForeignKey(challenge => challenge.IssuedByAdminUserId)
+                .OnDelete(DeleteBehavior.Restrict);
+            entity.HasOne(challenge => challenge.CompletedByAdminUser)
+                .WithMany()
+                .HasForeignKey(challenge => challenge.CompletedByAdminUserId)
+                .OnDelete(DeleteBehavior.Restrict);
+            entity.HasIndex(challenge => challenge.PublicId)
+                .IsUnique()
+                .HasDatabaseName("IX_ContactChallenges_PublicId");
+            entity.HasIndex(challenge => new { challenge.CustomerId, challenge.Purpose, challenge.CreatedAt })
+                .HasDatabaseName("IX_ContactChallenges_Customer_Purpose");
+            entity.HasIndex(challenge => new { challenge.DestinationNormalized, challenge.CreatedAt })
+                .HasDatabaseName("IX_ContactChallenges_Destination");
+            entity.HasIndex(challenge => challenge.OrderId)
+                .HasDatabaseName("IX_ContactChallenges_OrderId");
+        });
+    }
+
+    private static void ConfigureSuppliers(ModelBuilder modelBuilder)
+    {
+        modelBuilder.Entity<Supplier>(entity =>
+        {
+            entity.ToTable("Suppliers", table =>
+            {
+                table.HasCheckConstraint(
+                    "CK_Suppliers_PaymentTermsDays_NonNegative",
+                    "[PaymentTermsDays] IS NULL OR [PaymentTermsDays] >= 0");
+            });
+            entity.HasKey(supplier => supplier.Id);
+            entity.Property(supplier => supplier.Id).UseIdentityColumn();
+            entity.Property(supplier => supplier.Code).IsRequired().HasMaxLength(50);
+            entity.Property(supplier => supplier.LegalName).IsRequired().HasMaxLength(200);
+            entity.Property(supplier => supplier.DisplayName).HasMaxLength(200);
+            entity.Property(supplier => supplier.TaxReference).HasMaxLength(50);
+            entity.Property(supplier => supplier.PaymentTermsText).HasMaxLength(200);
+            entity.Property(supplier => supplier.IsActive).IsRequired().HasDefaultValue(true);
+            entity.Property(supplier => supplier.CreatedAt).IsRequired();
+            entity.Property(supplier => supplier.UpdatedAt).IsRequired();
+            entity.Property(supplier => supplier.RowVersion).IsRowVersion();
+            entity.HasIndex(supplier => supplier.Code)
+                .IsUnique()
+                .HasDatabaseName("IX_Suppliers_Code");
+            entity.HasIndex(supplier => new { supplier.IsActive, supplier.LegalName })
+                .HasDatabaseName("IX_Suppliers_IsActive_LegalName");
+        });
+    }
+
+    private static void ConfigureSupplierContacts(ModelBuilder modelBuilder)
+    {
+        modelBuilder.Entity<SupplierContact>(entity =>
+        {
+            entity.ToTable("SupplierContacts", table =>
+            {
+                table.HasCheckConstraint(
+                    "CK_SupplierContacts_Kind",
+                    "[Kind] IS NULL OR [Kind] IN ('Primary', 'Finance', 'Operations')");
+                table.HasCheckConstraint(
+                    "CK_SupplierContacts_AtLeastOneChannel",
+                    "[Email] IS NOT NULL OR [Phone] IS NOT NULL");
+            });
+            entity.HasKey(contact => contact.Id);
+            entity.Property(contact => contact.Id).UseIdentityColumn();
+            entity.Property(contact => contact.Kind).HasMaxLength(20);
+            entity.Property(contact => contact.Name).IsRequired().HasMaxLength(200);
+            entity.Property(contact => contact.Email).HasMaxLength(256);
+            entity.Property(contact => contact.Phone).HasMaxLength(64);
+            entity.Property(contact => contact.CreatedAt).IsRequired();
+            entity.Property(contact => contact.UpdatedAt).IsRequired();
+            entity.HasOne(contact => contact.Supplier)
+                .WithMany(supplier => supplier.Contacts)
+                .HasForeignKey(contact => contact.SupplierId)
+                .OnDelete(DeleteBehavior.Restrict);
+            entity.HasIndex(contact => contact.SupplierId)
+                .HasDatabaseName("IX_SupplierContacts_SupplierId");
+        });
+    }
+
+    private static void ConfigureSupplierAddresses(ModelBuilder modelBuilder)
+    {
+        modelBuilder.Entity<SupplierAddress>(entity =>
+        {
+            entity.ToTable("SupplierAddresses", table =>
+            {
+                table.HasCheckConstraint(
+                    "CK_SupplierAddresses_Kind",
+                    "[Kind] IN ('Billing', 'Shipping', 'Registered')");
+            });
+            entity.HasKey(address => address.Id);
+            entity.Property(address => address.Id).UseIdentityColumn();
+            entity.Property(address => address.Kind).IsRequired().HasMaxLength(20);
+            entity.Property(address => address.AddressLine1).IsRequired().HasMaxLength(256);
+            entity.Property(address => address.AddressLine2).HasMaxLength(256);
+            entity.Property(address => address.City).IsRequired().HasMaxLength(128);
+            entity.Property(address => address.Region).HasMaxLength(128);
+            entity.Property(address => address.PostalCode).HasMaxLength(32);
+            entity.Property(address => address.Country).IsRequired().HasMaxLength(128);
+            entity.Property(address => address.CreatedAt).IsRequired();
+            entity.Property(address => address.UpdatedAt).IsRequired();
+            entity.HasOne(address => address.Supplier)
+                .WithMany(supplier => supplier.Addresses)
+                .HasForeignKey(address => address.SupplierId)
+                .OnDelete(DeleteBehavior.Restrict);
+            entity.HasIndex(address => new { address.SupplierId, address.Kind })
+                .HasDatabaseName("IX_SupplierAddresses_Supplier_Kind");
         });
     }
 }

@@ -56,6 +56,15 @@ public sealed class Order
     /// <summary>SQL Server rowversion concurrency token.</summary>
     public byte[]? RowVersion { get; set; }
 
+    /// <summary>
+    /// Registered customer this order is associated with (Batch 1), or null for
+    /// guest/historical orders. Linking existing guest orders is deferred; the
+    /// snapshot below remains the historical contact record regardless.
+    /// </summary>
+    public int? CustomerId { get; set; }
+
+    public Customer? Customer { get; set; }
+
     public OrderCustomerSnapshot? CustomerSnapshot { get; set; }
 
     public ICollection<OrderItem> Items { get; set; } = new List<OrderItem>();

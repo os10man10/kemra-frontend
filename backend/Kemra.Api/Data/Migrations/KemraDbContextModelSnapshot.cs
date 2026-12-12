@@ -541,6 +541,312 @@ namespace Kemra.Api.Data.Migrations
                         });
                 });
 
+            modelBuilder.Entity("Kemra.Api.Models.ContactChallenge", b =>
+                {
+                    b.Property<int>("Id")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("int");
+
+                    SqlServerPropertyBuilderExtensions.UseIdentityColumn(b.Property<int>("Id"));
+
+                    b.Property<int>("Attempts")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("int")
+                        .HasDefaultValue(0);
+
+                    b.Property<string>("Channel")
+                        .IsRequired()
+                        .HasMaxLength(20)
+                        .HasColumnType("nvarchar(20)");
+
+                    b.Property<string>("CodeHash")
+                        .IsRequired()
+                        .HasMaxLength(128)
+                        .HasColumnType("nvarchar(128)");
+
+                    b.Property<string>("CodeSalt")
+                        .IsRequired()
+                        .HasMaxLength(128)
+                        .HasColumnType("nvarchar(128)");
+
+                    b.Property<int?>("CompletedByAdminUserId")
+                        .HasColumnType("int");
+
+                    b.Property<DateTimeOffset?>("ConsumedAt")
+                        .HasColumnType("datetimeoffset");
+
+                    b.Property<DateTimeOffset>("CreatedAt")
+                        .HasColumnType("datetimeoffset");
+
+                    b.Property<int>("CustomerContactId")
+                        .HasColumnType("int");
+
+                    b.Property<int>("CustomerId")
+                        .HasColumnType("int");
+
+                    b.Property<string>("DestinationNormalized")
+                        .IsRequired()
+                        .HasMaxLength(256)
+                        .HasColumnType("nvarchar(256)");
+
+                    b.Property<DateTimeOffset>("ExpiresAt")
+                        .HasColumnType("datetimeoffset");
+
+                    b.Property<DateTimeOffset?>("InvalidatedAt")
+                        .HasColumnType("datetimeoffset");
+
+                    b.Property<int>("IssuedByAdminUserId")
+                        .HasColumnType("int");
+
+                    b.Property<int?>("OrderId")
+                        .HasColumnType("int");
+
+                    b.Property<Guid>("PublicId")
+                        .HasColumnType("uniqueidentifier");
+
+                    b.Property<string>("Purpose")
+                        .IsRequired()
+                        .HasMaxLength(30)
+                        .HasColumnType("nvarchar(30)");
+
+                    b.Property<byte[]>("RowVersion")
+                        .IsConcurrencyToken()
+                        .ValueGeneratedOnAddOrUpdate()
+                        .HasColumnType("rowversion");
+
+                    b.HasKey("Id");
+
+                    b.HasIndex("CompletedByAdminUserId");
+
+                    b.HasIndex("CustomerContactId");
+
+                    b.HasIndex("IssuedByAdminUserId");
+
+                    b.HasIndex("OrderId")
+                        .HasDatabaseName("IX_ContactChallenges_OrderId");
+
+                    b.HasIndex("PublicId")
+                        .IsUnique()
+                        .HasDatabaseName("IX_ContactChallenges_PublicId");
+
+                    b.HasIndex("DestinationNormalized", "CreatedAt")
+                        .HasDatabaseName("IX_ContactChallenges_Destination");
+
+                    b.HasIndex("CustomerId", "Purpose", "CreatedAt")
+                        .HasDatabaseName("IX_ContactChallenges_Customer_Purpose");
+
+                    b.ToTable("ContactChallenges", null, t =>
+                        {
+                            t.HasCheckConstraint("CK_ContactChallenges_Attempts_NonNegative", "[Attempts] >= 0");
+
+                            t.HasCheckConstraint("CK_ContactChallenges_Channel", "[Channel] IN ('Email', 'Phone')");
+
+                            t.HasCheckConstraint("CK_ContactChallenges_Purpose", "[Purpose] IN ('VerifyContact', 'GuestOrderLink', 'AccountRecovery')");
+                        });
+                });
+
+            modelBuilder.Entity("Kemra.Api.Models.Customer", b =>
+                {
+                    b.Property<int>("Id")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("int");
+
+                    SqlServerPropertyBuilderExtensions.UseIdentityColumn(b.Property<int>("Id"));
+
+                    b.Property<DateTimeOffset>("CreatedAt")
+                        .HasColumnType("datetimeoffset");
+
+                    b.Property<string>("DisplayName")
+                        .IsRequired()
+                        .HasMaxLength(200)
+                        .HasColumnType("nvarchar(200)");
+
+                    b.Property<byte[]>("RowVersion")
+                        .IsConcurrencyToken()
+                        .ValueGeneratedOnAddOrUpdate()
+                        .HasColumnType("rowversion");
+
+                    b.Property<string>("Status")
+                        .IsRequired()
+                        .ValueGeneratedOnAdd()
+                        .HasMaxLength(20)
+                        .HasColumnType("nvarchar(20)")
+                        .HasDefaultValue("Active");
+
+                    b.Property<DateTimeOffset>("UpdatedAt")
+                        .HasColumnType("datetimeoffset");
+
+                    b.HasKey("Id");
+
+                    b.HasIndex("CreatedAt")
+                        .HasDatabaseName("IX_Customers_CreatedAt");
+
+                    b.HasIndex("Status")
+                        .HasDatabaseName("IX_Customers_Status");
+
+                    b.ToTable("Customers", null, t =>
+                        {
+                            t.HasCheckConstraint("CK_Customers_Status", "[Status] IN ('Active', 'Disabled')");
+                        });
+                });
+
+            modelBuilder.Entity("Kemra.Api.Models.CustomerAddress", b =>
+                {
+                    b.Property<int>("Id")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("int");
+
+                    SqlServerPropertyBuilderExtensions.UseIdentityColumn(b.Property<int>("Id"));
+
+                    b.Property<string>("AddressLine1")
+                        .IsRequired()
+                        .HasMaxLength(256)
+                        .HasColumnType("nvarchar(256)");
+
+                    b.Property<string>("AddressLine2")
+                        .HasMaxLength(256)
+                        .HasColumnType("nvarchar(256)");
+
+                    b.Property<string>("City")
+                        .IsRequired()
+                        .HasMaxLength(128)
+                        .HasColumnType("nvarchar(128)");
+
+                    b.Property<string>("Country")
+                        .IsRequired()
+                        .HasMaxLength(128)
+                        .HasColumnType("nvarchar(128)");
+
+                    b.Property<DateTimeOffset>("CreatedAt")
+                        .HasColumnType("datetimeoffset");
+
+                    b.Property<int>("CustomerId")
+                        .HasColumnType("int");
+
+                    b.Property<bool>("IsDefault")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("bit")
+                        .HasDefaultValue(false);
+
+                    b.Property<string>("Kind")
+                        .IsRequired()
+                        .HasMaxLength(20)
+                        .HasColumnType("nvarchar(20)");
+
+                    b.Property<string>("PostalCode")
+                        .HasMaxLength(32)
+                        .HasColumnType("nvarchar(32)");
+
+                    b.Property<string>("Region")
+                        .HasMaxLength(128)
+                        .HasColumnType("nvarchar(128)");
+
+                    b.Property<byte[]>("RowVersion")
+                        .IsConcurrencyToken()
+                        .ValueGeneratedOnAddOrUpdate()
+                        .HasColumnType("rowversion");
+
+                    b.Property<DateTimeOffset>("UpdatedAt")
+                        .HasColumnType("datetimeoffset");
+
+                    b.HasKey("Id");
+
+                    b.HasIndex("CustomerId", "Kind")
+                        .IsUnique()
+                        .HasDatabaseName("UQ_CustomerAddresses_DefaultPerKind")
+                        .HasFilter("[IsDefault] = 1");
+
+                    b.ToTable("CustomerAddresses", null, t =>
+                        {
+                            t.HasCheckConstraint("CK_CustomerAddresses_Kind", "[Kind] IN ('Shipping', 'Billing')");
+                        });
+                });
+
+            modelBuilder.Entity("Kemra.Api.Models.CustomerContact", b =>
+                {
+                    b.Property<int>("Id")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("int");
+
+                    SqlServerPropertyBuilderExtensions.UseIdentityColumn(b.Property<int>("Id"));
+
+                    b.Property<string>("Channel")
+                        .IsRequired()
+                        .HasMaxLength(20)
+                        .HasColumnType("nvarchar(20)");
+
+                    b.Property<DateTimeOffset>("CreatedAt")
+                        .HasColumnType("datetimeoffset");
+
+                    b.Property<int>("CustomerId")
+                        .HasColumnType("int");
+
+                    b.Property<string>("DisplayValue")
+                        .IsRequired()
+                        .HasMaxLength(256)
+                        .HasColumnType("nvarchar(256)");
+
+                    b.Property<bool>("IsPrimary")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("bit")
+                        .HasDefaultValue(false);
+
+                    b.Property<string>("Label")
+                        .HasMaxLength(50)
+                        .HasColumnType("nvarchar(50)");
+
+                    b.Property<string>("NormalizedValue")
+                        .IsRequired()
+                        .HasMaxLength(256)
+                        .HasColumnType("nvarchar(256)");
+
+                    b.Property<byte[]>("RowVersion")
+                        .IsConcurrencyToken()
+                        .ValueGeneratedOnAddOrUpdate()
+                        .HasColumnType("rowversion");
+
+                    b.Property<string>("Status")
+                        .IsRequired()
+                        .ValueGeneratedOnAdd()
+                        .HasMaxLength(20)
+                        .HasColumnType("nvarchar(20)")
+                        .HasDefaultValue("Active");
+
+                    b.Property<DateTimeOffset>("UpdatedAt")
+                        .HasColumnType("datetimeoffset");
+
+                    b.Property<string>("VerificationStatus")
+                        .IsRequired()
+                        .ValueGeneratedOnAdd()
+                        .HasMaxLength(20)
+                        .HasColumnType("nvarchar(20)")
+                        .HasDefaultValue("Unverified");
+
+                    b.Property<DateTimeOffset?>("VerifiedAt")
+                        .HasColumnType("datetimeoffset");
+
+                    b.HasKey("Id");
+
+                    b.HasIndex("NormalizedValue")
+                        .IsUnique()
+                        .HasDatabaseName("UQ_CustomerContacts_VerifiedEmail")
+                        .HasFilter("[Channel] = 'Email' AND [VerificationStatus] = 'Verified' AND [Status] = 'Active'");
+
+                    b.HasIndex("CustomerId", "Channel")
+                        .IsUnique()
+                        .HasDatabaseName("UQ_CustomerContacts_PrimaryPerChannel")
+                        .HasFilter("[IsPrimary] = 1 AND [Status] = 'Active'");
+
+                    b.ToTable("CustomerContacts", null, t =>
+                        {
+                            t.HasCheckConstraint("CK_CustomerContacts_Channel", "[Channel] IN ('Email', 'Phone')");
+
+                            t.HasCheckConstraint("CK_CustomerContacts_Status", "[Status] IN ('Active', 'Revoked')");
+
+                            t.HasCheckConstraint("CK_CustomerContacts_VerificationStatus", "[VerificationStatus] IN ('Unverified', 'Verified', 'Revoked')");
+                        });
+                });
+
             modelBuilder.Entity("Kemra.Api.Models.Discount", b =>
                 {
                     b.Property<int>("Id")
@@ -896,6 +1202,9 @@ namespace Kemra.Api.Data.Migrations
                         .HasColumnType("nchar(3)")
                         .IsFixedLength();
 
+                    b.Property<int?>("CustomerId")
+                        .HasColumnType("int");
+
                     b.Property<decimal>("DiscountAmount")
                         .HasColumnType("decimal(18,2)");
 
@@ -972,6 +1281,9 @@ namespace Kemra.Api.Data.Migrations
                     b.HasIndex("OrderNumber")
                         .IsUnique()
                         .HasDatabaseName("IX_Orders_OrderNumber");
+
+                    b.HasIndex("CustomerId", "CreatedAt")
+                        .HasDatabaseName("IX_Orders_CustomerId_CreatedAt");
 
                     b.ToTable("Orders", null, t =>
                         {
@@ -1543,6 +1855,177 @@ namespace Kemra.Api.Data.Migrations
                         });
                 });
 
+            modelBuilder.Entity("Kemra.Api.Models.Supplier", b =>
+                {
+                    b.Property<int>("Id")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("int");
+
+                    SqlServerPropertyBuilderExtensions.UseIdentityColumn(b.Property<int>("Id"));
+
+                    b.Property<string>("Code")
+                        .IsRequired()
+                        .HasMaxLength(50)
+                        .HasColumnType("nvarchar(50)");
+
+                    b.Property<DateTimeOffset>("CreatedAt")
+                        .HasColumnType("datetimeoffset");
+
+                    b.Property<string>("DisplayName")
+                        .HasMaxLength(200)
+                        .HasColumnType("nvarchar(200)");
+
+                    b.Property<bool>("IsActive")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("bit")
+                        .HasDefaultValue(true);
+
+                    b.Property<string>("LegalName")
+                        .IsRequired()
+                        .HasMaxLength(200)
+                        .HasColumnType("nvarchar(200)");
+
+                    b.Property<int?>("PaymentTermsDays")
+                        .HasColumnType("int");
+
+                    b.Property<string>("PaymentTermsText")
+                        .HasMaxLength(200)
+                        .HasColumnType("nvarchar(200)");
+
+                    b.Property<byte[]>("RowVersion")
+                        .IsConcurrencyToken()
+                        .ValueGeneratedOnAddOrUpdate()
+                        .HasColumnType("rowversion");
+
+                    b.Property<string>("TaxReference")
+                        .HasMaxLength(50)
+                        .HasColumnType("nvarchar(50)");
+
+                    b.Property<DateTimeOffset>("UpdatedAt")
+                        .HasColumnType("datetimeoffset");
+
+                    b.HasKey("Id");
+
+                    b.HasIndex("Code")
+                        .IsUnique()
+                        .HasDatabaseName("IX_Suppliers_Code");
+
+                    b.HasIndex("IsActive", "LegalName")
+                        .HasDatabaseName("IX_Suppliers_IsActive_LegalName");
+
+                    b.ToTable("Suppliers", null, t =>
+                        {
+                            t.HasCheckConstraint("CK_Suppliers_PaymentTermsDays_NonNegative", "[PaymentTermsDays] IS NULL OR [PaymentTermsDays] >= 0");
+                        });
+                });
+
+            modelBuilder.Entity("Kemra.Api.Models.SupplierAddress", b =>
+                {
+                    b.Property<int>("Id")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("int");
+
+                    SqlServerPropertyBuilderExtensions.UseIdentityColumn(b.Property<int>("Id"));
+
+                    b.Property<string>("AddressLine1")
+                        .IsRequired()
+                        .HasMaxLength(256)
+                        .HasColumnType("nvarchar(256)");
+
+                    b.Property<string>("AddressLine2")
+                        .HasMaxLength(256)
+                        .HasColumnType("nvarchar(256)");
+
+                    b.Property<string>("City")
+                        .IsRequired()
+                        .HasMaxLength(128)
+                        .HasColumnType("nvarchar(128)");
+
+                    b.Property<string>("Country")
+                        .IsRequired()
+                        .HasMaxLength(128)
+                        .HasColumnType("nvarchar(128)");
+
+                    b.Property<DateTimeOffset>("CreatedAt")
+                        .HasColumnType("datetimeoffset");
+
+                    b.Property<string>("Kind")
+                        .IsRequired()
+                        .HasMaxLength(20)
+                        .HasColumnType("nvarchar(20)");
+
+                    b.Property<string>("PostalCode")
+                        .HasMaxLength(32)
+                        .HasColumnType("nvarchar(32)");
+
+                    b.Property<string>("Region")
+                        .HasMaxLength(128)
+                        .HasColumnType("nvarchar(128)");
+
+                    b.Property<int>("SupplierId")
+                        .HasColumnType("int");
+
+                    b.Property<DateTimeOffset>("UpdatedAt")
+                        .HasColumnType("datetimeoffset");
+
+                    b.HasKey("Id");
+
+                    b.HasIndex("SupplierId", "Kind")
+                        .HasDatabaseName("IX_SupplierAddresses_Supplier_Kind");
+
+                    b.ToTable("SupplierAddresses", null, t =>
+                        {
+                            t.HasCheckConstraint("CK_SupplierAddresses_Kind", "[Kind] IN ('Billing', 'Shipping', 'Registered')");
+                        });
+                });
+
+            modelBuilder.Entity("Kemra.Api.Models.SupplierContact", b =>
+                {
+                    b.Property<int>("Id")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("int");
+
+                    SqlServerPropertyBuilderExtensions.UseIdentityColumn(b.Property<int>("Id"));
+
+                    b.Property<DateTimeOffset>("CreatedAt")
+                        .HasColumnType("datetimeoffset");
+
+                    b.Property<string>("Email")
+                        .HasMaxLength(256)
+                        .HasColumnType("nvarchar(256)");
+
+                    b.Property<string>("Kind")
+                        .HasMaxLength(20)
+                        .HasColumnType("nvarchar(20)");
+
+                    b.Property<string>("Name")
+                        .IsRequired()
+                        .HasMaxLength(200)
+                        .HasColumnType("nvarchar(200)");
+
+                    b.Property<string>("Phone")
+                        .HasMaxLength(64)
+                        .HasColumnType("nvarchar(64)");
+
+                    b.Property<int>("SupplierId")
+                        .HasColumnType("int");
+
+                    b.Property<DateTimeOffset>("UpdatedAt")
+                        .HasColumnType("datetimeoffset");
+
+                    b.HasKey("Id");
+
+                    b.HasIndex("SupplierId")
+                        .HasDatabaseName("IX_SupplierContacts_SupplierId");
+
+                    b.ToTable("SupplierContacts", null, t =>
+                        {
+                            t.HasCheckConstraint("CK_SupplierContacts_AtLeastOneChannel", "[Email] IS NOT NULL OR [Phone] IS NOT NULL");
+
+                            t.HasCheckConstraint("CK_SupplierContacts_Kind", "[Kind] IS NULL OR [Kind] IN ('Primary', 'Finance', 'Operations')");
+                        });
+                });
+
             modelBuilder.Entity("Kemra.Api.Models.Variant", b =>
                 {
                     b.Property<int>("Id")
@@ -1837,6 +2320,69 @@ namespace Kemra.Api.Data.Migrations
                     b.Navigation("Image");
                 });
 
+            modelBuilder.Entity("Kemra.Api.Models.ContactChallenge", b =>
+                {
+                    b.HasOne("Kemra.Api.Models.ApplicationUser", "CompletedByAdminUser")
+                        .WithMany()
+                        .HasForeignKey("CompletedByAdminUserId")
+                        .OnDelete(DeleteBehavior.Restrict);
+
+                    b.HasOne("Kemra.Api.Models.CustomerContact", "CustomerContact")
+                        .WithMany("Challenges")
+                        .HasForeignKey("CustomerContactId")
+                        .OnDelete(DeleteBehavior.Restrict)
+                        .IsRequired();
+
+                    b.HasOne("Kemra.Api.Models.Customer", "Customer")
+                        .WithMany("Challenges")
+                        .HasForeignKey("CustomerId")
+                        .OnDelete(DeleteBehavior.Restrict)
+                        .IsRequired();
+
+                    b.HasOne("Kemra.Api.Models.ApplicationUser", "IssuedByAdminUser")
+                        .WithMany()
+                        .HasForeignKey("IssuedByAdminUserId")
+                        .OnDelete(DeleteBehavior.Restrict)
+                        .IsRequired();
+
+                    b.HasOne("Kemra.Api.Models.Order", "Order")
+                        .WithMany()
+                        .HasForeignKey("OrderId")
+                        .OnDelete(DeleteBehavior.Restrict);
+
+                    b.Navigation("CompletedByAdminUser");
+
+                    b.Navigation("Customer");
+
+                    b.Navigation("CustomerContact");
+
+                    b.Navigation("IssuedByAdminUser");
+
+                    b.Navigation("Order");
+                });
+
+            modelBuilder.Entity("Kemra.Api.Models.CustomerAddress", b =>
+                {
+                    b.HasOne("Kemra.Api.Models.Customer", "Customer")
+                        .WithMany("Addresses")
+                        .HasForeignKey("CustomerId")
+                        .OnDelete(DeleteBehavior.Restrict)
+                        .IsRequired();
+
+                    b.Navigation("Customer");
+                });
+
+            modelBuilder.Entity("Kemra.Api.Models.CustomerContact", b =>
+                {
+                    b.HasOne("Kemra.Api.Models.Customer", "Customer")
+                        .WithMany("Contacts")
+                        .HasForeignKey("CustomerId")
+                        .OnDelete(DeleteBehavior.Restrict)
+                        .IsRequired();
+
+                    b.Navigation("Customer");
+                });
+
             modelBuilder.Entity("Kemra.Api.Models.Inventory", b =>
                 {
                     b.HasOne("Kemra.Api.Models.Product", "Product")
@@ -1883,10 +2429,17 @@ namespace Kemra.Api.Data.Migrations
 
             modelBuilder.Entity("Kemra.Api.Models.Order", b =>
                 {
+                    b.HasOne("Kemra.Api.Models.Customer", "Customer")
+                        .WithMany("Orders")
+                        .HasForeignKey("CustomerId")
+                        .OnDelete(DeleteBehavior.Restrict);
+
                     b.HasOne("Kemra.Api.Models.Discount", "Discount")
                         .WithMany()
                         .HasForeignKey("DiscountId")
                         .OnDelete(DeleteBehavior.Restrict);
+
+                    b.Navigation("Customer");
 
                     b.Navigation("Discount");
                 });
@@ -2019,6 +2572,28 @@ namespace Kemra.Api.Data.Migrations
                     b.Navigation("Group");
                 });
 
+            modelBuilder.Entity("Kemra.Api.Models.SupplierAddress", b =>
+                {
+                    b.HasOne("Kemra.Api.Models.Supplier", "Supplier")
+                        .WithMany("Addresses")
+                        .HasForeignKey("SupplierId")
+                        .OnDelete(DeleteBehavior.Restrict)
+                        .IsRequired();
+
+                    b.Navigation("Supplier");
+                });
+
+            modelBuilder.Entity("Kemra.Api.Models.SupplierContact", b =>
+                {
+                    b.HasOne("Kemra.Api.Models.Supplier", "Supplier")
+                        .WithMany("Contacts")
+                        .HasForeignKey("SupplierId")
+                        .OnDelete(DeleteBehavior.Restrict)
+                        .IsRequired();
+
+                    b.Navigation("Supplier");
+                });
+
             modelBuilder.Entity("Kemra.Api.Models.Variant", b =>
                 {
                     b.HasOne("Kemra.Api.Models.Product", "Product")
@@ -2119,6 +2694,22 @@ namespace Kemra.Api.Data.Migrations
                     b.Navigation("ProductCollections");
                 });
 
+            modelBuilder.Entity("Kemra.Api.Models.Customer", b =>
+                {
+                    b.Navigation("Addresses");
+
+                    b.Navigation("Challenges");
+
+                    b.Navigation("Contacts");
+
+                    b.Navigation("Orders");
+                });
+
+            modelBuilder.Entity("Kemra.Api.Models.CustomerContact", b =>
+                {
+                    b.Navigation("Challenges");
+                });
+
             modelBuilder.Entity("Kemra.Api.Models.Inventory", b =>
                 {
                     b.Navigation("Movements");
@@ -2152,6 +2743,13 @@ namespace Kemra.Api.Data.Migrations
             modelBuilder.Entity("Kemra.Api.Models.ProductOptionGroup", b =>
                 {
                     b.Navigation("Values");
+                });
+
+            modelBuilder.Entity("Kemra.Api.Models.Supplier", b =>
+                {
+                    b.Navigation("Addresses");
+
+                    b.Navigation("Contacts");
                 });
 
             modelBuilder.Entity("Kemra.Api.Models.Variant", b =>
