@@ -63,6 +63,23 @@ public static class DiscountUsageSqlEndpointChecks
         {
             using var csrfClient = CreateCookieClient(client);
             var csrfToken = await GetCsrfTokenAsync(csrfClient, AdminRoles.Owner);
+            // K-2: seed a stored actor and send its generated id on mutation requests.
+            // (Users/AuditLogs are excluded from the baseline counts below.)
+            int actorId;
+            using (var scope = app.Services.CreateScope())
+            {
+                var db = scope.ServiceProvider.GetRequiredService<KemraDbContext>();
+                var actor = new ApplicationUser
+                {
+                    UserName = $"k2-actor-{Guid.NewGuid():N}@example.test",
+                    Email = $"k2-actor-{Guid.NewGuid():N}@example.test",
+                    EmailConfirmed = true
+                };
+                db.Users.Add(actor);
+                await db.SaveChangesAsync();
+                actorId = actor.Id;
+            }
+            csrfClient.DefaultRequestHeaders.Add(TestAuthHandler.UserIdHeader, actorId.ToString());
 
             var baseline = await CountAffectedTablesAsync(app.Services);
 
@@ -624,6 +641,19 @@ public static class DiscountUsageSqlEndpointChecks
                 return baseline.Count == final.Count
                     && baseline.All(pair => final.TryGetValue(pair.Key, out var count) && count == pair.Value);
             });
+
+            // K-2 seeded actor cleanup: audit rows first (FK), then the user.
+            using (var scope = app.Services.CreateScope())
+            {
+                var db = scope.ServiceProvider.GetRequiredService<KemraDbContext>();
+                var actorAudits = await db.AuditLogs
+                    .Where(audit => audit.AdminUserId == actorId)
+                    .ToListAsync();
+                db.AuditLogs.RemoveRange(actorAudits);
+                var actor = await db.Users.FindAsync(new object[] { actorId });
+                if (actor is not null) db.Users.Remove(actor);
+                await db.SaveChangesAsync();
+            }
         }, AdminCatalogEndpointChecks.ConfigureTestApp, appArgs, null);
     }
 

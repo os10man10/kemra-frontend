@@ -122,12 +122,17 @@ public static class AdminCatalogEndpoints
         discounts.MapPost("", async (AdminSaveDiscountRequest request, KemraDbContext db, HttpContext httpContext, CancellationToken cancellationToken) =>
         {
             if (!TryValidateDiscount(request, out var code, out var type, out var errors)) return Results.ValidationProblem(errors);
+            var actorId = await ResolveVerifiedActorIdAsync(db, httpContext, cancellationToken);
+            if (actorId is null) return DiscountSaveUnavailable();
             var discount = new Discount { Code = code, DiscountType = type, Value = request.Value, MinimumSubtotal = request.MinimumSubtotal, StartsAt = request.StartsAt, EndsAt = request.EndsAt, IsActive = request.IsActive, MaxUsageCount = request.MaxUsageCount.IsPresent ? request.MaxUsageCount.Value : null };
             db.Discounts.Add(discount);
-            AddAdminAudit(db, await ResolveExistingActorIdAsync(db, httpContext, cancellationToken), httpContext.TraceIdentifier, "discount.created", "Discount", code,
+            AddAdminAudit(db, actorId.Value, httpContext.TraceIdentifier, "discount.created", "Discount", code,
                 null, new { discount.Code, discount.DiscountType, discount.Value, discount.MinimumSubtotal, discount.MaxUsageCount, discount.IsActive }, null, DateTimeOffset.UtcNow);
             try { await db.SaveChangesAsync(cancellationToken); }
             catch (DbUpdateException exception) when (IsUniqueIndexViolation(exception)) { return Results.Conflict(new { detail = "A discount with this code already exists." }); }
+            // K-2/L2: any other persistence failure (including the audit write in this same
+            // SaveChanges) surfaces as 503; the single SaveChanges rolls the mutation back.
+            catch (DbUpdateException) { return DiscountSaveUnavailable(); }
             return Results.Created($"/api/v1/admin/discounts/{discount.Id}", ToAdminDiscountDto(discount));
         })
         .WithName("CreateAdminDiscount")
@@ -136,13 +141,16 @@ public static class AdminCatalogEndpoints
         .ProducesValidationProblem()
         .ProducesProblem(StatusCodes.Status401Unauthorized)
         .ProducesProblem(StatusCodes.Status403Forbidden)
-        .ProducesProblem(StatusCodes.Status409Conflict);
+        .ProducesProblem(StatusCodes.Status409Conflict)
+        .ProducesProblem(StatusCodes.Status503ServiceUnavailable);
 
         discounts.MapPut("/{id:int}", async (int id, AdminSaveDiscountRequest request, KemraDbContext db, HttpContext httpContext, CancellationToken cancellationToken) =>
         {
             if (!TryValidateDiscount(request, out var code, out var type, out var errors)) return Results.ValidationProblem(errors);
             var discount = await db.Discounts.FirstOrDefaultAsync(item => item.Id == id, cancellationToken);
             if (discount is null) return Results.NotFound();
+            var actorId = await ResolveVerifiedActorIdAsync(db, httpContext, cancellationToken);
+            if (actorId is null) return DiscountSaveUnavailable();
             var auditBefore = new { discount.Code, discount.DiscountType, discount.Value, discount.MinimumSubtotal, discount.MaxUsageCount, discount.IsActive };
             discount.Code = code;
             discount.DiscountType = type;
@@ -157,11 +165,14 @@ public static class AdminCatalogEndpoints
             {
                 discount.MaxUsageCount = request.MaxUsageCount.Value;
             }
-            AddAdminAudit(db, await ResolveExistingActorIdAsync(db, httpContext, cancellationToken), httpContext.TraceIdentifier, "discount.updated", "Discount", discount.Id.ToString(),
+            AddAdminAudit(db, actorId.Value, httpContext.TraceIdentifier, "discount.updated", "Discount", discount.Id.ToString(),
                 auditBefore, new { discount.Code, discount.DiscountType, discount.Value, discount.MinimumSubtotal, discount.MaxUsageCount, discount.IsActive }, null, DateTimeOffset.UtcNow);
             try { await db.SaveChangesAsync(cancellationToken); }
             catch (DbUpdateConcurrencyException) { return Results.Conflict(new { detail = "The discount changed. Reload and retry." }); }
             catch (DbUpdateException exception) when (IsUniqueIndexViolation(exception)) { return Results.Conflict(new { detail = "A discount with this code already exists." }); }
+            // K-2/L2: any other persistence failure (including the audit write in this same
+            // SaveChanges) surfaces as 503; the single SaveChanges rolls the mutation back.
+            catch (DbUpdateException) { return DiscountSaveUnavailable(); }
             return Results.Ok(ToAdminDiscountDto(discount));
         })
         .WithName("UpdateAdminDiscount")
@@ -171,7 +182,8 @@ public static class AdminCatalogEndpoints
         .ProducesProblem(StatusCodes.Status401Unauthorized)
         .ProducesProblem(StatusCodes.Status403Forbidden)
         .ProducesProblem(StatusCodes.Status404NotFound)
-        .ProducesProblem(StatusCodes.Status409Conflict);
+        .ProducesProblem(StatusCodes.Status409Conflict)
+        .ProducesProblem(StatusCodes.Status503ServiceUnavailable);
 
         orders.MapGet("", async (KemraDbContext db, CancellationToken cancellationToken) =>
         {
@@ -312,14 +324,16 @@ public static class AdminCatalogEndpoints
                 db.OrderEvents.Add(new OrderEvent { OrderId = order.Id, EventType = "OrderStatusChanged", PreviousValue = previousOrderStatus, NewValue = order.OrderStatus, Reason = request.Reason, Note = request.Note, OccurredAt = now });
             if (previousPaymentStatus != order.PaymentStatus)
                 db.OrderEvents.Add(new OrderEvent { OrderId = order.Id, EventType = "PaymentStatusChanged", PreviousValue = previousPaymentStatus, NewValue = order.PaymentStatus, Reason = request.Reason, Note = request.Note, OccurredAt = now });
-            if (previousPaymentStatus != order.PaymentStatus)
-                AddAdminAudit(db, actorId, httpRequest.HttpContext.TraceIdentifier,
+            // K-2 scope excludes this order handler: keep its pre-K-2 audit behavior
+            // (attribute only when an existing actor resolved) behind the non-null guard.
+            if (previousPaymentStatus != order.PaymentStatus && actorId is not null)
+                AddAdminAudit(db, actorId.Value, httpRequest.HttpContext.TraceIdentifier,
                     isPaymentReversal ? "order.payment_status.reversed" : "order.payment_status_changed",
                     "Order", order.Id.ToString(),
                     new { PaymentStatus = previousPaymentStatus }, new { PaymentStatus = order.PaymentStatus },
                     request.Reason, now);
-            if (previousOrderStatus != order.OrderStatus || previousFulfillmentStatus != order.FulfillmentStatus)
-                AddAdminAudit(db, actorId, httpRequest.HttpContext.TraceIdentifier,
+            if ((previousOrderStatus != order.OrderStatus || previousFulfillmentStatus != order.FulfillmentStatus) && actorId is not null)
+                AddAdminAudit(db, actorId.Value, httpRequest.HttpContext.TraceIdentifier,
                     "order.status_changed",
                     "Order", order.Id.ToString(),
                     new { OrderStatus = previousOrderStatus, FulfillmentStatus = previousFulfillmentStatus },
@@ -406,6 +420,7 @@ public static class AdminCatalogEndpoints
         catalog.MapPost(CategoriesRelativeRoute, async (
             AdminCreateCategoryRequest request,
             KemraDbContext db,
+            HttpContext httpContext,
             CancellationToken cancellationToken) =>
         {
             if (!TryValidateCategoryCreate(request, out var values, out var errors))
@@ -436,6 +451,9 @@ public static class AdminCatalogEndpoints
                 return CategoryReferenceInvalid("parentId", "Parent category does not exist.");
             }
 
+            var actorId = await ResolveVerifiedActorIdAsync(db, httpContext, cancellationToken);
+            if (actorId is null) return SaveUnavailable();
+
             var category = new Category
             {
                 Slug = values.Slug,
@@ -451,9 +469,17 @@ public static class AdminCatalogEndpoints
 
             db.Categories.Add(category);
 
+            // Create needs the identity value for the audit entity id, so the mutation and
+            // the audit row are committed as one explicit unit (id assigned by SaveChanges).
+            await using var createTransaction = await db.Database.BeginTransactionAsync(cancellationToken);
             try
             {
                 await db.SaveChangesAsync(cancellationToken);
+                AddAdminAudit(db, actorId.Value,
+                    httpContext.TraceIdentifier, "category.created", "Category", category.Id.ToString(),
+                    null, CategoryAuditSnapshot(category), null, DateTimeOffset.UtcNow);
+                await db.SaveChangesAsync(cancellationToken);
+                await createTransaction.CommitAsync(cancellationToken);
             }
             catch (DbUpdateException exception) when (IsUniqueSlugViolation(exception))
             {
@@ -483,6 +509,7 @@ public static class AdminCatalogEndpoints
             int id,
             AdminUpdateCategoryRequest request,
             KemraDbContext db,
+            HttpContext httpContext,
             CancellationToken cancellationToken) =>
         {
             if (!TryValidateCategoryUpdate(request, out var values, out var errors))
@@ -529,6 +556,10 @@ public static class AdminCatalogEndpoints
                 return CategoryReferenceInvalid("parentId", "Invalid parent; a category cannot be its own ancestor.");
             }
 
+            var actorId = await ResolveVerifiedActorIdAsync(db, httpContext, cancellationToken);
+            if (actorId is null) return SaveUnavailable();
+
+            var beforeCategory = CategoryAuditSnapshot(category);
             category.Slug = values.Slug;
             category.Name = values.Name;
             category.Position = values.Position;
@@ -538,6 +569,10 @@ public static class AdminCatalogEndpoints
             category.ParentId = values.ParentId;
             category.ImageMediaAssetId = values.ImageMediaAssetId;
             category.Description = values.Description;
+
+            AddAdminAudit(db, actorId.Value,
+                httpContext.TraceIdentifier, "category.updated", "Category", category.Id.ToString(),
+                beforeCategory, CategoryAuditSnapshot(category), null, DateTimeOffset.UtcNow);
 
             try
             {
@@ -573,6 +608,7 @@ public static class AdminCatalogEndpoints
         catalog.MapDelete(CategoryByIdRelativeRoute, async (
             int id,
             KemraDbContext db,
+            HttpContext httpContext,
             CancellationToken cancellationToken,
             bool reassignProducts = false) =>
         {
@@ -638,6 +674,12 @@ public static class AdminCatalogEndpoints
                     return CategoryInUse("This section or one of its subcategories still has products. Retry and confirm moving them to Uncategorized before deleting the section.");
                 }
 
+                var actorId = await ResolveVerifiedActorIdAsync(db, httpContext, cancellationToken);
+                if (actorId is null)
+                {
+                    return SaveUnavailable();
+                }
+
                 if ((hasProducts || hasCollections) && reassignProducts)
                 {
                     var productsInTree = await db.Products
@@ -652,6 +694,11 @@ public static class AdminCatalogEndpoints
                 var childCategories = await db.Categories
                     .Where(item => item.Id != id && categoryTreeIds.Contains(item.Id))
                     .ToListAsync(cancellationToken);
+                AddAdminAudit(db, actorId.Value,
+                    httpContext.TraceIdentifier, "category.deleted", "Category", category.Id.ToString(),
+                    CategoryAuditSnapshot(category), null,
+                    reassignProducts ? "Products in the deleted tree were reassigned to uncategorized." : null,
+                    DateTimeOffset.UtcNow);
                 db.Categories.RemoveRange(childCategories);
                 db.Categories.Remove(category);
 
@@ -759,6 +806,7 @@ public static class AdminCatalogEndpoints
         catalog.MapPost(CollectionsRelativeRoute, async (
             AdminCreateCollectionRequest request,
             KemraDbContext db,
+            HttpContext httpContext,
             CancellationToken cancellationToken) =>
         {
             if (!TryValidateCollectionCreate(request, out var values, out var errors))
@@ -783,6 +831,9 @@ public static class AdminCatalogEndpoints
                 }
             }
 
+            var actorId = await ResolveVerifiedActorIdAsync(db, httpContext, cancellationToken);
+            if (actorId is null) return CollectionSaveUnavailable();
+
             var collection = new Collection
             {
                 Slug = values.Slug,
@@ -796,9 +847,17 @@ public static class AdminCatalogEndpoints
 
             db.Collections.Add(collection);
 
+            // Create needs the identity value for the audit entity id, so the mutation and
+            // the audit row are committed as one explicit unit (id assigned by SaveChanges).
+            await using var createTransaction = await db.Database.BeginTransactionAsync(cancellationToken);
             try
             {
                 await db.SaveChangesAsync(cancellationToken);
+                AddAdminAudit(db, actorId.Value,
+                    httpContext.TraceIdentifier, "collection.created", "Collection", collection.Id.ToString(),
+                    null, CollectionAuditSnapshot(collection), null, DateTimeOffset.UtcNow);
+                await db.SaveChangesAsync(cancellationToken);
+                await createTransaction.CommitAsync(cancellationToken);
             }
             catch (DbUpdateException exception) when (IsUniqueSlugViolation(exception))
             {
@@ -828,6 +887,7 @@ public static class AdminCatalogEndpoints
             int id,
             AdminUpdateCollectionRequest request,
             KemraDbContext db,
+            HttpContext httpContext,
             CancellationToken cancellationToken) =>
         {
             if (!TryValidateCollectionUpdate(request, out var values, out var errors))
@@ -858,6 +918,10 @@ public static class AdminCatalogEndpoints
                 }
             }
 
+            var actorId = await ResolveVerifiedActorIdAsync(db, httpContext, cancellationToken);
+            if (actorId is null) return CollectionSaveUnavailable();
+
+            var beforeCollection = CollectionAuditSnapshot(collection);
             collection.Slug = values.Slug;
             collection.Name = values.Name;
             collection.Description = values.Description;
@@ -865,6 +929,10 @@ public static class AdminCatalogEndpoints
             collection.NavigationEnabled = values.NavigationEnabled;
             collection.HomeEnabled = values.HomeEnabled;
             collection.ImageMediaAssetId = values.ImageMediaAssetId;
+
+            AddAdminAudit(db, actorId.Value,
+                httpContext.TraceIdentifier, "collection.updated", "Collection", collection.Id.ToString(),
+                beforeCollection, CollectionAuditSnapshot(collection), null, DateTimeOffset.UtcNow);
 
             try
             {
@@ -898,6 +966,7 @@ public static class AdminCatalogEndpoints
         catalog.MapDelete(CollectionByIdRelativeRoute, async (
             int id,
             KemraDbContext db,
+            HttpContext httpContext,
             CancellationToken cancellationToken) =>
         {
             // Preserve Serializable + cancellation; dispose/rollback in finally. Any DB failure
@@ -926,6 +995,15 @@ public static class AdminCatalogEndpoints
                     return CollectionInUse();
                 }
 
+                var actorId = await ResolveVerifiedActorIdAsync(db, httpContext, cancellationToken);
+                if (actorId is null)
+                {
+                    return CollectionSaveUnavailable();
+                }
+
+                AddAdminAudit(db, actorId.Value,
+                    httpContext.TraceIdentifier, "collection.deleted", "Collection", collection.Id.ToString(),
+                    CollectionAuditSnapshot(collection), null, null, DateTimeOffset.UtcNow);
                 db.Collections.Remove(collection);
 
                 await db.SaveChangesAsync(cancellationToken);
@@ -1047,6 +1125,7 @@ public static class AdminCatalogEndpoints
             int id,
             AdminSetCollectionProductsRequest request,
             KemraDbContext db,
+            HttpContext httpContext,
             CancellationToken cancellationToken) =>
         {
             if (!await db.Collections.AnyAsync(collection => collection.Id == id, cancellationToken))
@@ -1073,6 +1152,9 @@ public static class AdminCatalogEndpoints
                 });
             }
 
+            var actorId = await ResolveVerifiedActorIdAsync(db, httpContext, cancellationToken);
+            if (actorId is null) return CollectionSaveUnavailable();
+
             await using var transaction = await db.Database.BeginTransactionAsync(IsolationLevel.Serializable, cancellationToken);
             var current = await db.ProductCollections.Where(link => link.CollectionId == id).ToListAsync(cancellationToken);
             var keep = requested.ToHashSet();
@@ -1082,6 +1164,11 @@ public static class AdminCatalogEndpoints
             {
                 db.ProductCollections.Add(new ProductCollection { CollectionId = id, ProductId = productId });
             }
+
+            AddAdminAudit(db, actorId.Value,
+                httpContext.TraceIdentifier, "collection.products_updated", "Collection", id.ToString(),
+                new { ProductIds = current.Select(link => link.ProductId).OrderBy(productId => productId).ToArray() },
+                new { ProductIds = requested.OrderBy(productId => productId).ToArray() }, null, DateTimeOffset.UtcNow);
 
             try
             {
@@ -1287,7 +1374,7 @@ public static class AdminCatalogEndpoints
 
             await using var transaction = await db.Database.BeginTransactionAsync(cancellationToken);
             var batchId = Guid.NewGuid();
-            var actorId = await ResolveExistingActorIdAsync(db, httpContext, cancellationToken);
+            var actorId = await ResolveVerifiedActorIdAsync(db, httpContext, cancellationToken);
 
             // Validate the whole batch before mutating any tracked row. This keeps early
             // validation returns free of partial inventory or movement changes.
@@ -1321,6 +1408,10 @@ public static class AdminCatalogEndpoints
                     return Results.Conflict(new { detail = "On-hand stock cannot be lower than reserved stock." });
                 prepared.Add((change, inventory, previousOnHand, previousReserved));
             }
+
+            // K-2 fail-closed: checked after whole-batch validation (404/409 precedence
+            // above) but before any inventory row, movement or audit row is created.
+            if (actorId is null) return InventorySaveUnavailable();
 
             var results = new List<AdminInventoryAdjustmentResult>(prepared.Count);
             foreach (var item in prepared)
@@ -1363,7 +1454,7 @@ public static class AdminCatalogEndpoints
                 results.Add(new AdminInventoryAdjustmentResult(change.ProductId, change.VariantId, change.OnHand, item.PreviousReserved, ""));
             }
 
-            AddAdminAudit(db, actorId, httpContext.TraceIdentifier, "inventory.adjustments", "InventoryAdjustment", batchId.ToString(),
+            AddAdminAudit(db, actorId.Value, httpContext.TraceIdentifier, "inventory.adjustments", "InventoryAdjustment", batchId.ToString(),
                 prepared.Select(item => new { item.Change.ProductId, item.Change.VariantId, OnHand = item.PreviousOnHand }).ToList(),
                 changes.Select(change => new { change.ProductId, change.VariantId, change.OnHand }).ToList(),
                 null, DateTimeOffset.UtcNow);
@@ -1413,7 +1504,8 @@ public static class AdminCatalogEndpoints
         .ProducesProblem(StatusCodes.Status401Unauthorized)
         .ProducesProblem(StatusCodes.Status403Forbidden)
         .ProducesProblem(StatusCodes.Status404NotFound)
-        .ProducesProblem(StatusCodes.Status409Conflict);
+        .ProducesProblem(StatusCodes.Status409Conflict)
+        .ProducesProblem(StatusCodes.Status503ServiceUnavailable);
 
         catalog.MapPost(ProductsRelativeRoute, async (
             AdminCreateProductRequest request,
@@ -1496,6 +1588,9 @@ public static class AdminCatalogEndpoints
                 return ProductReferenceInvalid(exception.Field, exception.Message);
             }
 
+            var actorId = await ResolveVerifiedActorIdAsync(db, httpContext, cancellationToken);
+            if (actorId is null) return ProductSaveUnavailable();
+
             var product = new Product
             {
                 Title = productValues.Title,
@@ -1532,7 +1627,7 @@ public static class AdminCatalogEndpoints
                 db.Inventories.Add(inventory);
                 if (TryCreateInventoryMovement(inventory, 0, quantity, 0, 0, InitialStockMovementReason, null, out var openingMovement))
                 {
-                    openingMovement!.UserId = await ResolveExistingActorIdAsync(db, httpContext, cancellationToken);
+                    openingMovement!.UserId = actorId;
                     db.InventoryMovements.Add(openingMovement!);
                 }
             }
@@ -1542,7 +1637,7 @@ public static class AdminCatalogEndpoints
             try
             {
                 await db.SaveChangesAsync(cancellationToken);
-                AddAdminAudit(db, await ResolveExistingActorIdAsync(db, httpContext, cancellationToken), httpContext.TraceIdentifier, "product.created", "Product", product.Id.ToString(),
+                AddAdminAudit(db, actorId.Value, httpContext.TraceIdentifier, "product.created", "Product", product.Id.ToString(),
                     null, new { product.Price, product.CompareAtPrice }, null, DateTimeOffset.UtcNow);
 
                 if (variantConfiguration is not null)
@@ -1635,7 +1730,7 @@ public static class AdminCatalogEndpoints
                                 null,
                                 out var openingMovement))
                         {
-                            openingMovement!.UserId = await ResolveExistingActorIdAsync(db, httpContext, cancellationToken);
+                            openingMovement!.UserId = actorId;
                             db.InventoryMovements.Add(openingMovement!);
                         }
                     }
@@ -1782,6 +1877,9 @@ public static class AdminCatalogEndpoints
             if (product.PublicationStatus == "published"
                 && (activePrices.Count == 0 || updates.Any(item => item.IsActive && !item.InventoryQuantity.HasValue)))
                 return Results.ValidationProblem(new Dictionary<string, string[]> { ["variants"] = ["A published product must keep an active option with an explicit inventory quantity."] });
+            var actorId = await ResolveVerifiedActorIdAsync(db, httpRequest.HttpContext, cancellationToken);
+            if (actorId is null) return ProductUpdateUnavailable();
+
             var batchId = Guid.NewGuid();
             await using var transaction = await db.Database.BeginTransactionAsync(cancellationToken);
             foreach (var update in updates)
@@ -1823,13 +1921,13 @@ public static class AdminCatalogEndpoints
                 }
                 if (TryCreateInventoryMovement(inventory, before, quantity, reserved, reserved, AdminAdjustmentMovementReason, batchId, out var movement))
                 {
-                    movement!.UserId = await ResolveExistingActorIdAsync(db, httpRequest.HttpContext, cancellationToken);
+                    movement!.UserId = actorId;
                     db.InventoryMovements.Add(movement!);
                 }
             }
             product.Price = activePrices.Count > 0 ? activePrices.Min() : updates.Min(item => item.Price);
             db.Entry(product).Property(item => item.Price).IsModified = true;
-            AddAdminAudit(db, await ResolveExistingActorIdAsync(db, httpRequest.HttpContext, cancellationToken), httpRequest.HttpContext.TraceIdentifier, "product.variants_updated", "Product", product.Id.ToString(),
+            AddAdminAudit(db, actorId.Value, httpRequest.HttpContext.TraceIdentifier, "product.variants_updated", "Product", product.Id.ToString(),
                 auditBefore, new { product.Price, product.CompareAtPrice }, null, DateTimeOffset.UtcNow);
             try
             {
@@ -1874,7 +1972,8 @@ public static class AdminCatalogEndpoints
         .ProducesProblem(StatusCodes.Status404NotFound)
         .ProducesProblem(StatusCodes.Status409Conflict)
         .ProducesProblem(StatusCodes.Status412PreconditionFailed)
-        .ProducesProblem(StatusCodes.Status428PreconditionRequired);
+        .ProducesProblem(StatusCodes.Status428PreconditionRequired)
+        .ProducesProblem(StatusCodes.Status503ServiceUnavailable);
 
         // Full replacement. If-Match is checked before any database access, then against the
         // tracked current rowversion, and SaveChanges performs EF concurrency validation.
@@ -2092,6 +2191,9 @@ public static class AdminCatalogEndpoints
                 ? resolvedImages.Select(image => image.Asset.Url).ToList()
                 : effectiveImages is not null ? EffectiveImageUrls(effectiveImages) : currentImageUrls;
 
+            var actorId = await ResolveVerifiedActorIdAsync(db, httpRequest.HttpContext, cancellationToken);
+            if (actorId is null) return ProductUpdateUnavailable();
+
             IDbContextTransaction? optionTransaction = null;
             if (optionSchemaEdit)
             {
@@ -2289,7 +2391,7 @@ public static class AdminCatalogEndpoints
                             batchId,
                             out var movement))
                     {
-                        movement!.UserId = await ResolveExistingActorIdAsync(db, httpRequest.HttpContext, cancellationToken);
+                        movement!.UserId = actorId;
                         db.InventoryMovements.Add(movement!);
                     }
                 }
@@ -2327,12 +2429,12 @@ public static class AdminCatalogEndpoints
                         Guid.NewGuid(),
                         out var movement))
                 {
-                    movement!.UserId = await ResolveExistingActorIdAsync(db, httpRequest.HttpContext, cancellationToken);
+                    movement!.UserId = actorId;
                     db.InventoryMovements.Add(movement!);
                 }
             }
 
-            AddAdminAudit(db, await ResolveExistingActorIdAsync(db, httpRequest.HttpContext, cancellationToken), httpRequest.HttpContext.TraceIdentifier, "product.updated", "Product", product.Id.ToString(),
+            AddAdminAudit(db, actorId.Value, httpRequest.HttpContext.TraceIdentifier, "product.updated", "Product", product.Id.ToString(),
                 auditBefore, new { product.Price, product.CompareAtPrice }, null, DateTimeOffset.UtcNow);
 
             try
@@ -2494,6 +2596,9 @@ public static class AdminCatalogEndpoints
                 return Results.ValidationProblem(saleErrors);
             }
 
+            var actorId = await ResolveVerifiedActorIdAsync(db, httpRequest.HttpContext, cancellationToken);
+            if (actorId is null) return ProductUpdateUnavailable();
+
             // Apply only supplied patch properties; server-managed Id/RowVersion/Source/SourceKey are never touched.
             if (patch.Title.IsPresent) product.Title = productValues.Title;
             if (patch.CategoryId.IsPresent) product.CategoryId = productValues.CategoryId;
@@ -2509,7 +2614,7 @@ public static class AdminCatalogEndpoints
             if (patch.PublicationStatus.IsPresent) product.PublicationStatus = productValues.PublicationStatus;
             if (patch.Tags.IsPresent) product.Tags = productValues.Tags;
 
-            AddAdminAudit(db, await ResolveExistingActorIdAsync(db, httpRequest.HttpContext, cancellationToken), httpRequest.HttpContext.TraceIdentifier, "product.patched", "Product", product.Id.ToString(),
+            AddAdminAudit(db, actorId.Value, httpRequest.HttpContext.TraceIdentifier, "product.patched", "Product", product.Id.ToString(),
                 auditBefore, new { product.Price, product.CompareAtPrice }, null, DateTimeOffset.UtcNow);
 
             try
@@ -2610,6 +2715,9 @@ public static class AdminCatalogEndpoints
             // Inventory row for this product (Inventory.Product Restrict) already conflicts above,
             // so a separate InventoryMovements existence query cannot change the result. It is not run.
 
+            var actorId = await ResolveVerifiedActorIdAsync(db, httpRequest.HttpContext, cancellationToken);
+            if (actorId is null) return ProductDeleteUnavailable();
+
             // Only rows owned by this product are eligible for cleanup. Shared Collection,
             // Category, Audience, MediaAsset, Order*, Inventory* and ApplicationUser are never removed.
             var productCollections = await db.ProductCollections
@@ -2642,7 +2750,7 @@ public static class AdminCatalogEndpoints
 
             try
             {
-                AddAdminAudit(db, await ResolveExistingActorIdAsync(db, httpRequest.HttpContext, cancellationToken), httpRequest.HttpContext.TraceIdentifier, "product.deleted", "Product", product.Id.ToString(),
+                AddAdminAudit(db, actorId.Value, httpRequest.HttpContext.TraceIdentifier, "product.deleted", "Product", product.Id.ToString(),
                     new { product.Price, product.CompareAtPrice }, null, null, DateTimeOffset.UtcNow);
 
                 // One SaveChanges + Commit makes owned cleanup, audit and product removal atomic.
@@ -4333,6 +4441,12 @@ public static class AdminCatalogEndpoints
     private static AdminDiscountDto ToAdminDiscountDto(Discount discount) =>
         new(discount.Id, discount.Code, discount.DiscountType, discount.Value, discount.MinimumSubtotal, discount.StartsAt, discount.EndsAt, discount.IsActive, discount.MaxUsageCount, discount.UsageCount);
 
+    private static IResult DiscountSaveUnavailable() =>
+        Results.Problem(
+            statusCode: StatusCodes.Status503ServiceUnavailable,
+            title: "Discount could not be saved.",
+            detail: "The acting administrator could not be verified.");
+
     public static bool TryValidateDiscount(
         AdminSaveDiscountRequest request,
         out string code,
@@ -4526,8 +4640,9 @@ public static class AdminCatalogEndpoints
     /// <summary>
     /// Actor id only when the claimed user actually exists in the store: production
     /// Identity sessions always satisfy this, while non-persistent test principals
-    /// (fake auth handlers with synthetic ids) resolve to null and simply skip
-    /// attribution instead of violating the audit/movement foreign keys.
+    /// (fake auth handlers with synthetic ids) resolve to null. Catalog mutation
+    /// handlers treat null as fail-closed (503, see ResolveVerifiedActorIdAsync)
+    /// instead of committing unattributed work.
     /// </summary>
     public static async Task<int?> ResolveExistingActorIdAsync(KemraDbContext db, HttpContext httpContext, CancellationToken cancellationToken)
     {
@@ -4537,15 +4652,38 @@ public static class AdminCatalogEndpoints
     }
 
     /// <summary>
-    /// Adds an append-only audit row inside the caller's transaction/SaveChanges, so an
-    /// audit failure rolls the financial/inventory mutation back with it (fail-closed).
+    /// Fail-closed actor resolution for catalog mutations (K-2): returns the actor id only
+    /// when a stored admin user resolves from the current principal. A missing/unparseable
+    /// claim, an unknown user, or a store that cannot be queried all yield null, and catalog
+    /// mutation handlers must abort with 503 before mutating rather than commit unattributed.
+    /// </summary>
+    private static async Task<int?> ResolveVerifiedActorIdAsync(KemraDbContext db, HttpContext httpContext, CancellationToken cancellationToken)
+    {
+        try
+        {
+            return await ResolveExistingActorIdAsync(db, httpContext, cancellationToken);
+        }
+        catch (Exception exception) when (exception is not OperationCanceledException)
+        {
+            // K-2/L3: any failure while verifying the actor (unreachable store, provider
+            // failure, disposed context) means the actor cannot be verified, so handlers
+            // abort with 503 before mutating. Cancellation still propagates.
+            return null;
+        }
+    }
+
+    /// <summary>
+    /// Adds an append-only audit row inside the caller's transaction/SaveChanges, so an audit
+    /// persistence failure rolls the mutation back with it in the same unit of work. K-2: the
+    /// actor id is required (<see cref="int"/>, never null); catalog mutation callers must
+    /// resolve and verify the actor first (see <see cref="ResolveVerifiedActorIdAsync"/>) and
+    /// abort with 503 when it cannot be verified. There is no silent null-actor skip.
     /// Payloads are caller-built allow-lists only — no secrets or unnecessary PII.
     /// </summary>
     public static void AddAdminAudit(
-        KemraDbContext db, int? actorId, string? correlationId, string action, string entityType,
+        KemraDbContext db, int actorId, string? correlationId, string action, string entityType,
         string entityId, object? before, object? after, string? reason, DateTimeOffset now)
     {
-        if (actorId is null) { return; }
         db.AuditLogs.Add(new AuditLog
         {
             ActorKind = "Admin",
@@ -4561,6 +4699,33 @@ public static class AdminCatalogEndpoints
         });
     }
 
+    // Allow-listed audit snapshots for category/collection mutations (no secrets/PII beyond
+    // the merchandising fields the admin already sees).
+    public static object CategoryAuditSnapshot(Category category) => new
+    {
+        category.Id,
+        category.Slug,
+        category.Name,
+        category.Position,
+        category.IsVisible,
+        category.IsComingSoon,
+        category.ShowOnHome,
+        category.ParentId,
+        category.ImageMediaAssetId,
+        category.Description
+    };
+
+    public static object CollectionAuditSnapshot(Collection collection) => new
+    {
+        collection.Id,
+        collection.Slug,
+        collection.Name,
+        collection.Description,
+        collection.Position,
+        collection.NavigationEnabled,
+        collection.HomeEnabled,
+        collection.ImageMediaAssetId
+    };
     private static void SetProductTag(HttpResponse response, byte[]? rowVersion)
     {
         if (rowVersion is { Length: > 0 })

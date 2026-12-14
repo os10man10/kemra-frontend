@@ -35,6 +35,22 @@ public static class AdminCatalogPhase14cSqlEndpointChecks
         {
             using var csrfClient = CreateCookieClient(client);
             var csrfToken = await GetCsrfTokenAsync(csrfClient, AdminRoles.Owner);
+            // K-2: seed a stored actor and send its generated id on mutation requests.
+            int actorId;
+            using (var scope = app.Services.CreateScope())
+            {
+                var db = scope.ServiceProvider.GetRequiredService<KemraDbContext>();
+                var actor = new ApplicationUser
+                {
+                    UserName = $"k2-actor-{Guid.NewGuid():N}@example.test",
+                    Email = $"k2-actor-{Guid.NewGuid():N}@example.test",
+                    EmailConfirmed = true
+                };
+                db.Users.Add(actor);
+                await db.SaveChangesAsync();
+                actorId = actor.Id;
+            }
+            csrfClient.DefaultRequestHeaders.Add(TestAuthHandler.UserIdHeader, actorId.ToString());
 
             // --- Category GET by ID ---
             await checkAsync("SQL Server GET admin category by id returns 200 DTO with no-store and matches persisted row", async () =>
@@ -409,6 +425,18 @@ public static class AdminCatalogPhase14cSqlEndpointChecks
                 return testPassed;
             });
 
+            // K-2 seeded actor cleanup: audit rows first (FK), then the user.
+            using (var scope = app.Services.CreateScope())
+            {
+                var db = scope.ServiceProvider.GetRequiredService<KemraDbContext>();
+                var actorAudits = await db.AuditLogs
+                    .Where(audit => audit.AdminUserId == actorId)
+                    .ToListAsync();
+                db.AuditLogs.RemoveRange(actorAudits);
+                var actor = await db.Users.FindAsync(new object[] { actorId });
+                if (actor is not null) db.Users.Remove(actor);
+                await db.SaveChangesAsync();
+            }
         }, AdminCatalogEndpointChecks.ConfigureTestApp, appArgs);
     }
 

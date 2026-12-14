@@ -1383,19 +1383,21 @@ public static class KemraDevMigrationExecutorChecks
                 && conn.OpenReaders == 1;
         });
 
-        await checkAsync("Security remediation: AddAdminAudit persists an actor-attributed row in the caller's context and skips anonymous actors (existence-filtered upstream)", async () =>
+        await checkAsync("Security remediation (K-2): AddAdminAudit persists an actor-attributed row in the caller's context; the actor is required (int, no null-actor skip)", async () =>
         {
+            var actorParameter = typeof(Kemra.Api.Endpoints.AdminCatalogEndpoints)
+                .GetMethod(nameof(Kemra.Api.Endpoints.AdminCatalogEndpoints.AddAdminAudit))!
+                .GetParameters().Single(parameter => parameter.Name == "actorId");
             var options = new DbContextOptionsBuilder<KemraDbContext>()
                 .UseInMemoryDatabase(Guid.NewGuid().ToString())
                 .Options;
             await using var db = new KemraDbContext(options);
             Kemra.Api.Endpoints.AdminCatalogEndpoints.AddAdminAudit(db, 42, Guid.NewGuid().ToString(), "discount.created", "Discount", "ABC",
                 null, new { Code = "ABC" }, null, DateTimeOffset.UtcNow);
-            Kemra.Api.Endpoints.AdminCatalogEndpoints.AddAdminAudit(db, null, null, "discount.created", "Discount", "XYZ",
-                null, new { Code = "XYZ" }, null, DateTimeOffset.UtcNow);
             await db.SaveChangesAsync();
             var rows = await db.AuditLogs.AsNoTracking().ToListAsync();
-            return rows.Count == 1
+            return actorParameter.ParameterType == typeof(int)
+                && rows.Count == 1
                 && rows[0].AdminUserId == 42
                 && rows[0].ActorKind == "Admin"
                 && rows[0].Action == "discount.created"

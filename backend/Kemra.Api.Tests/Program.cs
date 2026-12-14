@@ -739,8 +739,8 @@ if (string.Equals(selectedSuite, P2SqlSuite, StringComparison.Ordinal))
 if (string.Equals(selectedSuite, CategorySqlSuite, StringComparison.Ordinal))
 {
     // Category SQL-only mode: run only Category SQL integration checks.
-    await AdminCatalogEndpointChecks.RunSqlAsync(CheckAsync, (environment, runChecks, configure, extraArgs) =>
-        WithAppAsync(environment, runChecks, configure, extraArgs));
+    await AdminCatalogEndpointChecks.RunSqlAsync(CheckAsync, (environment, runChecks, configure, extraArgs, configureServices) =>
+        WithAppAsync(environment, runChecks, configure, extraArgs, configureServices));
     return Complete();
 }
 
@@ -1013,8 +1013,8 @@ await StoreSettingsEndpointChecks.RunAsync(CheckAsync);
 
 // Admin catalog read slice: authorization and DTO/query checks need no database. The
 // SQL-backed 200 check needs a dedicated test connection naming the documented test DB.
-await AdminCatalogEndpointChecks.RunAsync(CheckAsync, (environment, runChecks, configure, extraArgs) =>
-    WithAppAsync(environment, runChecks, configure, extraArgs));
+await AdminCatalogEndpointChecks.RunAsync(CheckAsync, (environment, runChecks, configure, extraArgs, configureServices) =>
+    WithAppAsync(environment, runChecks, configure, extraArgs, configureServices));
 
 // Admin collections slice: the same isolation rules and the same explicit SQL opt-in.
 await AdminCatalogCollectionEndpointChecks.RunAsync(CheckAsync, (environment, runChecks, configure, extraArgs) =>

@@ -55,6 +55,23 @@ public static class AdminProductP2SqlEndpointChecks
                 csrfToken = payload?.Token ?? string.Empty;
             }
 
+            // K-2: seed a stored actor and send its generated id on mutation requests.
+            int actorId;
+            using (var scope = app.Services.CreateScope())
+            {
+                var db = scope.ServiceProvider.GetRequiredService<KemraDbContext>();
+                var actor = new ApplicationUser
+                {
+                    UserName = $"k2-actor-{Guid.NewGuid():N}@example.test",
+                    Email = $"k2-actor-{Guid.NewGuid():N}@example.test",
+                    EmailConfirmed = true
+                };
+                db.Users.Add(actor);
+                await db.SaveChangesAsync();
+                actorId = actor.Id;
+            }
+            csrfClient.DefaultRequestHeaders.Add(TestAuthHandler.UserIdHeader, actorId.ToString());
+
             await checkAsync("SQL Server safe-owned cleanup is atomic and retains shared records", async () =>
             {
                 var marker = Guid.NewGuid().ToString("N");
@@ -467,6 +484,7 @@ public static class AdminProductP2SqlEndpointChecks
                     {
                         BaseAddress = client.BaseAddress
                     };
+                    csrfClient.DefaultRequestHeaders.Add(TestAuthHandler.UserIdHeader, actorId.ToString());
 
                     // Obtain antiforgery cookie + request token from the existing CSRF endpoint.
                     string csrfToken;
@@ -1133,6 +1151,19 @@ public static class AdminProductP2SqlEndpointChecks
                 PreserveTestAndCleanupExceptions("PATCH stale If-Match rejection", testException, cleanupException);
                 return testPassed;
             });
+
+            // K-2 seeded actor cleanup: audit rows first (FK), then the user.
+            using (var scope = app.Services.CreateScope())
+            {
+                var db = scope.ServiceProvider.GetRequiredService<KemraDbContext>();
+                var actorAudits = await db.AuditLogs
+                    .Where(audit => audit.AdminUserId == actorId)
+                    .ToListAsync();
+                db.AuditLogs.RemoveRange(actorAudits);
+                var actor = await db.Users.FindAsync(new object[] { actorId });
+                if (actor is not null) db.Users.Remove(actor);
+                await db.SaveChangesAsync();
+            }
         }, AdminCatalogEndpointChecks.ConfigureTestApp, appArgs);
     }
 
@@ -1169,6 +1200,23 @@ public static class AdminProductP2SqlEndpointChecks
                 var payload = await csrfResponse.Content.ReadFromJsonAsync<CsrfTokenResponse>();
                 csrfToken = payload?.Token ?? string.Empty;
             }
+
+            // K-2: seed a stored actor and send its generated id on mutation requests.
+            int actorId;
+            using (var scope = app.Services.CreateScope())
+            {
+                var db = scope.ServiceProvider.GetRequiredService<KemraDbContext>();
+                var actor = new ApplicationUser
+                {
+                    UserName = $"k2-actor-{Guid.NewGuid():N}@example.test",
+                    Email = $"k2-actor-{Guid.NewGuid():N}@example.test",
+                    EmailConfirmed = true
+                };
+                db.Users.Add(actor);
+                await db.SaveChangesAsync();
+                actorId = actor.Id;
+            }
+            csrfClient.DefaultRequestHeaders.Add(TestAuthHandler.UserIdHeader, actorId.ToString());
 
             await checkAsync("SQL Server DELETE product returns 204, removes product, and cleans up", async () =>
             {
@@ -1718,6 +1766,19 @@ public static class AdminProductP2SqlEndpointChecks
                 PreserveTestAndCleanupExceptions("DELETE InventoryMovement reference", testException, cleanupException);
                 return testPassed;
             });
+
+            // K-2 seeded actor cleanup: audit rows first (FK), then the user.
+            using (var scope = app.Services.CreateScope())
+            {
+                var db = scope.ServiceProvider.GetRequiredService<KemraDbContext>();
+                var actorAudits = await db.AuditLogs
+                    .Where(audit => audit.AdminUserId == actorId)
+                    .ToListAsync();
+                db.AuditLogs.RemoveRange(actorAudits);
+                var actor = await db.Users.FindAsync(new object[] { actorId });
+                if (actor is not null) db.Users.Remove(actor);
+                await db.SaveChangesAsync();
+            }
         }, AdminCatalogEndpointChecks.ConfigureTestApp, appArgs);
     }
 

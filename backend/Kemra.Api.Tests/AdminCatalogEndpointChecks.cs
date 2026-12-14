@@ -1,5 +1,7 @@
 using System.Net;
 using System.Net.Http.Json;
+using System.Reflection;
+using System.Security.Claims;
 using System.Text.Json;
 using Kemra.Api;
 using Kemra.Api.Data;
@@ -13,7 +15,9 @@ using Microsoft.AspNetCore.Http.Metadata;
 using Microsoft.AspNetCore.Routing;
 using Microsoft.Data.SqlClient;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.EntityFrameworkCore.Infrastructure;
 using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.DependencyInjection.Extensions;
 using Microsoft.Extensions.Options;
 
 namespace Kemra.Api.Tests;
@@ -63,7 +67,7 @@ public static class AdminCatalogEndpointChecks
 
     public static async Task RunAsync(
         Func<string, Func<Task<bool>>, Task> checkAsync,
-        Func<string, Func<WebApplication, HttpClient, Task>, Action<WebApplication>?, string[]?, Task> withAppAsync,
+        Func<string, Func<WebApplication, HttpClient, Task>, Action<WebApplication>?, string[]?, Action<IServiceCollection>?, Task> withAppAsync,
         bool runSql = false)
     {
         // The general connection string is read only to prove it is not an enable flag.
@@ -250,6 +254,125 @@ public static class AdminCatalogEndpointChecks
                 && handler.Contains("catch (DbUpdateException)", StringComparison.Ordinal));
         });
 
+        await checkAsync("K-2: every category and collection mutation adds exactly one audit row in its handler", () =>
+        {
+            var source = File.ReadAllText(AdminCatalogEndpointsSourcePath());
+            string[] actions =
+            [
+                "\"category.created\"", "\"category.updated\"", "\"category.deleted\"",
+                "\"collection.created\"", "\"collection.updated\"", "\"collection.deleted\"",
+                "\"collection.products_updated\""
+            ];
+            return Task.FromResult(actions.All(action =>
+                source.Split(action).Length == 2));
+        });
+
+        await checkAsync("K-2: AddAdminAudit requires a non-null actor (int) and attributes resolved actors without CustomerId", () =>
+        {
+            var actorParameter = typeof(AdminCatalogEndpoints)
+                .GetMethod(nameof(AdminCatalogEndpoints.AddAdminAudit))!
+                .GetParameters().Single(parameter => parameter.Name == "actorId");
+            var options = new DbContextOptionsBuilder<KemraDbContext>()
+                .UseSqlServer("Server=127.0.0.1;Database=NoDatabase;Integrated Security=true;Encrypt=true;TrustServerCertificate=false;")
+                .Options;
+            using var db = new KemraDbContext(options);
+            AdminCatalogEndpoints.AddAdminAudit(db, 42, Guid.NewGuid().ToString(),
+                "category.created", "Category", "7", null, new { Slug = "x" }, null, DateTimeOffset.UtcNow);
+            var row = db.AuditLogs.Local.SingleOrDefault();
+            return Task.FromResult(actorParameter.ParameterType == typeof(int) && row is not null
+                && row.ActorKind == "Admin" && row.AdminUserId == 42 && row.CustomerId is null
+                && row.Action == "category.created" && row.EntityType == "Category" && row.EntityId == "7");
+        });
+
+        await checkAsync("K-2: verified actor resolution returns the seeded user id and null for unknown actors (in-memory, no connection)", async () =>
+        {
+            var options = new DbContextOptionsBuilder<KemraDbContext>()
+                .UseInMemoryDatabase("k2-actor-resolution-" + Guid.NewGuid().ToString("N"))
+                .Options;
+            await using var db = new KemraDbContext(options);
+            var seeded = new ApplicationUser
+            {
+                UserName = $"k2-resolve-{Guid.NewGuid():N}@example.test",
+                Email = $"k2-resolve-{Guid.NewGuid():N}@example.test",
+                EmailConfirmed = true
+            };
+            db.Users.Add(seeded);
+            await db.SaveChangesAsync();
+            HttpContext ContextFor(int userId) => new DefaultHttpContext
+            {
+                User = new ClaimsPrincipal(new ClaimsIdentity(
+                    [new Claim(ClaimTypes.NameIdentifier, userId.ToString())], "TestAdmin"))
+            };
+            var resolved = await AdminCatalogEndpoints.ResolveExistingActorIdAsync(db, ContextFor(seeded.Id), CancellationToken.None);
+            var unknown = await AdminCatalogEndpoints.ResolveExistingActorIdAsync(db, ContextFor(seeded.Id + 999), CancellationToken.None);
+            var anonymous = await AdminCatalogEndpoints.ResolveExistingActorIdAsync(db, new DefaultHttpContext(), CancellationToken.None);
+            return resolved == seeded.Id && unknown is null && anonymous is null;
+        });
+
+        await checkAsync("K-2/L3: verified actor resolution returns null (no throw) when verification fails with a non-DbException", async () =>
+        {
+            var options = new DbContextOptionsBuilder<KemraDbContext>()
+                .UseInMemoryDatabase("k2-verified-resolution-failure-" + Guid.NewGuid().ToString("N"))
+                .Options;
+            var db = new KemraDbContext(options);
+            await db.DisposeAsync();
+            var method = typeof(AdminCatalogEndpoints).GetMethod(
+                "ResolveVerifiedActorIdAsync", BindingFlags.NonPublic | BindingFlags.Static)!;
+            var task = (Task<int?>)method.Invoke(null, [db, new DefaultHttpContext(), CancellationToken.None])!;
+            return await task is null;
+        });
+
+        await checkAsync("K-2: audit persistence failure in the same SaveChanges prevents the mutation from committing (in-memory interceptor)", async () =>
+        {
+            var databaseName = "k2-audit-failure-" + Guid.NewGuid().ToString("N");
+            var options = new DbContextOptionsBuilder<KemraDbContext>()
+                .UseInMemoryDatabase(databaseName)
+                .AddInterceptors(new ThrowOnAuditSaveInterceptor())
+                .Options;
+            await using (var db = new KemraDbContext(options))
+            {
+                db.Discounts.Add(new Discount
+                {
+                    Code = "K2FAIL", DiscountType = "percentage", Value = 10m,
+                    MinimumSubtotal = 0m, IsActive = true
+                });
+                AdminCatalogEndpoints.AddAdminAudit(db, 42, Guid.NewGuid().ToString(),
+                    "discount.created", "Discount", "K2FAIL", null, new { Code = "K2FAIL" }, null, DateTimeOffset.UtcNow);
+                var threw = false;
+                try { await db.SaveChangesAsync(); }
+                catch (DbUpdateException) { threw = true; }
+                if (!threw) return false;
+            }
+            var verifyOptions = new DbContextOptionsBuilder<KemraDbContext>()
+                .UseInMemoryDatabase(databaseName)
+                .Options;
+            await using var verify = new KemraDbContext(verifyOptions);
+            return await verify.Discounts.CountAsync() == 0 && await verify.AuditLogs.CountAsync() == 0;
+        });
+
+        await checkAsync("K-2: all 15 catalog mutation handlers resolve a verified actor and fail closed (503) when it is null, with 404 lookups first", () =>
+        {
+            var source = File.ReadAllText(AdminCatalogEndpointsSourcePath());
+            var handlerSource = source[..source.IndexOf("private static IResult SaveUnavailable()", StringComparison.Ordinal)];
+            return Task.FromResult(
+                handlerSource.Split("await ResolveVerifiedActorIdAsync").Length == 16
+                && handlerSource.Split("if (actorId is null)").Length == 16
+                && !source.Contains("if (actorId is null) { return; }", StringComparison.Ordinal));
+        });
+
+        await checkAsync("K-2: category and collection audit snapshots are allow-listed merchandising fields", () =>
+        {
+            var category = new Category { Id = 3, Slug = "s", Name = "n", Position = 1, IsVisible = true, IsComingSoon = false, ShowOnHome = true, ParentId = null, ImageMediaAssetId = 9, Description = "d" };
+            var collection = new Collection { Id = 4, Slug = "c", Name = "n", Description = "d", Position = 2, NavigationEnabled = true, HomeEnabled = false, ImageMediaAssetId = 10 };
+            var categoryJson = System.Text.Json.JsonSerializer.Serialize(AdminCatalogEndpoints.CategoryAuditSnapshot(category));
+            var collectionJson = System.Text.Json.JsonSerializer.Serialize(AdminCatalogEndpoints.CollectionAuditSnapshot(collection));
+            return Task.FromResult(
+                categoryJson.Contains("\"Slug\":\"s\"", StringComparison.Ordinal)
+                && categoryJson.Contains("\"ParentId\":null", StringComparison.Ordinal)
+                && collectionJson.Contains("\"NavigationEnabled\":true", StringComparison.Ordinal)
+                && !categoryJson.Contains("Password", StringComparison.OrdinalIgnoreCase)
+                && !collectionJson.Contains("Password", StringComparison.OrdinalIgnoreCase));
+        });
         await checkAsync("admin category DTO exposes only the hierarchy and media fields the admin needs", () =>
         {
             var actual = typeof(AdminCategoryListItemDto).GetProperties()
@@ -437,7 +560,7 @@ public static class AdminCatalogEndpointChecks
                     && paths.TryGetProperty("/api/v1/catalog/categories", out _)
                     && paths.TryGetProperty("/api/v1/catalog/products", out _);
             });
-        }, null, null);
+        }, null, null, null);
 
         // The default scheme is replaced by a harness scheme. Authorization and CSRF
         // rejections short-circuit before any query or save, so no database is needed.
@@ -543,6 +666,19 @@ public static class AdminCatalogEndpointChecks
                     && !ContainsServerDetails(body);
             });
 
+            await checkAsync("K-2: valid category create with an unverifiable actor fails closed with 503 and no mutation", async () =>
+            {
+                // The placeholder NoDatabase store cannot verify the synthetic test principal
+                // (user id 1 is not a stored user), so the handler must abort before adding
+                // the category: 503, and the response carries no store details.
+                using var request = CreatePostRequest(ValidCategoryCreateRequest(), AdminRoles.Owner, csrfToken);
+                var response = await csrfClient.SendAsync(request);
+                var body = await response.Content.ReadAsStringAsync();
+                Console.WriteLine($"      status = {(int)response.StatusCode} {response.StatusCode}");
+                return response.StatusCode == HttpStatusCode.ServiceUnavailable
+                    && !ContainsServerDetails(body);
+            });
+
             await checkAsync("anonymous admin category update is rejected with 401 without a database", async () =>
             {
                 using var request = CreateByIdRequest(HttpMethod.Put, 1, ValidCategoryUpdateRequest());
@@ -642,7 +778,184 @@ public static class AdminCatalogEndpointChecks
                     && body.Contains("CSRF", StringComparison.OrdinalIgnoreCase)
                     && !ContainsServerDetails(body);
             });
-        }, ConfigureTestApp, null);
+        }, ConfigureTestApp, null, null);
+
+        // K-2 follow-up (in-memory store, no database): persisted-state assertions for
+        // missing-actor fail-closed, 404 precedence, valid-actor audit/movement attribution.
+        var k2DatabaseName = "k2-http-" + Guid.NewGuid().ToString("N");
+        await withAppAsync("Development", async (app, client) =>
+        {
+            using var csrfClient = CreateCookieClient(client);
+            var csrfToken = await GetCsrfTokenAsync(csrfClient, AdminRoles.Owner);
+
+            await checkAsync("K-2: category create with an unverifiable actor fails closed (503) and persists nothing", async () =>
+            {
+                using var request = CreatePostRequest(ValidCategoryCreateRequest(), AdminRoles.Owner, csrfToken);
+                var response = await csrfClient.SendAsync(request);
+                if (response.StatusCode != HttpStatusCode.ServiceUnavailable) return false;
+                using var scope = app.Services.CreateScope();
+                var db = scope.ServiceProvider.GetRequiredService<KemraDbContext>();
+                return await db.Categories.CountAsync() == 0 && await db.AuditLogs.CountAsync() == 0;
+            });
+
+            await checkAsync("K-2: category update of a missing category returns 404 before the 503 actor check", async () =>
+            {
+                using var request = CreateByIdRequest(HttpMethod.Put, 999999, ValidCategoryUpdateRequest(), AdminRoles.Owner, csrfToken);
+                var response = await csrfClient.SendAsync(request);
+                return response.StatusCode == HttpStatusCode.NotFound;
+            });
+
+            int actorId;
+            using (var scope = app.Services.CreateScope())
+            {
+                var db = scope.ServiceProvider.GetRequiredService<KemraDbContext>();
+                var actor = new ApplicationUser
+                {
+                    UserName = $"k2-actor-{Guid.NewGuid():N}@example.test",
+                    Email = $"k2-actor-{Guid.NewGuid():N}@example.test",
+                    EmailConfirmed = true
+                };
+                db.Users.Add(actor);
+                await db.SaveChangesAsync();
+                actorId = actor.Id;
+            }
+
+            await checkAsync("K-2: category create with a valid actor persists the category and exactly one audit row", async () =>
+            {
+                using var request = CreatePostRequest(ValidCategoryCreateRequest(), AdminRoles.Owner, csrfToken);
+                request.Headers.Add(TestAuthHandler.UserIdHeader, actorId.ToString());
+                var response = await csrfClient.SendAsync(request);
+                if (response.StatusCode != HttpStatusCode.Created) return false;
+                using var scope = app.Services.CreateScope();
+                var db = scope.ServiceProvider.GetRequiredService<KemraDbContext>();
+                return await db.Categories.CountAsync() == 1
+                    && await db.AuditLogs.CountAsync(row => row.Action == "category.created" && row.AdminUserId == actorId) == 1;
+            });
+
+            int productId;
+            using (var scope = app.Services.CreateScope())
+            {
+                var db = scope.ServiceProvider.GetRequiredService<KemraDbContext>();
+                var product = new Product { Title = "K-2 inventory product" };
+                db.Products.Add(product);
+                await db.SaveChangesAsync();
+                productId = product.Id;
+            }
+
+            HttpRequestMessage InventoryRequest(int userId, string token)
+            {
+                var request = new HttpRequestMessage(HttpMethod.Put, "/api/v1/admin/catalog/inventory/adjustments")
+                {
+                    Content = JsonContent.Create(new AdminInventoryAdjustmentRequest(
+                        [new AdminInventoryAdjustmentInput(productId, null, 15, "Restock", null, null)]))
+                };
+                request.Headers.Add(TestAuthHandler.RoleHeader, AdminRoles.Owner);
+                request.Headers.Add(AuthEndpoints.CsrfHeaderName, token);
+                request.Headers.Add(TestAuthHandler.UserIdHeader, userId.ToString());
+                return request;
+            }
+
+            await checkAsync("K-2: inventory adjustment with an unverifiable actor fails closed (503) with no stock, movement or audit", async () =>
+            {
+                // Antiforgery tokens are bound to the principal name: fetch this actor's own
+                // token so the request reaches the handler (and its 503) instead of CSRF 400.
+                using var tokenRequest = new HttpRequestMessage(HttpMethod.Get, AuthEndpoints.CsrfRoute);
+                tokenRequest.Headers.Add(TestAuthHandler.RoleHeader, AdminRoles.Owner);
+                tokenRequest.Headers.Add(TestAuthHandler.UserIdHeader, (actorId + 999).ToString());
+                var tokenResponse = await csrfClient.SendAsync(tokenRequest);
+                var payload = await tokenResponse.Content.ReadFromJsonAsync<CsrfTokenResponse>();
+                using var request = InventoryRequest(actorId + 999, payload?.Token ?? string.Empty);
+                var response = await csrfClient.SendAsync(request);
+                if (response.StatusCode != HttpStatusCode.ServiceUnavailable) return false;
+                using var scope = app.Services.CreateScope();
+                var db = scope.ServiceProvider.GetRequiredService<KemraDbContext>();
+                return await db.Inventories.CountAsync() == 0
+                    && await db.InventoryMovements.CountAsync() == 0
+                    && await db.AuditLogs.CountAsync(row => row.Action == "inventory.adjustments") == 0;
+            });
+
+            await checkAsync("K-2: inventory adjustment with a valid actor persists stock, one movement (actor-attributed) and one audit", async () =>
+            {
+                using var request = InventoryRequest(actorId, csrfToken);
+                var response = await csrfClient.SendAsync(request);
+                if (response.StatusCode != HttpStatusCode.OK) return false;
+                using var scope = app.Services.CreateScope();
+                var db = scope.ServiceProvider.GetRequiredService<KemraDbContext>();
+                var inventory = await db.Inventories.SingleOrDefaultAsync();
+                return inventory is not null && inventory.OnHand == 15
+                    && await db.InventoryMovements.CountAsync(movement => movement.UserId == actorId) == 1
+                    && await db.AuditLogs.CountAsync(row => row.Action == "inventory.adjustments" && row.AdminUserId == actorId) == 1;
+            });
+        }, ConfigureTestApp, null, services => RegisterInMemoryCatalogStore(services, k2DatabaseName, false));
+
+        // K-2/L2 follow-up (in-memory store + audit-save interceptor, no database): an audit
+        // persistence failure in the shared SaveChanges surfaces as 503 and commits nothing.
+        // The two-save category pattern asserts status only — the InMemory provider ignores
+        // transactions, so first-save rollback is not assertable without a real database.
+        var k2FailureDatabaseName = "k2-http-audit-failure-" + Guid.NewGuid().ToString("N");
+        await withAppAsync("Development", async (app, client) =>
+        {
+            using var csrfClient = CreateCookieClient(client);
+            var csrfToken = await GetCsrfTokenAsync(csrfClient, AdminRoles.Owner);
+            int actorId;
+            int discountId;
+            using (var scope = app.Services.CreateScope())
+            {
+                var db = scope.ServiceProvider.GetRequiredService<KemraDbContext>();
+                var actor = new ApplicationUser
+                {
+                    UserName = $"k2-fail-actor-{Guid.NewGuid():N}@example.test",
+                    Email = $"k2-fail-actor-{Guid.NewGuid():N}@example.test",
+                    EmailConfirmed = true
+                };
+                db.Users.Add(actor);
+                db.Discounts.Add(new Discount { Code = "K2SEED", DiscountType = "percentage", Value = 5m, MinimumSubtotal = 0m, IsActive = true });
+                await db.SaveChangesAsync();
+                actorId = actor.Id;
+                discountId = await db.Discounts.Where(item => item.Code == "K2SEED").Select(item => item.Id).SingleAsync();
+            }
+
+            HttpRequestMessage DiscountRequest(HttpMethod method, string route, string code, decimal value, bool isActive)
+            {
+                // Raw JSON without MaxUsageCount: serializing the Optional<T> property via
+                // JsonContent breaks server binding (known converter asymmetry in test client).
+                var json = JsonSerializer.Serialize(new { code, discountType = "percentage", value, minimumSubtotal = 0m, isActive });
+                var request = new HttpRequestMessage(method, route) { Content = new StringContent(json, System.Text.Encoding.UTF8, "application/json") };
+                request.Headers.Add(TestAuthHandler.RoleHeader, AdminRoles.Owner);
+                request.Headers.Add(AuthEndpoints.CsrfHeaderName, csrfToken);
+                request.Headers.Add(TestAuthHandler.UserIdHeader, actorId.ToString());
+                return request;
+            }
+
+            await checkAsync("K-2/L2: discount create with an audit persistence failure returns 503 and commits nothing", async () =>
+            {
+                using var request = DiscountRequest(HttpMethod.Post, "/api/v1/admin/discounts", "K2FAILA", 10m, true);
+                var response = await csrfClient.SendAsync(request);
+                if (response.StatusCode != HttpStatusCode.ServiceUnavailable) return false;
+                using var scope = app.Services.CreateScope();
+                var db = scope.ServiceProvider.GetRequiredService<KemraDbContext>();
+                return await db.Discounts.CountAsync() == 1 && await db.AuditLogs.CountAsync() == 0;
+            });
+
+            await checkAsync("K-2/L2: discount update with an audit persistence failure returns 503 and changes nothing", async () =>
+            {
+                using var request = DiscountRequest(HttpMethod.Put, $"/api/v1/admin/discounts/{discountId}", "K2SEED", 99m, false);
+                var response = await csrfClient.SendAsync(request);
+                if (response.StatusCode != HttpStatusCode.ServiceUnavailable) return false;
+                using var scope = app.Services.CreateScope();
+                var db = scope.ServiceProvider.GetRequiredService<KemraDbContext>();
+                var seeded = await db.Discounts.SingleAsync(item => item.Id == discountId);
+                return seeded.Value == 5m && seeded.IsActive && await db.AuditLogs.CountAsync() == 0;
+            });
+
+            await checkAsync("K-2: category create with an audit persistence failure surfaces 503 (two-save pattern; InMemory rollback not assertable)", async () =>
+            {
+                using var request = CreatePostRequest(ValidCategoryCreateRequest(), AdminRoles.Owner, csrfToken);
+                request.Headers.Add(TestAuthHandler.UserIdHeader, actorId.ToString());
+                var response = await csrfClient.SendAsync(request);
+                return response.StatusCode == HttpStatusCode.ServiceUnavailable;
+            });
+        }, ConfigureTestApp, null, services => RegisterInMemoryCatalogStore(services, k2FailureDatabaseName, true));
 
         if (runSql)
         {
@@ -657,7 +970,7 @@ public static class AdminCatalogEndpointChecks
     /// </summary>
     public static async Task RunSqlAsync(
         Func<string, Func<Task<bool>>, Task> checkAsync,
-        Func<string, Func<WebApplication, HttpClient, Task>, Action<WebApplication>?, string[]?, Task> withAppAsync)
+        Func<string, Func<WebApplication, HttpClient, Task>, Action<WebApplication>?, string[]?, Action<IServiceCollection>?, Task> withAppAsync)
     {
         var generalConnectionPresent = !string.IsNullOrWhiteSpace(
             Environment.GetEnvironmentVariable("ConnectionStrings__Kemra"));
@@ -669,7 +982,7 @@ public static class AdminCatalogEndpointChecks
 
     private static async Task RunSqlIntegrationChecksAsync(
         Func<string, Func<Task<bool>>, Task> checkAsync,
-        Func<string, Func<WebApplication, HttpClient, Task>, Action<WebApplication>?, string[]?, Task> withAppAsync,
+        Func<string, Func<WebApplication, HttpClient, Task>, Action<WebApplication>?, string[]?, Action<IServiceCollection>?, Task> withAppAsync,
         SqlTestPlan plan)
     {
         if (plan.ShouldRun)
@@ -681,6 +994,24 @@ public static class AdminCatalogEndpointChecks
             {
                 using var csrfClient = CreateCookieClient(client);
                 var csrfToken = await GetCsrfTokenAsync(csrfClient, AdminRoles.Owner);
+                // K-2: catalog mutations fail closed without a stored actor. Seed one
+                // test-owned admin user and send its generated id on every mutation
+                // request (TestAuthHandler default user 1 is not a stored user here).
+                int actorId;
+                using (var scope = app.Services.CreateScope())
+                {
+                    var db = scope.ServiceProvider.GetRequiredService<KemraDbContext>();
+                    var actor = new ApplicationUser
+                    {
+                        UserName = $"k2-actor-{Guid.NewGuid():N}@example.test",
+                        Email = $"k2-actor-{Guid.NewGuid():N}@example.test",
+                        EmailConfirmed = true
+                    };
+                    db.Users.Add(actor);
+                    await db.SaveChangesAsync();
+                    actorId = actor.Id;
+                }
+                csrfClient.DefaultRequestHeaders.Add(TestAuthHandler.UserIdHeader, actorId.ToString());
                 int? createdId = null;
                 int? otherId = null;
                 int? childId = null;
@@ -963,6 +1294,19 @@ public static class AdminCatalogEndpointChecks
                                 await db.SaveChangesAsync();
                             }
                         }
+
+                        // K-2 seeded actor: remove its audit rows first (FK), then the user.
+                        using (var scope = app.Services.CreateScope())
+                        {
+                            var db = scope.ServiceProvider.GetRequiredService<KemraDbContext>();
+                            var actorAudits = await db.AuditLogs
+                                .Where(audit => audit.AdminUserId == actorId)
+                                .ToListAsync();
+                            db.AuditLogs.RemoveRange(actorAudits);
+                            var actor = await db.Users.FindAsync(new object[] { actorId });
+                            if (actor is not null) db.Users.Remove(actor);
+                            await db.SaveChangesAsync();
+                        }
                     }
                     catch (Exception exception)
                     {
@@ -972,7 +1316,7 @@ public static class AdminCatalogEndpointChecks
                     // Runs even on early `return` / partial setup failure; cannot be bypassed.
                     PreserveExceptions("admin-category-sql", testException, cleanupException);
                 }
-            }, ConfigureTestApp, appArgs);
+            }, ConfigureTestApp, appArgs, null);
         }
         else
         {
@@ -1009,6 +1353,35 @@ public static class AdminCatalogEndpointChecks
 
         public static SqlTestPlan Skip(bool generalConnectionPresent, string reason) =>
             new(generalConnectionPresent, false, null, reason);
+    }
+
+    /// <summary>K-2 test double: fails any SaveChanges that includes an AuditLog row.</summary>
+    private sealed class ThrowOnAuditSaveInterceptor : Microsoft.EntityFrameworkCore.Diagnostics.SaveChangesInterceptor
+    {
+        public override ValueTask<Microsoft.EntityFrameworkCore.Diagnostics.InterceptionResult<int>> SavingChangesAsync(
+            Microsoft.EntityFrameworkCore.Diagnostics.DbContextEventData eventData,
+            Microsoft.EntityFrameworkCore.Diagnostics.InterceptionResult<int> result,
+            CancellationToken cancellationToken = default) =>
+            eventData.Context!.ChangeTracker.Entries().Any(entry => entry.Entity is AuditLog)
+                ? throw new DbUpdateException("Simulated audit persistence failure (K-2 test).")
+                : base.SavingChangesAsync(eventData, result, cancellationToken);
+    }
+
+    /// <summary>K-2 follow-up: swaps the placeholder store for a shared InMemory store so HTTP
+    /// checks can seed actors/products and assert persisted counts without any database.</summary>
+    private static void RegisterInMemoryCatalogStore(IServiceCollection services, string databaseName, bool throwOnAuditSave)
+    {
+        services.RemoveAll<DbContextOptions<KemraDbContext>>();
+        services.RemoveAll<IDbContextOptionsConfiguration<KemraDbContext>>();
+        services.AddDbContext<KemraDbContext>(options =>
+        {
+            options.UseInMemoryDatabase(databaseName);
+            options.ConfigureWarnings(w => w.Ignore(Microsoft.EntityFrameworkCore.Diagnostics.InMemoryEventId.TransactionIgnoredWarning));
+            if (throwOnAuditSave)
+            {
+                options.AddInterceptors(new ThrowOnAuditSaveInterceptor());
+            }
+        });
     }
 
     /// <summary>Adds a no-store identity for the harness and reuses the real Owner policy.</summary>
